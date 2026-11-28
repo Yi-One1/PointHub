@@ -55,7 +55,11 @@ pub struct DayPoint {
     pub known: usize,
     /// 相对前一天的新增（余额差）。前一天没有数据时为 None，**不要填 0**。
     pub gain: Option<f64>,
-    /// 当天签到实际领取的积分之和（口径：`checkin` 且 `delta > 0` 的流水）。
+    /// 当天获得的总积分（口径与明细页一致）。
+    ///
+    /// 官方明细当天有获得（活动积分、礼包奖励、每日签到等）就以官方为准；
+    /// 官方当天获得为 0 或没有官方数据时，退回本机签到流水
+    /// （`checkin` 且 `delta > 0`）。
     ///
     /// 这是「今日新增」的唯一来源——不看余额差，不然签到 +100 但当天有消耗时，
     /// 新增会被抵小。
@@ -79,7 +83,7 @@ pub struct MonthPoint {
     pub total: f64,
     /// 该月有余额数据的天数（0 表示整月没采样，这种月在年度视图里占位、三项为 0）。
     pub days: usize,
-    /// 该月签到领取之和。
+    /// 该月获得之和（日口径逐日累加）。
     pub up: f64,
     /// 该月消耗之和（正数）。
     pub down: f64,
@@ -1971,7 +1975,16 @@ impl Engine {
                     .and_then(|m| m.get(*id))
                     .copied()
                     .unwrap_or(0.0);
-                claimed_today += claim;
+                // 「新增」与明细页同一口径：官方当天有获得行就以官方为准，
+                // 不再叠加本机签到（WorkBuddy 的每日签到本身就在官方明细里）。
+                // 官方抓取会把窗口内每一天都写成一行（没获得记 0），所以必须
+                // 用「> 0」判断——只看有没有这一天，会把本机签到抹成 0。
+                let official_gain = usage.gained_on(id, &date_key).unwrap_or(0.0);
+                claimed_today += if official_gain > 0.0 {
+                    official_gain
+                } else {
+                    claim
+                };
                 let today_bal = per_day.get(&d).and_then(|m| m.get(*id)).copied();
                 if let Some(b) = today_bal {
                     total += b;
@@ -2713,6 +2726,137 @@ mod tests {
         let last = e.daily_series(1).pop().unwrap();
         assert_eq!(last.down, Some(0.0));
         assert_eq!(last.gain, None, "没有前一天余额时净值仍未知");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn daily_series_prefers_official_gain_over_local_claim() {
+        // 官方明细当天记了 500（活动积分/礼包奖励等），本机签到流水也有 300：
+        // 同一天只算一次，且以官方为准，不叠加。
+        let dir = tmpdir("trend-official-gain");
+        let mut e = Engine::open(Some(dir.clone())).unwrap();
+        let acc = e
+            .add_account(
+                Vendor::WorkBuddy,
+                "主号",
+                Credential::from_refresh_token("tok-official-gain-1"),
+            )
+            .unwrap();
+
+        let today = chrono::Local::now().date_naive();
+        let at = |h: u32| local_epoch(today.and_hms_opt(h, 0, 0).unwrap());
+        let mut snap = ph_core::VendorSnapshot::empty(&acc, at(18));
+        snap.balance = Some(500.0);
+        e.store.append_snapshot(&snap).unwrap();
+        e.store
+            .append_event(&ph_core::ActivityEvent::checkin(
+                &acc,
+                at(10),
+                "已领取",
+                Some(300),
+            ))
+            .unwrap();
+
+        let mut cache = ph_core::UsageCache::default();
+        cache.days.entry(acc.id.clone()).or_default().insert(
+            today.format("%Y-%m-%d").to_string(),
+            ph_core::UsageDay {
+                spent: 0.0,
+                gained: 500.0,
+            },
+        );
+        e.store.save_usage_cache(&cache).unwrap();
+
+        let last = e.daily_series(1).pop().unwrap();
+        assert_eq!(last.up, Some(500.0), "官方有获得时以官方为准，不叠加本机签到");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn daily_series_falls_back_to_local_claim_when_official_gain_is_zero() {
+        // 官方抓取会把窗口内每一天都写一行（当天没获得记 0），
+        // 判断必须看「> 0」，否则本机签到会被抹成 0。
+        let dir = tmpdir("trend-official-gain-zero");
+        let mut e = Engine::open(Some(dir.clone())).unwrap();
+        let acc = e
+            .add_account(
+                Vendor::WorkBuddy,
+                "主号",
+                Credential::from_refresh_token("tok-official-gain-0"),
+            )
+            .unwrap();
+
+        let today = chrono::Local::now().date_naive();
+        let at = |h: u32| local_epoch(today.and_hms_opt(h, 0, 0).unwrap());
+        let mut snap = ph_core::VendorSnapshot::empty(&acc, at(18));
+        snap.balance = Some(300.0);
+        e.store.append_snapshot(&snap).unwrap();
+        e.store
+            .append_event(&ph_core::ActivityEvent::checkin(
+                &acc,
+                at(10),
+                "已领取",
+                Some(300),
+            ))
+            .unwrap();
+
+        let mut cache = ph_core::UsageCache::default();
+        cache.days.entry(acc.id.clone()).or_default().insert(
+            today.format("%Y-%m-%d").to_string(),
+            ph_core::UsageDay {
+                spent: 0.0,
+                gained: 0.0,
+            },
+        );
+        e.store.save_usage_cache(&cache).unwrap();
+
+        let last = e.daily_series(1).pop().unwrap();
+        assert_eq!(last.up, Some(300.0), "官方获得为 0 时退回本机签到");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn monthly_series_uses_official_gain() {
+        // 月度「新增」跟随日口径：官方 500 优先，不叠加本机签到 300。
+        let dir = tmpdir("trend-month-official-gain");
+        let mut e = Engine::open(Some(dir.clone())).unwrap();
+        let acc = e
+            .add_account(
+                Vendor::WorkBuddy,
+                "主号",
+                Credential::from_refresh_token("tok-month-gain-1"),
+            )
+            .unwrap();
+
+        let today = chrono::Local::now().date_naive();
+        let at = |h: u32| local_epoch(today.and_hms_opt(h, 0, 0).unwrap());
+        let mut snap = ph_core::VendorSnapshot::empty(&acc, at(18));
+        snap.balance = Some(500.0);
+        e.store.append_snapshot(&snap).unwrap();
+        e.store
+            .append_event(&ph_core::ActivityEvent::checkin(
+                &acc,
+                at(10),
+                "已领取",
+                Some(300),
+            ))
+            .unwrap();
+
+        let mut cache = ph_core::UsageCache::default();
+        cache.days.entry(acc.id.clone()).or_default().insert(
+            today.format("%Y-%m-%d").to_string(),
+            ph_core::UsageDay {
+                spent: 0.0,
+                gained: 500.0,
+            },
+        );
+        e.store.save_usage_cache(&cache).unwrap();
+
+        let key = today.format("%Y-%m").to_string();
+        let year = key[..4].parse::<i32>().unwrap();
+        let months = e.monthly_series_of_year(None, year);
+        let m = months.iter().find(|x| x.month == key).expect("本月应存在");
+        assert_eq!(m.up, 500.0, "月度新增也要用官方获得");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

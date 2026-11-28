@@ -452,6 +452,25 @@ impl Provider for TraeCnProvider {
         parse_usage_page(&body, page, page_size)
     }
 
+    /// 官方「获得」流水：积分包的发放记录。
+    ///
+    /// 余额接口的 `user_entitlement_pack_list` 里，每个积分包都带
+    /// `quota.credits_limit`（发放额度）和 `start_time`（发放时间），
+    /// 正好可以还原「每日签到 / 每月登录 / 新用户福利」等获得记录。
+    async fn usage_grants(
+        &self,
+        _account: &Account,
+        cred: &Credential,
+        from: chrono::NaiveDate,
+        to: chrono::NaiveDate,
+    ) -> Result<Vec<UsageItem>> {
+        let (status, body) = self.post_json(cred, BALANCE_PATH).await?;
+        if let Some(e) = Self::surface(status, &body) {
+            return Err(e);
+        }
+        Ok(parse_entitlement_grants(&body, from, to))
+    }
+
     async fn identity(&self, cred: &Credential) -> Result<Option<String>> {
         if let Some(uid) = cred
             .platform_uid
@@ -927,6 +946,80 @@ fn parse_usage_row(row: &Value, index: usize) -> UsageItem {
     }
 }
 
+/// 把积分包还原成「获得」行。
+///
+/// 只取积分类（`product_type == 2`）且 `quota.credits_limit > 0` 的包；
+/// `start_time` 是发放时间，`display_desc`/`group_name` 是奖励名称。
+fn parse_entitlement_grants(
+    body: &Value,
+    from: chrono::NaiveDate,
+    to: chrono::NaiveDate,
+) -> Vec<UsageItem> {
+    let packs = body
+        .get("user_entitlement_pack_list")
+        .or_else(|| {
+            body.get("data")
+                .and_then(|d| d.get("user_entitlement_pack_list"))
+        })
+        .and_then(Value::as_array);
+    let Some(packs) = packs else {
+        return Vec::new();
+    };
+    packs
+        .iter()
+        .enumerate()
+        .filter_map(|(i, pack)| {
+            if pack
+                .get("is_hide")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                return None;
+            }
+            let base = pack.get("entitlement_base_info")?;
+            if base
+                .get("product_type")
+                .and_then(Value::as_i64)
+                .is_some_and(|t| t != 2)
+            {
+                return None;
+            }
+            let quota = base.get("quota")?;
+            let credits = http::pick_f64(quota, &["credits_limit", "creditsLimit"])?;
+            if credits <= 0.0 {
+                return None;
+            }
+            let raw_at = base.get("start_time").and_then(Value::as_i64)?;
+            let at = if raw_at > 1_000_000_000_000 {
+                raw_at / 1000
+            } else {
+                raw_at
+            };
+            let date = chrono::DateTime::from_timestamp(at, 0)
+                .map(|d| d.with_timezone(&chrono::Local).date_naive())?;
+            if date < from || date > to {
+                return None;
+            }
+            let title = http::pick_str(pack, &["display_desc", "displayDesc", "group_name"])
+                .unwrap_or_else(|| "官方发放".into());
+            let group = http::pick_str(pack, &["group_name", "groupName"]);
+            let detail = group
+                .filter(|g| g != &title)
+                .or_else(|| Some("官方发放".into()));
+            Some(UsageItem {
+                id: format!("trae-grant-{i}-{at}"),
+                at: Some(at),
+                time_text: None,
+                delta: credits.abs(),
+                kind: "grant".into(),
+                title,
+                detail,
+                source: "official".into(),
+            })
+        })
+        .collect()
+}
+
 /// 时间字段可能是秒/毫秒时间戳，也可能是 `2026-11-01 23:50:00` 文本。
 fn parse_usage_time(row: &Value) -> (Option<i64>, Option<String>) {
     const KEYS: &[&str] = &[
@@ -1345,6 +1438,43 @@ mod tests {
         assert_eq!(page.items[0].time_text.as_deref(), Some("2026-11-28 10:20:30"));
         assert_eq!(page.items[1].title, "glm-5 / kimi-k2");
         assert!(page.items[1].at.unwrap() > 1_700_000_000);
+    }
+
+    #[test]
+    fn entitlement_packs_become_grant_rows() {
+        let body = json!({
+            "user_entitlement_pack_list": [
+                {
+                    "display_desc": "签到奖励",
+                    "group_name": "每日签到",
+                    "is_hide": false,
+                    "entitlement_base_info": {
+                        "product_type": 2,
+                        "quota": {"credits_limit": 100},
+                        "start_time": 1764300000
+                    }
+                },
+                {
+                    "display_desc": "免费",
+                    "group_name": "免费",
+                    "is_hide": false,
+                    "entitlement_base_info": {
+                        "product_type": 0,
+                        "quota": {"enable_solo": true},
+                        "start_time": 1764300000
+                    }
+                }
+            ]
+        });
+        let from = chrono::NaiveDate::from_ymd_opt(2025, 1, 1).unwrap();
+        let to = chrono::NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
+        let rows = parse_entitlement_grants(&body, from, to);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].delta, 100.0);
+        assert_eq!(rows[0].kind, "grant");
+        assert_eq!(rows[0].title, "签到奖励");
+        assert_eq!(rows[0].detail.as_deref(), Some("每日签到"));
+        assert_eq!(rows[0].source, "official");
     }
 
     #[test]

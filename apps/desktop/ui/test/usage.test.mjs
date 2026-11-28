@@ -77,7 +77,8 @@ test("刷新积分时顺带刷新官方明细缓存，统计消耗优先采信�
   assert.match(ENGINE, /\(claim - \(tb - pb\)\)\.max\(0\.0\)/);
   // 明细页一次取全官方行，再和本机签到合并后统一分页
   assert.ok(ENGINE.includes("async fn fetch_usage_rows("));
-  assert.ok(ENGINE.includes("all.extend(self.local_grant_items(account_id, from, to));"));
+  assert.ok(ENGINE.includes("local_grant_items(account_id, from, to)"));
+  assert.ok(ENGINE.includes("official_days"));
   assert.ok(ENGINE.includes("let start = ((page as usize - 1) * page_size as usize).min(total);"));
 });
 
@@ -201,6 +202,9 @@ test("G2 Trae：用网页登录态读官方明细，缺 Cookie 时明确退回�
   assert.ok(TRAE.includes("amount_float"));
   assert.ok(TRAE.includes("usage_group_details"));
   assert.ok(TRAE.includes("user_input_preview"));
+  assert.ok(TRAE.includes("fn parse_entitlement_grants"));
+  assert.ok(TRAE.includes("user_entitlement_pack_list"));
+  assert.ok(ENGINE.includes("usage_grants"));
   assert.ok(ENGINE.includes("provider.usage_ready(&stored)"));
   assert.ok(ENGINE.includes("pub fn set_web_cookie("));
   assert.ok(ENGINE.includes("web_name"));

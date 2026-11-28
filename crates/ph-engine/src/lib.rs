@@ -166,6 +166,18 @@ fn local_epoch(now: chrono::NaiveDateTime) -> i64 {
         .unwrap_or_else(|| chrono::Local::now().timestamp())
 }
 
+/// 把 epoch 秒转成本地日期键，用于官方/本机获得行去重。
+fn usage_day_key(at: i64) -> String {
+    let secs = if at > 1_000_000_000_000 {
+        at / 1000
+    } else {
+        at
+    };
+    chrono::DateTime::from_timestamp(secs, 0)
+        .map(|d| d.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string())
+        .unwrap_or_default()
+}
+
 /// 今天 0 点的 epoch 秒（用于「每天只通知一次失败」的标记）。
 fn today_start_epoch() -> Option<i64> {
     use chrono::TimeZone;
@@ -1144,6 +1156,13 @@ impl Engine {
                     },
                 }
             }
+            // Trae 的积分包里有官方「获得」记录（签到 / 每月登录 / 新用户福利）。
+            // 拿不到不阻断消耗明细，继续用本机签到兜底。
+            if official_ok {
+                if let Ok(grants) = provider.usage_grants(&account, &cred, from, to).await {
+                    official_rows.extend(grants);
+                }
+            }
             // 令牌可能被轮换，必须回写。
             if cred.refresh_token != stored.refresh_token
                 || cred.access_token != stored.access_token
@@ -1174,7 +1193,19 @@ impl Engine {
         // 获得流水；获得行只能由本机签到记录补齐，并逐条标注 source=local。
         // 合并后按时间倒序，再切出当前页。
         let mut all = official_rows;
-        all.extend(self.local_grant_items(account_id, from, to));
+        // 官方发放记录已经覆盖的日期，不再重复插入本机签到，避免同一天出现两笔。
+        let official_days: std::collections::HashSet<String> = all
+            .iter()
+            .filter(|i| i.delta > 0.0)
+            .filter_map(|i| i.at)
+            .map(usage_day_key)
+            .collect();
+        let local = self.local_grant_items(account_id, from, to);
+        all.extend(
+            local
+                .into_iter()
+                .filter(|i| i.at.map(|at| !official_days.contains(&usage_day_key(at))).unwrap_or(true)),
+        );
         all.sort_by(|a, b| b.at.unwrap_or(0).cmp(&a.at.unwrap_or(0)));
         let total = all.len();
         let spent = all
@@ -3733,6 +3764,8 @@ mod tests {
     /// 临时诊断：确认网页身份字段是否写入，以及 GetUserInfo 的真实返回结构。
 
     /// 临时诊断：查看明细行里「使用详情」对应的字段。
+
+    /// 临时诊断：探测官方积分获得流水接口。
 
     #[test]
     fn trae_identity_uses_unique_uid() {

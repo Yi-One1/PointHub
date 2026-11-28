@@ -20,7 +20,8 @@ pub mod workbuddy;
 
 use async_trait::async_trait;
 use ph_core::{
-    Account, CheckinOutcome, Credential, Result, TravelSnapshot, UsagePage, Vendor, VendorSnapshot,
+    Account, CheckinOutcome, Credential, Result, TravelSnapshot, UsageItem, UsagePage, Vendor,
+    VendorSnapshot,
 };
 
 /// 派猫猫旅行的动作选择。
@@ -105,6 +106,20 @@ pub trait Provider: Send + Sync {
         Err(ph_core::Error::Unsupported(
             "该平台还没有接入官方积分明细".to_string(),
         ))
+    }
+
+    /// 读取官方「获得」流水（积分发放 / 奖励）。
+    ///
+    /// 默认没有：大多数平台的明细接口只返回消耗，获得行由本机签到补齐。
+    /// 平台有官方发放记录时（目前是 Trae 的积分包）实现这个方法。
+    async fn usage_grants(
+        &self,
+        _account: &Account,
+        _cred: &Credential,
+        _from: chrono::NaiveDate,
+        _to: chrono::NaiveDate,
+    ) -> Result<Vec<UsageItem>> {
+        Ok(Vec::new())
     }
 
     /// 附加活动（目前只有 WorkBuddy 的派猫猫旅行）。

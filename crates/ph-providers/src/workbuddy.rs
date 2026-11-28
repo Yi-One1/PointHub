@@ -39,6 +39,18 @@ const USAGE_PATH: &str = "/billing/meter/get-user-request-usage";
 const FREE_PACKAGES_PATH: &str = "/billing/meter/get-user-resource-free-packages";
 /// 每日免费额度：每天刷新，不是一笔发放，列出来会天天重复。
 const DAILY_FREE_CODE: &str = "TCACA_code_001_PqouKr6QWV";
+/// 免费积分包代码（从客户端 `app.asar` 还原）。
+///
+/// 平台把 `PackageCodes` 当过滤条件：少传一个代码，那一类发放就查不到。
+/// 每日额度也在列表里，靠 `parse_package_grants` 单独剔除。
+const FREE_PACKAGE_CODES: &[&str] = &[
+    DAILY_FREE_CODE,
+    "TCACA_code_008_cfWoLwvjU4",
+    "TCACA_code_006_DbXS0lrypC",
+    "TCACA_code_007_nzdH5h4Nl0",
+    "TCACA_code_028_NtpWi0jzXs",
+    "TCACA_code_029_6wCGEWquYy",
+];
 
 pub struct WorkBuddyProvider {
     client: reqwest::Client,
@@ -159,6 +171,68 @@ pub(crate) fn parse_usage_page(body: &Value, page: u32, page_size: u32) -> Resul
         gained: 0.0,
         note: None,
     })
+}
+
+/// 免费积分包查询体。
+///
+/// 有效包必须与客户端完全一致地带上 `Status` / `PackageCodes` / `SlicePeriod*`：
+/// 少任何一个字段，平台都会返回空列表——这正是「明细里没有发放行」的根因。
+///
+/// `history` 为 `true` 时改查区间内已失效/已用完的包：状态与时间范围字段
+/// 是按接口命名推断的，查询失败由调用方静默跳过。
+fn package_query_body(history: bool, from: chrono::NaiveDate, to: chrono::NaiveDate) -> Value {
+    let today = chrono::Local::now().date_naive();
+    let mut body = json!({
+        "PageNumber": 1,
+        "PageSize": 200,
+        "PackageCodes": FREE_PACKAGE_CODES,
+        "IsDisplayTotalInfo": true,
+    });
+    if history {
+        body["Status"] = json!([1, 2]);
+        body["OrderBy"] = json!("endTime");
+        body["SortBy"] = json!("desc");
+        body["PackageEndTimeRangeBegin"] = json!(format!("{} 00:00:00", from.format("%Y-%m-%d")));
+        body["PackageEndTimeRangeEnd"] = json!(format!("{} 23:59:59", to.format("%Y-%m-%d")));
+    } else {
+        body["Status"] = json!([0, 3]);
+        body["SlicePeriodStartTime"] = json!(format!("{} 00:00:00", today.format("%Y-%m-%d")));
+        body["SlicePeriodEndTime"] = json!(format!("{} 23:59:59", today.format("%Y-%m-%d")));
+    }
+    body
+}
+
+/// 两路查询的去重键：优先 `ResourceId`，缺失时用「包代码 + 起始时间」兜底。
+fn package_key(row: &Value) -> Option<String> {
+    if let Some(id) = row
+        .get("ResourceId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(id.to_string());
+    }
+    let code = row.get("PackageCode").and_then(Value::as_str)?.trim();
+    let start = row.get("DeductionStartTime")?;
+    Some(format!("{code}-{}", parse_billing_ms(Some(start))?))
+}
+
+/// 合并「有效包 + 历史包」：同一个包只保留第一条（有效包优先）。
+fn merge_grant_rows(active: Vec<Value>, history: Vec<Value>) -> Vec<Value> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for row in active.into_iter().chain(history) {
+        match package_key(&row) {
+            // 没有可用键的行无法判断是否重复，宁可多保留也不丢发放。
+            None => out.push(row),
+            Some(key) => {
+                if seen.insert(key) {
+                    out.push(row);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// 免费积分包 → 官方发放行。
@@ -725,9 +799,10 @@ impl Provider for WorkBuddyProvider {
 
     /// 官方发放记录：读免费积分包（活动 / 礼包 / 额外赠送）。
     ///
-    /// 平台没有逐笔发放历史，这里用当前仍有效的积分包近似：
-    /// 每个包按起始时间出一行，金额取包的总额度。每日免费额度会每天刷新，
-    /// 单独排除，避免同一份额度每天重复出现。
+    /// 平台没有逐笔发放接口，这里用积分包近似：每个包按起始时间出一行，
+    /// 金额取包的总额度。先查当前有效包，再补一次区间内已过期的包，
+    /// 两路按 `ResourceId` 去重。每日免费额度会每天刷新，单独排除，
+    /// 避免同一份额度每天重复出现。
     async fn usage_grants(
         &self,
         _account: &Account,
@@ -738,40 +813,21 @@ impl Provider for WorkBuddyProvider {
         let mut cred = cred.clone();
         self.ensure_token(&mut cred).await?;
         let base = Self::signin_base(&cred);
-        let token = cred.access_token.clone().unwrap_or_default();
-        let mut rb = self
-            .client
-            .post(format!("{base}{FREE_PACKAGES_PATH}"))
-            .bearer_auth(token)
-            .header("accept", "application/json")
-            .header("accept-language", "zh-CN")
-            .header("X-Client-Platform", "workbuddy");
-        if let Some(uid) = crate::identity::platform_uid(&cred) {
-            rb = rb.header("X-User-Id", uid);
-        }
-        if let Some(domain) = cred.domain.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            rb = rb.header("X-Domain", domain);
-        }
-        let resp = with_ua(rb, &cred)
-            .json(&json!({
-                "PageNumber": 1,
-                "PageSize": 100,
-                "OnlyValidPeriod": true,
-                "IsDisplayTotalInfo": true,
-            }))
-            .send()
+        // 有效包：与客户端同款请求体，失败要如实报错，否则用户只会看到「少了发放行」。
+        let active = self
+            .query_packages(&base, &cred, &package_query_body(false, from, to))
             .await?;
-        let status = resp.status().as_u16();
-        let body: Value = resp.json().await.unwrap_or_else(|_| json!({}));
-        if let Some(e) = http::map_status(status, &body) {
-            return Err(e);
-        }
-        let rows = body
-            .pointer("/data/Accounts")
-            .and_then(Value::as_array)
-            .cloned()
+        // 历史包：状态与结束时间范围只能靠推断，查询失败就静默跳过，
+        // 不能连累有效包的展示。
+        let history = self
+            .query_packages(&base, &cred, &package_query_body(true, from, to))
+            .await
             .unwrap_or_default();
-        Ok(parse_package_grants(&rows, from, to))
+        Ok(parse_package_grants(
+            &merge_grant_rows(active, history),
+            from,
+            to,
+        ))
     }
 
     async fn travel(
@@ -849,6 +905,40 @@ impl Provider for WorkBuddyProvider {
 }
 
 impl WorkBuddyProvider {
+    /// 调免费积分包接口，返回 `data.Accounts` 原始行。
+    async fn query_packages(
+        &self,
+        base: &str,
+        cred: &Credential,
+        payload: &Value,
+    ) -> Result<Vec<Value>> {
+        let token = cred.access_token.clone().unwrap_or_default();
+        let mut rb = self
+            .client
+            .post(format!("{base}{FREE_PACKAGES_PATH}"))
+            .bearer_auth(token)
+            .header("accept", "application/json")
+            .header("accept-language", "zh-CN")
+            .header("X-Client-Platform", "workbuddy");
+        if let Some(uid) = crate::identity::platform_uid(cred) {
+            rb = rb.header("X-User-Id", uid);
+        }
+        if let Some(domain) = cred.domain.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            rb = rb.header("X-Domain", domain);
+        }
+        let resp = with_ua(rb, cred).json(payload).send().await?;
+        let status = resp.status().as_u16();
+        let body: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+        if let Some(e) = http::map_status(status, &body) {
+            return Err(e);
+        }
+        Ok(body
+            .pointer("/data/Accounts")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default())
+    }
+
     async fn travel_status(&self, cred: &Credential) -> Result<TravelSnapshot> {
         let token = cred.access_token.clone().unwrap_or_default();
         let url = format!("{TRAVEL_BASE}/activity/growth/buddy/travel/status");
@@ -1043,6 +1133,50 @@ mod tests {
         assert_eq!(grants[0].source, "official");
         assert_eq!(grants[1].title, "新人礼包");
         assert!((grants[1].delta - 200.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn package_query_body_matches_client() {
+        let from = chrono::NaiveDate::from_ymd_opt(2026, 11, 20).unwrap();
+        let to = chrono::NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
+        let body = package_query_body(false, from, to);
+        assert_eq!(body["PageSize"], 200);
+        assert_eq!(body["Status"], json!([0, 3]));
+        assert_eq!(body["IsDisplayTotalInfo"], true);
+        // 少传 PackageCodes 平台就只认可代码列表里的包，活动/礼包必须在内
+        let codes = body["PackageCodes"].as_array().unwrap();
+        assert!(codes.iter().any(|c| c == "TCACA_code_007_nzdH5h4Nl0"));
+        assert!(codes.iter().any(|c| c == "TCACA_code_006_DbXS0lrypC"));
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        assert_eq!(body["SlicePeriodStartTime"], format!("{today} 00:00:00"));
+        assert_eq!(body["SlicePeriodEndTime"], format!("{today} 23:59:59"));
+
+        let history = package_query_body(true, from, to);
+        assert_eq!(history["Status"], json!([1, 2]));
+        assert_eq!(history["PackageEndTimeRangeBegin"], "2026-11-20 00:00:00");
+        assert_eq!(history["PackageEndTimeRangeEnd"], "2026-11-30 23:59:59");
+        assert!(history.get("SlicePeriodStartTime").is_none());
+    }
+
+    #[test]
+    fn merge_grant_rows_dedupes_by_resource_id() {
+        let active = vec![
+            json!({"ResourceId": "r1", "PackageCode": "TCACA_code_007_nzdH5h4Nl0"}),
+            json!({"ResourceId": "r2", "PackageCode": "TCACA_code_006_DbXS0lrypC"}),
+        ];
+        let history = vec![
+            // 与有效包重复：不能再算一次
+            json!({"ResourceId": "r1", "PackageCode": "TCACA_code_007_nzdH5h4Nl0"}),
+            // 只有历史包才有
+            json!({"ResourceId": "r3", "PackageCode": "TCACA_code_029_6wCGEWquYy"}),
+            // 缺 ResourceId：按包代码 + 起始时间去重
+            json!({"PackageCode": "TCACA_code_007_nzdH5h4Nl0", "DeductionStartTime": "2026-11-21 10:00:00"}),
+            json!({"PackageCode": "TCACA_code_007_nzdH5h4Nl0", "DeductionStartTime": "2026-11-21 10:00:00"}),
+        ];
+        let merged = merge_grant_rows(active, history);
+        assert_eq!(merged.len(), 4);
+        assert_eq!(merged[0]["ResourceId"], "r1", "有效包排在前面，保留第一条");
+        assert_eq!(merged[2]["ResourceId"], "r3");
     }
 
     #[test]

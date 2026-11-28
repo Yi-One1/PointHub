@@ -85,6 +85,11 @@ pub struct MonthPoint {
     pub down: f64,
 }
 
+/// 明细行缓存的新鲜期：超过这个时间只标记「过期」，由界面在后台静默刷新。
+const USAGE_ROWS_TTL: i64 = 300;
+/// 最多保留多少个「账号 + 区间」的明细行缓存，避免无限增长。
+const USAGE_ROWS_MAX: usize = 24;
+
 pub struct Engine {
     store: Store,
     vault: Vault,
@@ -339,6 +344,15 @@ impl Engine {
             device,
             usage_rows: HashMap::new(),
         };
+        // 明细行缓存落盘：下次打开明细页/弹窗先用上次结果秒开，再按新鲜度后台刷新。
+        engine.usage_rows = engine
+            .store
+            .load_usage_rows()
+            .unwrap_or_default()
+            .entries
+            .into_iter()
+            .map(|(k, e)| (k, (e.fetched_at, e.rows, e.daily_aggregate)))
+            .collect();
         // 老数据迁移：账号上带的是「按账号 id + 日期」的旧抖动，
         // 统一收敛到「平台基准 + 同平台序号错峰」，同一平台多账号才真正错开。
         engine.reconcile_schedules()?;
@@ -917,6 +931,10 @@ impl Engine {
         self.vault.remove(account_id);
         self.vault.flush()?;
         self.store.save_accounts(&self.accounts)?;
+        // 账号删了，它的明细行缓存也不该继续占地方。
+        let prefix = format!("{account_id}|");
+        self.usage_rows.retain(|k, _| !k.starts_with(&prefix));
+        self.persist_usage_rows();
         // 少了一个账号，该平台的错峰分布也变了：3 个号删到 2 个时，
         // 剩下两个要重新铺满窗口，否则界面上会出现「2 个账号 · 00:10 / 00:13」
         // 这种与「窗口内均匀错开」自相矛盾的预览。
@@ -1123,6 +1141,8 @@ impl Engine {
         let mut official_rows: Vec<UsageItem> = Vec::new();
         let mut official_ok = false;
         let mut daily_aggregate = false;
+        // 结果来自旧缓存（超过新鲜期）时为 true，界面据此后台静默刷新。
+        let mut stale = false;
 
         if cap.usage && provider.usage_ready(&stored) {
             let mut cred = stored.clone();
@@ -1141,47 +1161,58 @@ impl Engine {
                 // 否则「每页 10 条」会被额外插入的签到行撑破。
                 let key = format!("{account_id}|{from}|{to}");
                 let now = chrono::Local::now().timestamp();
+                // 缓存优先：有就直接返回，翻页不再打官方接口；只在过期时打 stale 标记。
                 let cached = if force {
                     None
                 } else {
-                    self.usage_rows
-                        .get(&key)
-                        .filter(|(t, _, _)| now - *t < 60)
-                        .map(|(_, rows, daily)| (rows.clone(), *daily))
+                    self.usage_rows.get(&key).cloned()
                 };
                 match cached {
-                    Some((rows, daily)) => {
+                    Some((fetched_at, rows, daily)) => {
                         official_ok = true;
                         official_rows = rows;
                         daily_aggregate = daily;
+                        stale = now - fetched_at >= USAGE_ROWS_TTL;
                     }
-                    None => match self.fetch_usage_rows(&account, &cred, from, to).await {
-                        Ok((rows, daily)) => {
-                            if self.usage_rows.len() > 8 {
-                                self.usage_rows.clear();
+                    None => {
+                        // 强制刷新失败时还有这份旧结果可以兜底。
+                        let previous = self.usage_rows.get(&key).cloned();
+                        match self.fetch_usage_rows(&account, &cred, from, to).await {
+                            Ok((mut rows, daily)) => {
+                                // 发放行并入同一份缓存：否则每翻一页都要再请求一次发放接口。
+                                if let Ok(grants) =
+                                    provider.usage_grants(&account, &cred, from, to).await
+                                {
+                                    rows.extend(grants);
+                                }
+                                official_ok = true;
+                                official_rows = rows.clone();
+                                daily_aggregate = daily;
+                                self.remember_usage_rows(key, now, rows, daily);
                             }
-                            self.usage_rows.insert(key, (now, rows.clone(), daily));
-                            official_ok = true;
-                            official_rows = rows;
-                            daily_aggregate = daily;
-                        }
-                        Err(e) => {
-                            if matches!(e, Error::Auth(_)) {
-                                self.note_error(account_id, &e.user_message());
+                            Err(e) => {
+                                if let Some((fetched_at, rows, daily)) = previous {
+                                    // 刷新失败不该把已有内容变成空白，退回上次结果并说明。
+                                    official_ok = true;
+                                    official_rows = rows;
+                                    daily_aggregate = daily;
+                                    stale = now - fetched_at >= USAGE_ROWS_TTL;
+                                    note = Some(format!(
+                                        "刷新失败，显示上次读取的结果：{}",
+                                        e.user_message()
+                                    ));
+                                } else {
+                                    if matches!(e, Error::Auth(_)) {
+                                        self.note_error(account_id, &e.user_message());
+                                    }
+                                    note = Some(format!(
+                                        "官方明细读取失败，以下为本机签到记录：{}",
+                                        e.user_message()
+                                    ));
+                                }
                             }
-                            note = Some(format!(
-                                "官方明细读取失败，以下为本机签到记录：{}",
-                                e.user_message()
-                            ));
                         }
-                    },
-                }
-            }
-            // Trae 的积分包里有官方「获得」记录（签到 / 每月登录 / 新用户福利）。
-            // 拿不到不阻断消耗明细，继续用本机签到兜底。
-            if official_ok {
-                if let Ok(grants) = provider.usage_grants(&account, &cred, from, to).await {
-                    official_rows.extend(grants);
+                    }
                 }
             }
             // 令牌可能被轮换，必须回写。
@@ -1253,7 +1284,57 @@ impl Engine {
             spent,
             gained,
             note,
+            stale,
         })
+    }
+
+    /// 记住某区间的官方行：更新内存、淘汰最旧条目并落盘。
+    fn remember_usage_rows(
+        &mut self,
+        key: String,
+        at: i64,
+        rows: Vec<UsageItem>,
+        daily_aggregate: bool,
+    ) {
+        self.usage_rows.insert(key, (at, rows, daily_aggregate));
+        while self.usage_rows.len() > USAGE_ROWS_MAX {
+            let oldest = self
+                .usage_rows
+                .iter()
+                .min_by_key(|(_, (t, _, _))| *t)
+                .map(|(k, _)| k.clone());
+            match oldest {
+                Some(k) => {
+                    self.usage_rows.remove(&k);
+                }
+                None => break,
+            }
+        }
+        self.persist_usage_rows();
+    }
+
+    /// 把内存里的明细行缓存写回磁盘；写失败只记日志，不影响明细本身展示。
+    fn persist_usage_rows(&self) {
+        let cache = ph_core::UsageRowsCache {
+            entries: self
+                .usage_rows
+                .iter()
+                .map(|(k, (t, rows, daily))| {
+                    (
+                        k.clone(),
+                        ph_core::UsageRowsEntry {
+                            fetched_at: *t,
+                            rows: rows.clone(),
+                            daily_aggregate: *daily,
+                        },
+                    )
+                })
+                .collect(),
+        };
+        if let Err(e) = self.store.save_usage_rows(&cache) {
+            self.store
+                .log(&format!("明细行缓存写入失败：{}", e.user_message()));
+        }
     }
 
     /// 保存网页登录态（Trae / Qoder 的官方明细用得到）。
@@ -1296,6 +1377,7 @@ impl Engine {
         self.vault.flush()?;
         let prefix = format!("{account_id}|");
         self.usage_rows.retain(|k, _| !k.starts_with(&prefix));
+        self.persist_usage_rows();
         Ok(matches)
     }
 
@@ -2713,6 +2795,91 @@ mod tests {
         assert!(!last.has_more);
         // 倒序：第一页最新，最后一页最早。
         assert!(first.items[0].at > last.items[0].at);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn usage_detail_serves_row_cache_and_marks_stale() {
+        // 有缓存就不再打官方接口：翻页/重开应该立刻拿到同一份行；
+        // 超过新鲜期只打 stale 标记，由界面后台刷新。
+        let dir = tmpdir("usage-row-cache");
+        let mut e = Engine::open(Some(dir.clone())).unwrap();
+        let mut cred = Credential::from_refresh_token("tok-row-cache");
+        cred.access_token = Some("at".into());
+        cred.expires_at = Some(chrono::Local::now().timestamp() + 86_400);
+        cred.refresh_token = None;
+        let acc = e.add_account(Vendor::WorkBuddy, "缓存号", cred).unwrap();
+        let today = chrono::Local::now().date_naive();
+        let key = format!("{}|{}|{}", acc.id, today, today);
+        let now = chrono::Local::now().timestamp();
+        let row = || UsageItem {
+            id: "wb-row-1".into(),
+            at: Some(now),
+            time_text: None,
+            delta: -12.5,
+            kind: "usage".into(),
+            title: "glm-5.3-flash".into(),
+            detail: None,
+            source: "official".into(),
+        };
+
+        e.usage_rows.insert(key.clone(), (now, vec![row()], false));
+        let fresh = e
+            .usage_detail(&acc.id, today, today, 1, 10, false)
+            .await
+            .unwrap();
+        assert!(fresh.official);
+        assert!(!fresh.stale);
+        assert_eq!(fresh.items.len(), 1);
+        assert_eq!(fresh.spent, 12.5);
+
+        // 10 分钟前的缓存：仍然直接返回，但告诉界面「该刷新了」
+        e.usage_rows
+            .insert(key.clone(), (now - 600, vec![row()], false));
+        let old = e
+            .usage_detail(&acc.id, today, today, 1, 10, false)
+            .await
+            .unwrap();
+        assert!(old.official);
+        assert!(old.stale, "超过 5 分钟要标记过期");
+        assert_eq!(old.items.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn usage_rows_cache_survives_reopen() {
+        // 明细行必须跨进程复用，否则每次启动后第一次打开都要全量重拉。
+        let dir = tmpdir("usage-row-persist");
+        let mut e = Engine::open(Some(dir.clone())).unwrap();
+        let acc = e
+            .add_account(
+                Vendor::WorkBuddy,
+                "持久号",
+                Credential::from_refresh_token("tok-persist"),
+            )
+            .unwrap();
+        let key = format!("{}|2026-11-01|2026-11-02", acc.id);
+        let row = UsageItem {
+            id: "wb-keep-1".into(),
+            at: Some(1_700_000_000),
+            time_text: None,
+            delta: 200.0,
+            kind: "grant".into(),
+            title: "活动积分".into(),
+            detail: None,
+            source: "official".into(),
+        };
+        e.remember_usage_rows(key.clone(), 1_700_000_000, vec![row], false);
+        drop(e);
+
+        let reopened = Engine::open(Some(dir.clone())).unwrap();
+        let (_, rows, daily) = reopened
+            .usage_rows
+            .get(&key)
+            .unwrap_or_else(|| panic!("重开后应读回 {key}"));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title, "活动积分");
+        assert!(!daily);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

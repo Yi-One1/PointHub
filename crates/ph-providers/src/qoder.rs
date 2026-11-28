@@ -370,6 +370,7 @@ impl QoderCnProvider {
             spent: 0.0,
             gained: 0.0,
             note: None,
+            stale: false,
         })
     }
 
@@ -416,6 +417,7 @@ impl QoderCnProvider {
             spent: 0.0,
             gained: 0.0,
             note: None,
+            stale: false,
         })
     }
 

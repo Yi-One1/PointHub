@@ -101,7 +101,9 @@ function validateRange(from: string, to: string): string | null {
 /**
  * 取某账号某一页的明细。
  *
- * `force=true` 跳过后端 60 秒会话缓存（点「刷新明细」时用）。
+ * 后端有落盘缓存：同一「账号 + 区间」直接返回上次结果，只有超过新鲜期才在
+ * 结果里标 `stale`。这里先展示缓存，再静默取一次最新，打开和翻页都不闪空白。
+ * `force=true` 跳过后端缓存（点「刷新明细」时用）。
  * 用递增序号丢弃过期响应，快速切账号/翻页时不会把旧数据盖回来。
  */
 export function useUsage(
@@ -114,13 +116,17 @@ export function useUsage(
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const seq = useRef(0);
+  // 已自动刷新过的区间：接口一直返回 stale 时也不会无限循环。
+  const autoRefreshed = useRef<string | null>(null);
 
   const load = useCallback(
-    async (force: boolean) => {
+    async (force: boolean, silent = false) => {
       if (!accountId) return;
       const mine = ++seq.current;
-      setLoading(true);
-      setError(null);
+      if (!silent) {
+        setLoading(true);
+        setError(null);
+      }
       try {
         const res = await api.usageDetail(
           accountId,
@@ -132,10 +138,18 @@ export function useUsage(
         );
         if (mine !== seq.current) return;
         setData(res);
+        const key = `${accountId}|${range.from}|${range.to}`;
+        if (force) {
+          autoRefreshed.current = null;
+        } else if (res.stale && autoRefreshed.current !== key) {
+          // 缓存过期：先让用户看到旧结果，再在后台静默换成最新，不阻塞界面。
+          autoRefreshed.current = key;
+          void load(true, true);
+        }
       } catch (e) {
-        if (mine === seq.current) setError(String(e));
+        if (mine === seq.current && !silent) setError(String(e));
       } finally {
-        if (mine === seq.current) setLoading(false);
+        if (mine === seq.current && !silent) setLoading(false);
       }
     },
     [accountId, range.from, range.to, page, pageSize],
@@ -154,6 +168,8 @@ export function useUsage(
     items: data?.items ?? [],
     loading,
     error,
+    /** 已有数据、只是正在后台取下一页/最新数据 */
+    refreshing: loading && data !== null,
     reload: () => void load(true),
   };
 }

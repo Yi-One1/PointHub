@@ -31,12 +31,14 @@ export function UsageModal({
   const [range, setRange] = useState<UsageRange>(() => presetRange("7"));
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
-  const { data, items, loading, error, reload } = useUsage(
+  const { data, items, loading, error, refreshing, reload } = useUsage(
     account.id,
     range,
     page,
     pageSize,
   );
+  // 首次打开才显示整块占位；翻页时保留旧列表，避免闪白。
+  const firstLoad = loading && data === null;
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -101,7 +103,7 @@ export function UsageModal({
         <UsageSummary spent={data?.spent ?? 0} gained={data?.gained ?? 0} />
 
         <div className="usage-body">
-          {loading ? (
+          {firstLoad ? (
             <p className="panel-empty">正在读取…</p>
           ) : items.length === 0 ? (
             <p className="panel-empty">
@@ -109,7 +111,7 @@ export function UsageModal({
             </p>
           ) : (
             <>
-              <div className="usage-scroll">
+              <div className={`usage-scroll${refreshing ? " refreshing" : ""}`}>
                 <UsageRows items={items} />
               </div>
               <UsageFooter

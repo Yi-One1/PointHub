@@ -317,6 +317,32 @@ test("G3 Qoder：导入即看每日合计，网页登录后按对话", () => {
   assert.ok(WEB_LOGIN.includes("web_csrf: csrf.clone()"));
 });
 
+test("明细打开与翻页：缓存优先，不整块闪成「正在读取」", () => {
+  // 后端：明细行缓存落盘，过期只打 stale 标记，不再每次打开都阻塞等官方接口
+  assert.ok(ENGINE.includes("load_usage_rows"));
+  assert.ok(ENGINE.includes("save_usage_rows"));
+  assert.ok(ENGINE.includes("remember_usage_rows"));
+  assert.ok(ENGINE.includes("const USAGE_ROWS_TTL: i64 = 300;"));
+  assert.ok(ENGINE.includes("stale = now - fetched_at >= USAGE_ROWS_TTL"));
+  // 发放行并入同一次抓取：缓存命中（翻页）不再重复请求发放接口
+  assert.ok(ENGINE.includes("rows.extend(grants)"));
+  assert.equal(
+    (ENGINE.match(/usage_grants\(/g) || []).length,
+    1,
+    "发放行只随官方行一起取",
+  );
+  // 前端：只有完全没有数据时才显示整块占位，翻页/换账号保留旧列表
+  assert.ok(USAGE_SCREEN.includes("const firstLoad = loading && data === null;"));
+  assert.ok(USAGE_MODAL.includes("const firstLoad = loading && data === null;"));
+  assert.ok(USAGE_SCREEN.includes('`usage-scroll${refreshing ? " refreshing" : ""}`'));
+  assert.ok(USAGE_MODAL.includes('`usage-scroll${refreshing ? " refreshing" : ""}`'));
+  // 缓存过期：先展示旧结果，再后台静默刷新
+  assert.ok(USAGE_LIST.includes("res.stale"));
+  assert.ok(USAGE_LIST.includes("load(true, true)"));
+  assert.ok(TYPES.includes("stale?: boolean"));
+  assert.match(CSS, /\.usage-scroll\.refreshing \{[\s\S]*opacity: 0\.55;/);
+});
+
 test("明细列表在窄窗口也能读：来源列与金额列固定宽", () => {
   assert.match(CSS, /\.usage-row \{[\s\S]*grid-template-columns: 86px minmax\(0, 1fr\) 38px 96px;/);
   assert.match(CSS, /\.usage-delta\.spend \{\s*color: var\(--danger\);/);

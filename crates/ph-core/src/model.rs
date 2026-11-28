@@ -438,6 +438,11 @@ pub struct UsagePage {
     /// 读取失败或降级说明，界面直接展示。
     #[serde(default)]
     pub note: Option<String>,
+    /// 本次结果是本地缓存且已超过新鲜期。
+    ///
+    /// 界面先展示缓存（秒开），再据此在后台静默刷新，避免每次打开都阻塞等官方接口。
+    #[serde(default)]
+    pub stale: bool,
 }
 
 /// 某个账号某一天的官方明细汇总。
@@ -481,6 +486,28 @@ impl UsageCache {
     pub fn gained_on(&self, account_id: &str, date: &str) -> Option<f64> {
         self.day(account_id, date).map(|d| d.gained)
     }
+}
+
+/// 明细页逐行缓存的持久化形态。
+///
+/// 键是 `账号 id|起|止`：分页只切内存里的同一份行，不重复请求官方接口。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UsageRowsCache {
+    #[serde(default)]
+    pub entries: std::collections::BTreeMap<String, UsageRowsEntry>,
+}
+
+/// 一个日期区间抓取到的官方明细行。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UsageRowsEntry {
+    /// 抓取时间（epoch 秒）。
+    #[serde(default)]
+    pub fetched_at: i64,
+    #[serde(default)]
+    pub rows: Vec<UsageItem>,
+    /// 官方只给了每日合计（Qoder 未登录网页时）。
+    #[serde(default)]
+    pub daily_aggregate: bool,
 }
 
 /// 签到结果的状态分类。

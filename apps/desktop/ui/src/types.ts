@@ -182,6 +182,8 @@ export interface UsagePage {
   identity_mismatch?: boolean;
   /** 官方明细只有每日合计（Qoder 未登录网页时） */
   daily_aggregate?: boolean;
+  /** 结果来自本地缓存且已过期；界面先展示，再在后台静默刷新 */
+  stale?: boolean;
   /** 所选时间范围内的消耗合计（正数） */
   spent: number;
   /** 所选时间范围内的获得合计（正数，通常来自本机签到） */

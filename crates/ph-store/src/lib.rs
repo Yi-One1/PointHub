@@ -303,6 +303,7 @@ pub mod locate {
             files::HISTORY,
             files::EVENTS,
             files::USAGE_CACHE,
+            files::USAGE_ROWS,
         ]
         .iter()
         .any(|n| dir.join(n).is_file())
@@ -458,6 +459,7 @@ pub mod purge {
         files::HISTORY,
         files::EVENTS,
         files::USAGE_CACHE,
+        files::USAGE_ROWS,
         files::DEVICE,
         files::DEVICES,
         files::TOMBSTONES,
@@ -468,6 +470,7 @@ pub mod purge {
         "settings.broken.json",
         "settings.tmp",
         "usage-cache.tmp",
+        "usage-rows.tmp",
         "location.tmp",
         // 图标缓存版本标记，删了下次启动会重新生成。
         ".icons-version",
@@ -629,6 +632,25 @@ impl Store {
         let body = serde_json::to_vec_pretty(cache)
             .map_err(|e| Error::Format(format!("明细缓存序列化失败：{e}")))?;
         write_atomic(&self.path_of(files::USAGE_CACHE), &body)
+    }
+
+    /// 读取明细页逐行缓存。文件不存在或损坏时退回空缓存，明细会自动重新拉取。
+    pub fn load_usage_rows(&self) -> Result<ph_core::UsageRowsCache> {
+        let p = self.path_of(files::USAGE_ROWS);
+        if !p.exists() {
+            return Ok(ph_core::UsageRowsCache::default());
+        }
+        let raw = std::fs::read_to_string(&p).map_err(|e| Error::Io(e.to_string()))?;
+        if raw.trim().is_empty() {
+            return Ok(ph_core::UsageRowsCache::default());
+        }
+        Ok(serde_json::from_str(&raw).unwrap_or_default())
+    }
+
+    pub fn save_usage_rows(&self, cache: &ph_core::UsageRowsCache) -> Result<()> {
+        let body = serde_json::to_vec(&cache)
+            .map_err(|e| Error::Format(format!("明细行缓存序列化失败：{e}")))?;
+        write_atomic(&self.path_of(files::USAGE_ROWS), &body)
     }
 
     /// 追加一条活动流水（签到 / 派猫猫）。同样是 JSONL 追加写。

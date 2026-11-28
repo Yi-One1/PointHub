@@ -2533,6 +2533,12 @@ html[data-window="ball"] body {
   background: var(--surface);
 }
 
+/* 翻页/后台刷新时保留旧列表，只轻微变淡，避免整块闪成「正在读取…」 */
+.usage-scroll.refreshing {
+  opacity: 0.55;
+  transition: opacity 0.15s ease;
+}
+
 /* 独立明细页：占满窗口剩余高度，账号/范围/合计固定，只有列表内部滚动 */
 .usage-screen {
   display: flex;

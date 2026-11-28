@@ -73,12 +73,14 @@ export function UsageScreen({
   };
 
   const account = accounts.find((a) => a.id === accountId) ?? null;
-  const { data, items, loading, error, reload } = useUsage(
+  const { data, items, loading, error, refreshing, reload } = useUsage(
     accountId,
     range,
     page,
     pageSize,
   );
+  // 只有「还没有任何数据」时才显示整块占位；翻页/换账号保留旧列表，避免闪白。
+  const firstLoad = loading && data === null;
 
   const changeRange = (next: UsageRange) => {
     setRange(next);
@@ -169,7 +171,7 @@ export function UsageScreen({
           <UsageSummary spent={data?.spent ?? 0} gained={data?.gained ?? 0} />
 
           <section className="panel usage-page">
-            {loading ? (
+            {firstLoad ? (
               <p className="panel-empty">正在读取…</p>
             ) : items.length === 0 ? (
               <p className="panel-empty">
@@ -177,7 +179,7 @@ export function UsageScreen({
               </p>
             ) : (
               <>
-                <div className="usage-scroll">
+                <div className={`usage-scroll${refreshing ? " refreshing" : ""}`}>
                   <UsageRows items={items} />
                 </div>
                 <UsageFooter

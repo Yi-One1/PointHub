@@ -890,6 +890,7 @@ fn parse_usage_page(body: &Value, page: u32, page_size: u32) -> Result<UsagePage
         spent: 0.0,
         gained: 0.0,
         note: None,
+        stale: false,
     })
 }
 

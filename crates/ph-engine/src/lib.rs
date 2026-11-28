@@ -116,6 +116,56 @@ fn infer_source(a: &Account) -> Option<String> {
     }
 }
 
+/// 从 `Cookie` 头里取指定名字的值。
+fn cookie_value(cookie: &str, names: &[&str]) -> Option<String> {
+    cookie.split(';').find_map(|part| {
+        let (k, v) = part.trim().split_once('=')?;
+        names.contains(&k).then(|| v.trim().to_string())
+    })
+}
+
+/// 只露尾号，避免把完整账号 id 显示在界面上。
+fn uid_tail(uid: &str) -> String {
+    let chars: Vec<char> = uid.chars().collect();
+    let n = chars.len().min(4);
+    chars[chars.len() - n..].iter().collect()
+}
+
+/// 网页账号 (`uid_tt`) 与导入账号 (`platform_uid`) 是否一致。
+///
+/// 两边都是数字 id 才敢下结论；格式不认识时返回 None，界面显示「无法确认」，
+/// 避免把不同命名空间的 id 误判成「登错号」。
+fn trae_uid_match(cookie: &str, imported: &str) -> Option<bool> {
+    let web = cookie_value(cookie, &["uid_tt", "uid_tt_ss"])?;
+    let imported = imported.trim();
+    if imported.is_empty() {
+        return None;
+    }
+    if web == imported {
+        return Some(true);
+    }
+    let numeric = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if numeric(&web) && numeric(imported) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn trae_identity_note(cred: &Credential) -> Option<String> {
+    let imported = cred.platform_uid.as_deref()?;
+    let cookie = cred.cookie.as_deref()?;
+    if trae_uid_match(cookie, imported)? {
+        return None;
+    }
+    let web = cookie_value(cookie, &["uid_tt", "uid_tt_ss"]).unwrap_or_default();
+    Some(format!(
+        "网页登录账号（尾号 {}）与导入账号（尾号 {}）不一致，可能登错了号，请重新登录网页账号",
+        uid_tail(&web),
+        uid_tail(imported)
+    ))
+}
+
 fn device_kind() -> &'static str {
     if cfg!(target_os = "android") {
         "android"
@@ -1095,6 +1145,17 @@ impl Engine {
             note = Some("该平台官方明细尚未接入，以下为本机签到记录".into());
         }
 
+        // 网页登录态可能属于另一个 Trae 账号：登错号时接口会返回 0 条，
+        // 看起来像「没有明细」。这里把身份不一致直接写进提示，用户能立刻换号。
+        if account.vendor == Vendor::TraeCn {
+            if let Some(msg) = trae_identity_note(&stored) {
+                note = Some(match note {
+                    Some(n) => format!("{msg}；{n}"),
+                    None => msg,
+                });
+            }
+        }
+
         // 官方明细（WorkBuddy / Trae）只有模型调用的消耗流水，没有签到或奖励的
         // 获得流水；获得行只能由本机签到记录补齐，并逐条标注 source=local。
         // 合并后按时间倒序，再切出当前页。
@@ -1129,7 +1190,7 @@ impl Engine {
     ///
     /// Cookie 只写进加密凭据仓，不落日志；同时清掉该账号的明细行缓存，
     /// 让下一次打开明细立刻改用官方数据，而不是继续显示降级结果。
-    pub fn set_web_cookie(&mut self, account_id: &str, cookie: String) -> Result<()> {
+    pub fn set_web_cookie(&mut self, account_id: &str, cookie: String) -> Result<Option<bool>> {
         if !self.accounts.iter().any(|a| a.id == account_id) {
             return Err(Error::NotFound(format!("账号 {account_id}")));
         }
@@ -1138,12 +1199,18 @@ impl Engine {
             .get(account_id)
             .cloned()
             .ok_or_else(|| Error::Auth("该账号还没有导入凭据".into()))?;
+        // 网页账号与导入账号是否一致：`uid_tt` 和 OAuth 的 user_id 都是数字 id。
+        // 拿不到或格式不认识时返回 None，由界面显示「无法确认」，不误报。
+        let matches = cred
+            .platform_uid
+            .as_deref()
+            .and_then(|uid| trae_uid_match(&cookie, uid));
         cred.cookie = Some(cookie);
         self.vault.put(account_id, cred);
         self.vault.flush()?;
         let prefix = format!("{account_id}|");
         self.usage_rows.retain(|k, _| !k.starts_with(&prefix));
-        Ok(())
+        Ok(matches)
     }
 
     /// 取回区间内全部官方明细行（自动翻页）。
@@ -3631,4 +3698,32 @@ mod tests {
         assert!(e.checkin_alerts(now).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn trae_web_uid_comparison() {
+        assert_eq!(trae_uid_match("sid_tt=x; uid_tt=1234", "1234"), Some(true));
+        assert_eq!(trae_uid_match("sid_tt=x; uid_tt=1234", "9999"), Some(false));
+        // 格式不认识或缺少 Cookie 时不乱下结论
+        assert_eq!(trae_uid_match("sid_tt=x; uid_tt=abc", "1234"), None);
+        assert_eq!(trae_uid_match("sid_tt=x", "1234"), None);
+        assert_eq!(trae_uid_match("uid_tt=1234", ""), None);
+    }
+
+    #[test]
+    fn trae_identity_note_only_when_mismatched() {
+        let mut cred = Credential::from_access_token("jwt");
+        cred.platform_uid = Some("1234".into());
+        cred.cookie = Some("uid_tt=1234; sessionid=x".into());
+        assert!(trae_identity_note(&cred).is_none());
+
+        cred.cookie = Some("uid_tt=9999; sessionid=x".into());
+        let note = trae_identity_note(&cred).unwrap();
+        assert!(note.contains("不一致"));
+        assert!(note.contains("1234"));
+        assert!(note.contains("9999"));
+
+        cred.cookie = Some("sessionid=x".into());
+        assert!(trae_identity_note(&cred).is_none());
+    }
+
 }

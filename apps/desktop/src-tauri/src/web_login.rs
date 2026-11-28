@@ -10,7 +10,8 @@
 //! - 读 Cookie 必须放在异步任务里（Windows 上同步读会死锁）。
 
 use crate::SharedState;
-use ph_core::Vendor;
+use ph_core::{Account, Credential, Error, Vendor};
+use ph_providers::provider_for;
 use serde::Serialize;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -50,33 +51,36 @@ pub async fn web_login(
 ) -> Result<(), String> {
     crate::commands::remote_guard(state.inner()).await?;
 
-    let (vendor, label) = {
+    let account = {
         let engine = state.engine.lock().await;
-        let account = engine
+        engine
             .accounts()
             .iter()
             .find(|a| a.id == account_id)
-            .ok_or_else(|| format!("账号不存在：{account_id}"))?;
-        (account.vendor, account.label.clone())
+            .cloned()
+            .ok_or_else(|| format!("账号不存在：{account_id}"))?
     };
-    if vendor != Vendor::TraeCn {
+    if account.vendor != Vendor::TraeCn {
         return Err("目前只支持 Trae 网页登录读取官方明细".into());
     }
 
     #[cfg(desktop)]
     {
-        start(app, account_id, label)
+        start(app, account)
     }
     #[cfg(mobile)]
     {
-        let _ = (app, account_id, label);
+        let _ = (app, account);
         Err("手机端暂不支持网页登录读取明细，请在电脑上操作".into())
     }
 }
 
 #[cfg(desktop)]
-fn start(app: AppHandle, account_id: String, label: String) -> Result<(), String> {
+fn start(app: AppHandle, account: Account) -> Result<(), String> {
     use tauri::{WebviewUrl, WebviewWindowBuilder};
+
+    let account_id = account.id.clone();
+    let label = account.label.clone();
 
     // 上一次没关的窗口先关掉，保证 Cookie 来自这一次登录。
     if let Some(old) = app.get_webview_window(WINDOW) {
@@ -115,7 +119,7 @@ fn start(app: AppHandle, account_id: String, label: String) -> Result<(), String
                 return;
             }
             if Instant::now() > deadline {
-                crate::login::logln(&handle, "网页登录超时（5 分钟），未拿到 sessionid");
+                crate::login::logln(&handle, "网页登录超时（5 分钟），未完成登录");
                 announce(&handle, &account_id, false, "网页登录超时，请重新尝试");
                 if let Some(w) = handle.get_webview_window(WINDOW) {
                     let _ = w.close();
@@ -132,20 +136,38 @@ fn start(app: AppHandle, account_id: String, label: String) -> Result<(), String
                 continue;
             };
 
+            // 只看 `sessionid` 不够：登录页刚打开时会有匿名会话。先拿它查一次明细，
+            // 只有接口认可（200）才保存；401/1001 说明还没真正登录完，继续等。
+            let candidate = Credential {
+                cookie: Some(cookie.clone()),
+                ..Default::default()
+            };
+            let today = chrono::Local::now().date_naive();
+            let from = today - chrono::Duration::days(6);
+            if let Err(Error::Auth(_)) =
+                provider_for(Vendor::TraeCn)
+                    .usage_page(&account, &candidate, from, today, 1, 10)
+                    .await
+            {
+                continue;
+            }
+
             let saved = {
                 let state = handle.state::<SharedState>();
                 let mut engine = state.engine.lock().await;
                 engine.set_web_cookie(&account_id, cookie)
             };
             match saved {
-                Ok(()) => {
+                Ok(matches) => {
                     crate::login::logln(&handle, "已保存 Trae 网页登录态");
-                    announce(
-                        &handle,
-                        &account_id,
-                        true,
-                        "网页登录成功，已开始读取官方明细",
-                    );
+                    let message = match matches {
+                        Some(true) => "网页登录成功，网页账号与导入账号一致",
+                        Some(false) => {
+                            "网页登录成功，但网页账号与导入账号不一致，请确认是否登错号"
+                        }
+                        None => "网页登录成功，已开始读取官方明细",
+                    };
+                    announce(&handle, &account_id, true, message);
                 }
                 Err(e) => {
                     crate::login::logln(
@@ -174,6 +196,7 @@ fn start(app: AppHandle, account_id: String, label: String) -> Result<(), String
 #[cfg(desktop)]
 fn cookie_header(cookies: &[tauri::webview::Cookie<'static>]) -> Option<String> {
     let mut has_session = false;
+    let mut has_user = false;
     let mut parts = Vec::new();
     for c in cookies {
         if let Some(domain) = c.domain() {
@@ -188,9 +211,14 @@ fn cookie_header(cookies: &[tauri::webview::Cookie<'static>]) -> Option<String> 
         if name == "sessionid" || name == "sessionid_ss" {
             has_session = true;
         }
+        // `uid_tt` 只在真正登录成功后才会下发；登录页刚打开时的匿名 sessionid
+        // 没有它，看到 sessionid 就保存会把未登录态写进账号。
+        if name == "uid_tt" || name == "uid_tt_ss" || name == "sid_tt" {
+            has_user = true;
+        }
         parts.push(format!("{name}={}", c.value()));
     }
-    if has_session && !parts.is_empty() {
+    if has_session && has_user && !parts.is_empty() {
         Some(parts.join("; "))
     } else {
         None

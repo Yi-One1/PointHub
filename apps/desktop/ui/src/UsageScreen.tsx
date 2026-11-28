@@ -130,7 +130,6 @@ export function UsageScreen({
           </div>
 
           {error && <p className="hint warn">{error}</p>}
-          {data?.note && <p className="hint warn">{data.note}</p>}
           {account && (
             <UsageLoginHint
               accountId={account.id}
@@ -140,6 +139,7 @@ export function UsageScreen({
               onReload={reload}
             />
           )}
+          {data?.note && <p className="hint warn usage-note">{data.note}</p>}
 
           <UsageSummary spent={data?.spent ?? 0} gained={data?.gained ?? 0} />
 

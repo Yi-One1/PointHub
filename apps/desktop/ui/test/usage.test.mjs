@@ -213,6 +213,10 @@ test("G2 网页登录：软件内开窗、只存 Cookie、成功后通知明细�
   assert.ok(WEB_LOGIN.includes("engine.set_web_cookie(&account_id, cookie)"));
   // 每次打开先清掉旧网页登录态，保证登错号后能换号
   assert.ok(WEB_LOGIN.includes("clear_all_browsing_data"));
+  // 只看到 sessionid 不能算登录完成：登录页的匿名会话也会带 sessionid
+  assert.ok(WEB_LOGIN.includes('name == "uid_tt"'));
+  assert.ok(WEB_LOGIN.includes("Err(Error::Auth(_))"));
+  assert.ok(WEB_LOGIN.includes("网页账号与导入账号不一致"));
   assert.ok(WEB_LOGIN.includes('"ph://web-login"'));
   assert.ok(!WEB_LOGIN.includes("cookie={cookie}"), "Cookie 不能写日志");
   assert.ok(API.includes('invoke<void>("web_login"'));
@@ -225,6 +229,11 @@ test("G2 网页登录：软件内开窗、只存 Cookie、成功后通知明细�
   assert.ok(USAGE_LIST.includes("重新登录网页账号"));
   assert.ok(USAGE_SCREEN.includes('hasOfficialRows={items.some((i) => i.source === "official")}'));
   assert.ok(USAGE_MODAL.includes('hasOfficialRows={items.some((i) => i.source === "official")}'));
+  // 红字提醒排在登录按钮下方，并带左内边距
+  assert.ok(USAGE_SCREEN.indexOf("<UsageLoginHint") < USAGE_SCREEN.indexOf("data?.note"));
+  assert.ok(USAGE_MODAL.indexOf("<UsageLoginHint") < USAGE_MODAL.indexOf("data?.note"));
+  assert.ok(USAGE_SCREEN.includes("usage-note"));
+  assert.ok(USAGE_MODAL.includes("usage-note"));
   // 平台标识必须认后端序列化的 trae-cn，否则入口永远不显示
   assert.ok(USAGE_LIST.includes('vendor === "trae-cn"'));
   assert.ok(!USAGE_LIST.includes('vendor !== "trae"'));

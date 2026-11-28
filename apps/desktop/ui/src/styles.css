@@ -2456,6 +2456,13 @@ html[data-window="ball"] body {
   color: var(--muted);
 }
 
+/* 红字提醒与列表内容左对齐；它现在排在登录按钮下方 */
+.usage-note {
+  padding-left: 14px;
+  padding-right: 14px;
+  margin-bottom: 8px;
+}
+
 .usage-summary {
   display: flex;
   align-items: baseline;

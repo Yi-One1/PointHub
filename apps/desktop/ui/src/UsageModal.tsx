@@ -76,7 +76,6 @@ export function UsageModal({
         </div>
 
         {error && <p className="hint warn">{error}</p>}
-        {data?.note && <p className="hint warn">{data.note}</p>}
         <UsageLoginHint
           accountId={account.id}
           vendor={account.vendor}
@@ -84,6 +83,7 @@ export function UsageModal({
           hasOfficialRows={items.some((i) => i.source === "official")}
           onReload={reload}
         />
+        {data?.note && <p className="hint warn usage-note">{data.note}</p>}
 
         <UsageSummary spent={data?.spent ?? 0} gained={data?.gained ?? 0} />
 

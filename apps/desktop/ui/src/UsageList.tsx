@@ -1,16 +1,26 @@
 /**
- * 积分明细的共用数据与列表。
+ * 积分明细的共用数据、时间范围、列表与分页。
  *
- * 明细按需从后端取，不进 bootstrap：一次 30 天的消耗流水跟着每次刷新下发，
- * 代价远大于打开弹窗/明细页时取一次。
+ * 明细按需从后端取，不进 bootstrap；后端把所选区间内的官方消耗与本机签到
+ * 合并后统一分页，所以这里只负责「第几页、每页多少条」。
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
 import { credits } from "./format";
 import { PointsIcon } from "./PointsIcon";
 import type { UsageItem, UsagePage } from "./types";
 
-export type UsageRangeDays = 7 | 30;
+export type UsagePreset = "today" | "7" | "30" | "custom";
+
+export interface UsageRange {
+  /** 本地日期 `YYYY-MM-DD` */
+  from: string;
+  /** 本地日期 `YYYY-MM-DD` */
+  to: string;
+  preset: UsagePreset;
+}
+
+export const USAGE_PAGE_SIZES = [10, 50, 100] as const;
 
 /** 本地日期 → `YYYY-MM-DD`（后端只认这个格式）。 */
 export function usageYmd(d: Date): string {
@@ -19,140 +29,247 @@ export function usageYmd(d: Date): string {
   return `${d.getFullYear()}-${m}-${day}`;
 }
 
-function rangeStart(days: UsageRangeDays): Date {
-  const d = new Date();
-  d.setDate(d.getDate() - (days - 1));
-  return d;
+/** `YYYY-MM-DD` → 本地 0 点；解析失败时退回今天。 */
+function parseYmd(s: string): Date {
+  const [y, m, d] = s.split("-").map(Number);
+  if (!y || !m || !d) return new Date();
+  return new Date(y, m - 1, d);
+}
+
+function addDays(s: string, n: number): string {
+  const d = parseYmd(s);
+  d.setDate(d.getDate() + n);
+  return usageYmd(d);
+}
+
+/** 今天 / 近 7 天 / 近 30 天（含今天）。 */
+export function presetRange(preset: Exclude<UsagePreset, "custom">): UsageRange {
+  const today = usageYmd(new Date());
+  if (preset === "today") return { from: today, to: today, preset };
+  const span = preset === "7" ? 7 : 30;
+  return { from: addDays(today, -(span - 1)), to: today, preset };
+}
+
+/** 区间天数（含首尾）。 */
+export function rangeDayCount(from: string, to: string): number {
+  const a = parseYmd(from).getTime();
+  const b = parseYmd(to).getTime();
+  return Math.round((b - a) / 86_400_000) + 1;
+}
+
+/** `2026/11/21 – 2026/11/28`；单日只显示一个日期。 */
+export function formatRange(from: string, to: string): string {
+  const f = from.replaceAll("-", "/");
+  const t = to.replaceAll("-", "/");
+  return f === t ? f : `${f} – ${t}`;
+}
+
+function validateRange(from: string, to: string): string | null {
+  if (!from || !to) return "请选择开始和结束日期";
+  if (to < from) return "结束日期不能早于开始日期";
+  const today = usageYmd(new Date());
+  if (to > today) return "不能选择未来日期";
+  const days = rangeDayCount(from, to);
+  if (days > 30) return `最多可选 30 天（当前 ${days} 天）`;
+  return null;
 }
 
 /**
- * 取某账号的明细并维护分页。
+ * 取某账号某一页的明细。
  *
- * `reset=true` 重新取第一页（同时刷新本机签到记录）；`reset=false` 追加下一页。
- * 用递增序号丢弃过期响应，快速切换账号时不会把旧账号的数据盖回来。
+ * `force=true` 跳过后端 60 秒会话缓存（点「刷新明细」时用）。
+ * 用递增序号丢弃过期响应，快速切账号/翻页时不会把旧数据盖回来。
  */
-export function useUsage(accountId: string | null, days: UsageRangeDays) {
+export function useUsage(
+  accountId: string | null,
+  range: UsageRange,
+  page: number,
+  pageSize: number,
+) {
   const [data, setData] = useState<UsagePage | null>(null);
-  const [items, setItems] = useState<UsageItem[]>([]);
   const [loading, setLoading] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const nextPage = useRef(1);
   const seq = useRef(0);
 
   const load = useCallback(
-    async (reset: boolean) => {
+    async (force: boolean) => {
       if (!accountId) return;
       const mine = ++seq.current;
-      if (reset) {
-        setLoading(true);
-        setError(null);
-      } else {
-        setLoadingMore(true);
-      }
+      setLoading(true);
+      setError(null);
       try {
-        const page = reset ? 1 : nextPage.current;
         const res = await api.usageDetail(
           accountId,
-          usageYmd(rangeStart(days)),
-          usageYmd(new Date()),
+          range.from,
+          range.to,
           page,
-          100,
+          pageSize,
+          force,
         );
         if (mine !== seq.current) return;
-        if (reset) {
-          setData(res);
-          setItems(res.items);
-        } else {
-          // 分页只翻官方消耗；本机签到记录只出现在第一页。
-          setItems((prev) => [...prev, ...res.items]);
-          setData((prev) =>
-            prev
-              ? { ...prev, has_more: res.has_more, total: Math.max(prev.total, res.total) }
-              : res,
-          );
-        }
-        nextPage.current = page + 1;
+        setData(res);
       } catch (e) {
         if (mine === seq.current) setError(String(e));
       } finally {
-        if (mine === seq.current) {
-          setLoading(false);
-          setLoadingMore(false);
-        }
+        if (mine === seq.current) setLoading(false);
       }
     },
-    [accountId, days],
+    [accountId, range.from, range.to, page, pageSize],
   );
 
   useEffect(() => {
-    setData(null);
-    setItems([]);
-    setError(null);
-    nextPage.current = 1;
-    if (accountId) void load(true);
-  }, [accountId, days, load]);
+    if (!accountId) {
+      setData(null);
+      return;
+    }
+    void load(false);
+  }, [accountId, load]);
 
   return {
     data,
-    items,
+    items: data?.items ?? [],
     loading,
-    loadingMore,
     error,
     reload: () => void load(true),
-    loadMore: () => void load(false),
   };
 }
 
-/** 明细时间：优先用平台原文（去掉年份，列表里够用），否则按 epoch 格式化。 */
-export function usageTime(item: UsageItem): string {
-  if (item.time_text) {
-    // `2026-11-01 23:50:00` → `11-01 23:50`
-    return item.time_text.slice(5, 16);
-  }
-  if (item.at !== null) {
-    const d = new Date(item.at * 1000);
-    const mm = String(d.getMonth() + 1).padStart(2, "0");
-    const dd = String(d.getDate()).padStart(2, "0");
-    const hh = String(d.getHours()).padStart(2, "0");
-    const mi = String(d.getMinutes()).padStart(2, "0");
-    return `${mm}-${dd} ${hh}:${mi}`;
-  }
-  return "—";
-}
+/** 时间范围：今天 / 7 天 / 30 天 + 可点击的自定义范围。 */
+export function UsageRangeBar({
+  range,
+  onChange,
+}: {
+  range: UsageRange;
+  onChange: (r: UsageRange) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [draftFrom, setDraftFrom] = useState(range.from);
+  const [draftTo, setDraftTo] = useState(range.to);
+  const box = useRef<HTMLDivElement>(null);
+  const today = usageYmd(new Date());
+  const draftError = useMemo(() => validateRange(draftFrom, draftTo), [draftFrom, draftTo]);
 
-/** 当前已加载条目的汇总：消耗为正数，获得为正数，分开展示。 */
-export function usageTotals(items: UsageItem[]): { spent: number; gained: number } {
-  let spent = 0;
-  let gained = 0;
-  for (const it of items) {
-    if (it.delta < 0) spent += -it.delta;
-    else gained += it.delta;
-  }
-  return { spent, gained };
-}
+  useEffect(() => {
+    if (!open) return;
+    const onDoc = (e: MouseEvent) => {
+      if (box.current && !box.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", onDoc);
+    return () => document.removeEventListener("mousedown", onDoc);
+  }, [open]);
 
-export function UsageSummary({ items }: { items: UsageItem[] }) {
-  const { spent, gained } = usageTotals(items);
+  const openPicker = () => {
+    setDraftFrom(range.from);
+    setDraftTo(range.to);
+    setOpen(true);
+  };
+
   return (
-    <div className="usage-summary">
-      <span>
-        消耗 <b className="usage-spend">{credits(spent)}</b>
-      </span>
-      <span>
-        获得 <b className="usage-gain">{credits(gained)}</b>
-      </span>
-      <small>获得仅含本机签到记录</small>
+    <div className="usage-range">
+      <div className="seg usage-seg">
+        {(
+          [
+            ["today", "今天"],
+            ["7", "7 天"],
+            ["30", "30 天"],
+          ] as const
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            className={`seg-item ${range.preset === key ? "active" : ""}`}
+            onClick={() => onChange(presetRange(key))}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <div className="usage-range-wrap" ref={box}>
+        <button
+          className="usage-range-text"
+          onClick={openPicker}
+          title="点击自定义时间范围（最多 30 天）"
+        >
+          {formatRange(range.from, range.to)}
+        </button>
+        {open && (
+          <div className="usage-range-pop" role="dialog" aria-label="自定义时间范围">
+            <div className="usage-range-fields">
+              <label>
+                开始
+                <input
+                  type="date"
+                  value={draftFrom}
+                  max={today}
+                  onChange={(e) => setDraftFrom(e.target.value)}
+                />
+              </label>
+              <span className="usage-range-dash">–</span>
+              <label>
+                结束
+                <input
+                  type="date"
+                  value={draftTo}
+                  max={today}
+                  onChange={(e) => setDraftTo(e.target.value)}
+                />
+              </label>
+            </div>
+            <p className={`usage-range-hint ${draftError ? "warn" : ""}`}>
+              {draftError ?? "最多可选 30 天"}
+            </p>
+            <div className="usage-range-actions">
+              <button className="btn" onClick={() => setOpen(false)}>
+                取消
+              </button>
+              <button
+                className="btn btn-primary"
+                disabled={draftError !== null}
+                onClick={() => {
+                  if (draftError) return;
+                  onChange({ from: draftFrom, to: draftTo, preset: "custom" });
+                  setOpen(false);
+                }}
+              >
+                确定
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
 
+/** 所选区间的合计：获得在左、消耗在右，数值后带积分符号。 */
+export function UsageSummary({ spent, gained }: { spent: number; gained: number }) {
+  return (
+    <div className="usage-summary">
+      <span>
+        获得{" "}
+        <b className="usage-gain">
+          {credits(gained)}
+          <PointsIcon tone="jade" size={10} />
+        </b>
+      </span>
+      <span>
+        消耗{" "}
+        <b className="usage-spend">
+          {credits(spent)}
+          <PointsIcon tone="ruby" size={10} />
+        </b>
+      </span>
+      <small>获得含本机签到记录</small>
+    </div>
+  );
+}
+
+/** 表头与数据行共用同一套 grid 列宽。 */
 export function UsageRows({ items }: { items: UsageItem[] }) {
   return (
     <div className="usage-list">
       <div className="usage-head" aria-hidden>
         <span>时间</span>
-        <span>模型 / 奖励</span>
+        <span>模型 / 对话</span>
         <span>来源</span>
         <span>积分</span>
       </div>
@@ -180,6 +297,106 @@ export function UsageRows({ items }: { items: UsageItem[] }) {
           </div>
         );
       })}
+    </div>
+  );
+}
+
+/** 明细时间：优先用平台原文（去掉年份），否则按 epoch 格式化。 */
+export function usageTime(item: UsageItem): string {
+  if (item.time_text) {
+    // `2026-11-01 23:50:00` → `11-01 23:50`
+    return item.time_text.slice(5, 16);
+  }
+  if (item.at !== null) {
+    const d = new Date(item.at * 1000);
+    const mm = String(d.getMonth() + 1).padStart(2, "0");
+    const dd = String(d.getDate()).padStart(2, "0");
+    const hh = String(d.getHours()).padStart(2, "0");
+    const mi = String(d.getMinutes()).padStart(2, "0");
+    return `${mm}-${dd} ${hh}:${mi}`;
+  }
+  return "—";
+}
+
+/** 页码序列：首尾 + 当前页附近，间隔用省略号。 */
+function pageNumbers(current: number, total: number): (number | "…")[] {
+  if (total <= 7) return Array.from({ length: total }, (_, i) => i + 1);
+  const wanted = new Set([1, total, current - 1, current, current + 1]);
+  const nums = [...wanted].filter((n) => n >= 1 && n <= total).sort((a, b) => a - b);
+  const out: (number | "…")[] = [];
+  let prev = 0;
+  for (const n of nums) {
+    if (prev > 0 && n - prev > 1) out.push("…");
+    out.push(n);
+    prev = n;
+  }
+  return out;
+}
+
+/** 右下角：总数、每页条数、页码按钮。 */
+export function UsageFooter({
+  total,
+  page,
+  pageSize,
+  onPage,
+  onPageSize,
+}: {
+  total: number;
+  page: number;
+  pageSize: number;
+  onPage: (page: number) => void;
+  onPageSize: (size: number) => void;
+}) {
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  const current = Math.min(page, pages);
+  return (
+    <div className="usage-footer">
+      <span className="usage-total">共 {total} 条数据</span>
+      <div className="usage-footer-right">
+        <select
+          className="select usage-pagesize"
+          value={pageSize}
+          onChange={(e) => onPageSize(Number(e.target.value))}
+          aria-label="每页条数"
+        >
+          {USAGE_PAGE_SIZES.map((n) => (
+            <option key={n} value={n}>
+              {n} 条/页
+            </option>
+          ))}
+        </select>
+        <div className="usage-pager">
+          <button
+            className="usage-page-btn"
+            disabled={current <= 1}
+            onClick={() => onPage(current - 1)}
+          >
+            上一页
+          </button>
+          {pageNumbers(current, pages).map((n, i) =>
+            typeof n === "number" ? (
+              <button
+                key={n}
+                className={`usage-page-btn ${n === current ? "active" : ""}`}
+                onClick={() => onPage(n)}
+              >
+                {n}
+              </button>
+            ) : (
+              <span key={`gap-${i}`} className="usage-ellipsis">
+                …
+              </span>
+            ),
+          )}
+          <button
+            className="usage-page-btn"
+            disabled={current >= pages}
+            onClick={() => onPage(current + 1)}
+          >
+            下一页
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

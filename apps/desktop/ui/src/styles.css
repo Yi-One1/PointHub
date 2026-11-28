@@ -2340,6 +2340,7 @@ html[data-window="ball"] body {
   justify-content: space-between;
   gap: 12px;
   margin-bottom: 10px;
+  flex-wrap: wrap;
 }
 
 .usage-seg {
@@ -2349,6 +2350,98 @@ html[data-window="ball"] body {
 .usage-vendor {
   font-size: 11.5px;
   color: var(--faint);
+}
+
+/* 时间范围：今天 / 7 天 / 30 天 + 可点击的日期文本 */
+.usage-range {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.usage-range-wrap {
+  position: relative;
+}
+
+.usage-range-text {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font: inherit;
+  font-size: 11.5px;
+  color: var(--muted);
+  cursor: pointer;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-range-text:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.usage-range-pop {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 8px);
+  z-index: 30;
+  width: 290px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.usage-range-fields {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.usage-range-fields label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+  font-size: 10.5px;
+  color: var(--faint);
+}
+
+.usage-range-fields input[type="date"] {
+  width: 100%;
+  padding: 5px 7px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 11.5px;
+}
+
+.usage-range-dash {
+  padding-bottom: 7px;
+  color: var(--faint);
+}
+
+.usage-range-hint {
+  margin: 8px 0 10px;
+  min-height: 14px;
+  font-size: 10.5px;
+  color: var(--faint);
+}
+
+.usage-range-hint.warn {
+  color: var(--danger);
+}
+
+.usage-range-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 .usage-summary {
@@ -2361,9 +2454,13 @@ html[data-window="ball"] body {
   background: var(--bg);
   font-size: 12px;
   color: var(--muted);
+  margin-bottom: 10px;
 }
 
 .usage-summary b {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   font-size: 15px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
@@ -2387,27 +2484,45 @@ html[data-window="ball"] body {
 .usage-body {
   flex: 1;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 可滚动区域：表头 sticky 在顶部，翻多少行都不动 */
+.usage-scroll {
+  border: 1px solid var(--line);
+  border-radius: 10px;
   overflow-y: auto;
-  margin-top: 10px;
+  overflow-x: hidden;
+  max-height: min(48vh, 440px);
+  background: var(--surface);
+}
+
+.usage-page .usage-scroll {
+  max-height: calc(100vh - 450px);
+  min-height: 220px;
 }
 
 .usage-list {
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  overflow: hidden;
+  min-width: 0;
 }
 
 /* 明细表头：与数据行共用同一套列宽，窄窗口也不会错位 */
 .usage-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
   display: grid;
   grid-template-columns: 86px minmax(0, 1fr) 38px 96px;
   align-items: center;
   gap: 10px;
-  padding: 7px 12px;
+  padding: 8px 12px;
   border-bottom: 1px solid var(--line);
   background: var(--bg);
-  font-size: 10.5px;
-  color: var(--faint);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  letter-spacing: 0.01em;
 }
 
 .usage-head span:nth-child(3) {
@@ -2497,13 +2612,77 @@ html[data-window="ball"] body {
   color: var(--accent);
 }
 
-.usage-more {
-  margin-top: 10px;
-  width: 100%;
+/* 页脚：总数在左，每页条数与页码按钮都在右下 */
+.usage-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 2px 0;
+  flex-wrap: wrap;
 }
 
-.usage-more-wrap {
-  padding: 10px 12px;
+.usage-total {
+  font-size: 11.5px;
+  color: var(--faint);
+}
+
+.usage-footer-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.usage-pagesize {
+  width: auto;
+  min-width: 92px;
+  padding: 4px 8px;
+  font-size: 11.5px;
+}
+
+.usage-pager {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.usage-page-btn {
+  min-width: 26px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--muted);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.usage-page-btn:hover:not(:disabled) {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.usage-page-btn.active {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-w);
+  font-weight: 600;
+}
+
+.usage-page-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.usage-ellipsis {
+  padding: 0 2px;
+  color: var(--faint);
+  font-size: 11.5px;
 }
 
 /* 独立明细页：账号与时间范围并排 */

@@ -40,13 +40,21 @@ export const api = {
   creditYearMonths: (vendor: string | null, year: number) =>
     invoke<MonthPoint[]>("credit_year_months", { vendor, year }),
   /** 某账号的积分明细；官方优先，未接入时后端返回本机签到记录 */
-  usageDetail: (accountId: string, from: string, to: string, page = 1, pageSize = 50) =>
+  usageDetail: (
+    accountId: string,
+    from: string,
+    to: string,
+    page = 1,
+    pageSize = 10,
+    force = false,
+  ) =>
     invoke<UsagePage>("usage_detail", {
       accountId,
       from,
       to,
       page,
       pageSize,
+      force,
     }),
   /** 改账号名；改过之后重复导入不再用平台昵称覆盖 */
   renameAccount: (id: string, label: string) =>

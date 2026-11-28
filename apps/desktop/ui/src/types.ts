@@ -173,10 +173,15 @@ export interface UsageItem {
 /** 一页积分明细 */
 export interface UsagePage {
   items: UsageItem[];
+  /** 所选时间范围内的总条数（官方消耗 + 本机签到） */
   total: number;
   has_more: boolean;
   /** false 表示该平台官方明细未接入，整页都是本机签到记录 */
   official: boolean;
+  /** 所选时间范围内的消耗合计（正数） */
+  spent: number;
+  /** 所选时间范围内的获得合计（正数，通常来自本机签到） */
+  gained: number;
   note: string | null;
 }
 

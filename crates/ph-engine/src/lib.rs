@@ -92,6 +92,11 @@ pub struct Engine {
     accounts: Vec<Account>,
     /// 本机身份。双端同步与执行端判定都以它为准。
     device: DeviceInfo,
+    /// 明细页的会话内行缓存：`账号|起|止 -> (抓取时刻, 官方明细行)`。
+    ///
+    /// 分页 10/50/100 条只切内存里的同一份数据，避免每翻一页都重新拉全量；
+    /// 只放内存，不落盘，退出即清。
+    usage_rows: HashMap<String, (i64, Vec<UsageItem>)>,
 }
 
 /// 设备类型：安卓壳编译出来就是 `android`，其余按 `pc` 处理。
@@ -288,6 +293,7 @@ impl Engine {
             settings,
             accounts,
             device,
+            usage_rows: HashMap::new(),
         };
         // 老数据迁移：账号上带的是「按账号 id + 日期」的旧抖动，
         // 统一收敛到「平台基准 + 同平台序号错峰」，同一平台多账号才真正错开。
@@ -995,6 +1001,7 @@ impl Engine {
         to: chrono::NaiveDate,
         page: u32,
         page_size: u32,
+        force: bool,
     ) -> Result<UsagePage> {
         let account = self
             .accounts
@@ -1018,33 +1025,59 @@ impl Engine {
         let page = page.max(1);
         let page_size = page_size.clamp(1, 200);
 
-        let mut official: Option<UsagePage> = None;
         let mut note = None;
+        let mut official_rows: Vec<UsageItem> = Vec::new();
+        let mut official_ok = false;
+
         if cap.usage {
             let mut cred = stored.clone();
+            let mut auth_failed = false;
             if cap.token_refresh && refresh_due(&cred) {
                 if let Err(e) = provider.refresh(&mut cred).await {
                     if cred.access_token.is_none() {
+                        auth_failed = true;
                         self.note_error(account_id, &e.user_message());
                         note = Some(format!("官方明细读取失败：{}", e.user_message()));
                     }
                 }
             }
-            if note.is_none() {
-                match provider
-                    .usage_page(&account, &cred, from, to, page, page_size)
-                    .await
-                {
-                    Ok(p) => official = Some(p),
-                    Err(e) => {
-                        if matches!(e, Error::Auth(_)) {
-                            self.note_error(account_id, &e.user_message());
-                        }
-                        note = Some(format!(
-                            "官方明细读取失败，以下为本机签到记录：{}",
-                            e.user_message()
-                        ));
+            if !auth_failed {
+                // 一次把区间内的官方行取全，再和本机签到合并后统一分页；
+                // 否则「每页 10 条」会被额外插入的签到行撑破。
+                let key = format!("{account_id}|{from}|{to}");
+                let now = chrono::Local::now().timestamp();
+                let cached = if force {
+                    None
+                } else {
+                    self.usage_rows
+                        .get(&key)
+                        .filter(|(t, _)| now - *t < 60)
+                        .map(|(_, rows)| rows.clone())
+                };
+                match cached {
+                    Some(rows) => {
+                        official_ok = true;
+                        official_rows = rows;
                     }
+                    None => match self.fetch_usage_rows(&account, &cred, from, to).await {
+                        Ok(rows) => {
+                            if self.usage_rows.len() > 8 {
+                                self.usage_rows.clear();
+                            }
+                            self.usage_rows.insert(key, (now, rows.clone()));
+                            official_ok = true;
+                            official_rows = rows;
+                        }
+                        Err(e) => {
+                            if matches!(e, Error::Auth(_)) {
+                                self.note_error(account_id, &e.user_message());
+                            }
+                            note = Some(format!(
+                                "官方明细读取失败，以下为本机签到记录：{}",
+                                e.user_message()
+                            ));
+                        }
+                    },
                 }
             }
             // 令牌可能被轮换，必须回写。
@@ -1058,30 +1091,57 @@ impl Engine {
             note = Some("该平台官方明细尚未接入，以下为本机签到记录".into());
         }
 
-        let mut items = Vec::new();
-        let mut total = 0usize;
-        let mut has_more = false;
-        let mut is_official = false;
-        if let Some(p) = official {
-            total = p.total;
-            has_more = p.has_more;
-            is_official = p.official;
-            items = p.items;
-        }
-        // 本机签到获得只在第一页合并：分页翻的是官方消耗，本机记录一次给全。
-        if page <= 1 {
-            let grants = self.local_grant_items(account_id, from, to);
-            total = total.max(items.len()).saturating_add(grants.len());
-            items.extend(grants);
-        }
-        items.sort_by(|a, b| b.at.unwrap_or(0).cmp(&a.at.unwrap_or(0)));
+        // 官方明细（WorkBuddy / Trae）只有模型调用的消耗流水，没有签到或奖励的
+        // 获得流水；获得行只能由本机签到记录补齐，并逐条标注 source=local。
+        // 合并后按时间倒序，再切出当前页。
+        let mut all = official_rows;
+        all.extend(self.local_grant_items(account_id, from, to));
+        all.sort_by(|a, b| b.at.unwrap_or(0).cmp(&a.at.unwrap_or(0)));
+        let total = all.len();
+        let spent = all
+            .iter()
+            .filter(|i| i.delta < 0.0)
+            .map(|i| -i.delta)
+            .sum();
+        let gained = all
+            .iter()
+            .filter(|i| i.delta > 0.0)
+            .map(|i| i.delta)
+            .sum();
+        let start = ((page as usize - 1) * page_size as usize).min(total);
+        let end = (start + page_size as usize).min(total);
         Ok(UsagePage {
-            items,
+            items: all[start..end].to_vec(),
             total,
-            has_more,
-            official: is_official,
+            has_more: end < total,
+            official: official_ok,
+            spent,
+            gained,
             note,
         })
+    }
+
+    /// 取回区间内全部官方明细行（自动翻页）。
+    async fn fetch_usage_rows(
+        &self,
+        account: &Account,
+        cred: &Credential,
+        from: chrono::NaiveDate,
+        to: chrono::NaiveDate,
+    ) -> Result<Vec<UsageItem>> {
+        let provider = provider_for(account.vendor);
+        let mut rows = Vec::new();
+        let mut page = 1u32;
+        loop {
+            let p = provider.usage_page(account, cred, from, to, page, 200).await?;
+            let more = p.has_more;
+            rows.extend(p.items);
+            if !more || page >= 20 {
+                break;
+            }
+            page += 1;
+        }
+        Ok(rows)
     }
 
     /// 本机签到流水转成「获得」明细行，用于官方明细缺失时的兜底。
@@ -2416,7 +2476,10 @@ mod tests {
             ))
             .unwrap();
 
-        let page = e.usage_detail(&acc.id, today, today, 1, 50).await.unwrap();
+        let page = e
+            .usage_detail(&acc.id, today, today, 1, 50, false)
+            .await
+            .unwrap();
         assert!(!page.official, "Trae 尚未接入官方明细");
         assert!(page.note.unwrap().contains("尚未接入"));
         assert_eq!(page.items.len(), 1);
@@ -2424,6 +2487,52 @@ mod tests {
         assert_eq!(item.kind, "grant");
         assert_eq!(item.source, "local");
         assert_eq!(item.delta, 100.0);
+        assert_eq!(page.gained, 100.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn usage_detail_pages_local_grants_exactly() {
+        // 没有官方明细时，本机签到也要严格按每页条数分页。
+        let dir = tmpdir("usage-local-pages");
+        let mut e = Engine::open(Some(dir.clone())).unwrap();
+        let acc = e
+            .add_account(
+                Vendor::TraeCn,
+                "Trae 主号",
+                Credential::from_refresh_token("tok-usage-pages"),
+            )
+            .unwrap();
+        let today = chrono::Local::now().date_naive();
+        for i in 0..25 {
+            let at = local_epoch(today.and_hms_opt(0, 0, 0).unwrap()) + i * 60;
+            e.store
+                .append_event(&ph_core::ActivityEvent::checkin(
+                    &acc,
+                    at,
+                    "已领取",
+                    Some(100),
+                ))
+                .unwrap();
+        }
+
+        let first = e
+            .usage_detail(&acc.id, today, today, 1, 10, false)
+            .await
+            .unwrap();
+        assert_eq!(first.total, 25);
+        assert_eq!(first.items.len(), 10);
+        assert!(first.has_more);
+        assert_eq!(first.gained, 2500.0);
+
+        let last = e
+            .usage_detail(&acc.id, today, today, 3, 10, false)
+            .await
+            .unwrap();
+        assert_eq!(last.items.len(), 5);
+        assert!(!last.has_more);
+        // 倒序：第一页最新，最后一页最早。
+        assert!(first.items[0].at > last.items[0].at);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

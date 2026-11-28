@@ -1,12 +1,19 @@
 /**
- * 独立的「明细」页：切换账号、看最近 7/30 天、翻页加载。
+ * 独立的「积分明细」页：切换账号、选择时间范围、按页查看。
  *
- * 与账号卡片弹窗共用 `useUsage` 和列表，保证两处口径一致。
+ * 与账号卡片弹窗共用 `useUsage`、时间范围、列表和分页，保证两处口径一致。
  */
 import { useEffect, useMemo, useState } from "react";
 import type { StateView } from "./types";
-import { UsageRows, UsageSummary, useUsage } from "./UsageList";
-import type { UsageRangeDays as Range } from "./UsageList";
+import {
+  UsageFooter,
+  UsageRangeBar,
+  UsageRows,
+  UsageSummary,
+  presetRange,
+  useUsage,
+} from "./UsageList";
+import type { UsageRange } from "./UsageList";
 import { VendorIcon } from "./VendorIcon";
 
 export function UsageScreen({
@@ -17,40 +24,56 @@ export function UsageScreen({
   /** 从账号卡片跳过来时带上账号；之后由本页自己维护 */
   initialAccountId: string | null;
 }) {
-  const accounts = useMemo(
-    () => view.accounts.filter((a) => a.has_credential),
-    [view.accounts],
-  );
+  // 与「账号」页同序：先按平台顺序分组，平台内保持账号原始顺序。
+  const accounts = useMemo(() => {
+    const rank = new Map(view.platforms.map((p, i) => [p.vendor, i]));
+    return view.accounts
+      .filter((a) => a.has_credential)
+      .slice()
+      .sort((a, b) => (rank.get(a.vendor) ?? 99) - (rank.get(b.vendor) ?? 99));
+  }, [view.accounts, view.platforms]);
+
   const [accountId, setAccountId] = useState<string | null>(
     initialAccountId ?? accounts[0]?.id ?? null,
   );
-  const [days, setDays] = useState<Range>(7);
+  const [range, setRange] = useState<UsageRange>(() => presetRange("7"));
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
 
   // 账号被删或从别处跳进来时，保证选中项仍然存在。
   useEffect(() => {
     if (accountId && accounts.some((a) => a.id === accountId)) return;
     setAccountId(accounts[0]?.id ?? null);
+    setPage(1);
   }, [accounts, accountId]);
 
   useEffect(() => {
     if (initialAccountId && accounts.some((a) => a.id === initialAccountId)) {
       setAccountId(initialAccountId);
+      setPage(1);
     }
   }, [initialAccountId, accounts]);
 
   const account = accounts.find((a) => a.id === accountId) ?? null;
-  const { data, items, loading, loadingMore, error, reload, loadMore } = useUsage(
+  const { data, items, loading, error, reload } = useUsage(
     accountId,
-    days,
+    range,
+    page,
+    pageSize,
   );
+
+  const changeRange = (next: UsageRange) => {
+    setRange(next);
+    setPage(1);
+  };
 
   return (
     <>
       <div className="head">
         <div>
-          <h1>明细</h1>
+          <h1>积分明细</h1>
           <p className="sub">
-            官方积分明细优先；平台未接入时展示本机签到记录，来源逐条标注
+            官方消耗优先；平台未接入时展示本机签到记录，来源逐条标注
           </p>
         </div>
         <div className="acts">
@@ -80,7 +103,10 @@ export function UsageScreen({
               <select
                 className="select usage-select"
                 value={accountId ?? ""}
-                onChange={(e) => setAccountId(e.target.value)}
+                onChange={(e) => {
+                  setAccountId(e.target.value);
+                  setPage(1);
+                }}
               >
                 {accounts.map((a) => (
                   <option key={a.id} value={a.id}>
@@ -91,20 +117,7 @@ export function UsageScreen({
             </div>
             <div className="field">
               <label>时间范围</label>
-              <div className="seg usage-seg">
-                <button
-                  className={`seg-item ${days === 7 ? "active" : ""}`}
-                  onClick={() => setDays(7)}
-                >
-                  最近 7 天
-                </button>
-                <button
-                  className={`seg-item ${days === 30 ? "active" : ""}`}
-                  onClick={() => setDays(30)}
-                >
-                  最近 30 天
-                </button>
-              </div>
+              <UsageRangeBar range={range} onChange={changeRange} />
             </div>
             {account && (
               <div className="usage-picker-account">
@@ -117,31 +130,31 @@ export function UsageScreen({
           {error && <p className="hint warn">{error}</p>}
           {data?.note && <p className="hint warn">{data.note}</p>}
 
-          <section className="panel">
-            <div className="phead">
-              <span className="pname">{account ? account.label : "积分明细"}</span>
-              <span className="psub">
-                {data ? `共 ${data.total} 条` : "—"}
-                {data && !data.official ? " · 本机记录" : data ? " · 官方明细" : ""}
-              </span>
-            </div>
-            <UsageSummary items={items} />
+          <section className="panel usage-page">
+            <UsageSummary spent={data?.spent ?? 0} gained={data?.gained ?? 0} />
             {loading ? (
               <p className="panel-empty">正在读取…</p>
             ) : items.length === 0 ? (
               <p className="panel-empty">
-                {data?.official ? "这几天没有消耗记录" : "这几天还没有本机签到记录"}
+                {data?.official
+                  ? "这个时间范围内没有消耗记录"
+                  : "这个时间范围内还没有本机签到记录"}
               </p>
             ) : (
               <>
-                <UsageRows items={items} />
-                {data?.has_more && (
-                  <div className="usage-more-wrap">
-                    <button className="btn" onClick={loadMore} disabled={loadingMore}>
-                      {loadingMore ? "加载中…" : "加载更多"}
-                    </button>
-                  </div>
-                )}
+                <div className="usage-scroll">
+                  <UsageRows items={items} />
+                </div>
+                <UsageFooter
+                  total={data?.total ?? 0}
+                  page={page}
+                  pageSize={pageSize}
+                  onPage={setPage}
+                  onPageSize={(n) => {
+                    setPageSize(n);
+                    setPage(1);
+                  }}
+                />
               </>
             )}
           </section>

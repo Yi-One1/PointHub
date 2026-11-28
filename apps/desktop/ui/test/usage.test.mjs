@@ -31,7 +31,7 @@ const WORKBUDDY = read(ROOT, "crates", "ph-providers", "src", "workbuddy.rs");
 
 test("统一明细模型：正负号表示获得/消耗，来源可区分官方与本机", () => {
   assert.match(TYPES, /export interface UsageItem \{[\s\S]*delta: number;[\s\S]*source: string;/);
-  assert.match(TYPES, /export interface UsagePage \{[\s\S]*official: boolean;/);
+  assert.match(TYPES, /export interface UsagePage \{[\s\S]*official: boolean;[\s\S]*spent: number;[\s\S]*gained: number;/);
   assert.match(TYPES, /interface PlatformCap \{[\s\S]*usage: boolean;/);
   assert.ok(USAGE_LIST.includes('it.source === "official" ? "官方" : "本机"'));
 });
@@ -51,7 +51,9 @@ test("后端命令：明细按日期区间与分页读取，远程模式拒绝",
   assert.ok(COMMANDS.includes("engine\n        .usage_detail("));
   assert.match(COMMANDS, /remote_guard\(state\.inner\(\)\)\.await\?;[\s\S]*parse_from_str/);
   assert.ok(COMMANDS.includes("page.unwrap_or(1)"));
-  assert.ok(COMMANDS.includes("page_size.unwrap_or(50)"));
+  assert.ok(COMMANDS.includes("page_size.unwrap_or(10)"));
+  assert.ok(COMMANDS.includes("force.unwrap_or(false)"));
+  assert.ok(COMMANDS.includes("单次最多查看 30 天"));
 });
 
 test("刷新积分时顺带刷新官方明细缓存，统计消耗优先采信官方", () => {
@@ -70,6 +72,10 @@ test("刷新积分时顺带刷新官方明细缓存，统计消耗优先采信�
   );
   // 官方缺失才退回原来的余额反推公式
   assert.match(ENGINE, /\(claim - \(tb - pb\)\)\.max\(0\.0\)/);
+  // 明细页一次取全官方行，再和本机签到合并后统一分页
+  assert.ok(ENGINE.includes("async fn fetch_usage_rows("));
+  assert.ok(ENGINE.includes("all.extend(self.local_grant_items(account_id, from, to));"));
+  assert.ok(ENGINE.includes("let start = ((page as usize - 1) * page_size as usize).min(total);"));
 });
 
 test("明细两个入口：账号卡片弹窗 + 左侧独立页", () => {
@@ -88,37 +94,73 @@ test("明细两个入口：账号卡片弹窗 + 左侧独立页", () => {
   assert.ok(APP.includes("openUsage(usageAccountView.id)"));
 });
 
-test("默认看近 7 天，7 天在 30 天前面", () => {
-  assert.ok(USAGE_MODAL.includes("useState<UsageRangeDays>(7)"));
-  assert.ok(USAGE_SCREEN.includes("useState<Range>(7)"));
-  for (const src of [USAGE_MODAL, USAGE_SCREEN]) {
-    const seven = src.indexOf("最近 7 天");
-    const thirty = src.indexOf("最近 30 天");
-    assert.ok(seven >= 0 && thirty > seven, "7 天按钮必须排在 30 天前面");
-  }
+test("默认看近 7 天：今天 / 7 天 / 30 天，7 天在 30 天前面", () => {
+  assert.ok(USAGE_MODAL.includes('presetRange("7")'));
+  assert.ok(USAGE_SCREEN.includes('presetRange("7")'));
+  assert.ok(USAGE_LIST.includes('["today", "今天"]'));
+  assert.ok(USAGE_LIST.includes('["7", "7 天"]'));
+  assert.ok(USAGE_LIST.includes('["30", "30 天"]'));
+  const today = USAGE_LIST.indexOf('["today", "今天"]');
+  const seven = USAGE_LIST.indexOf('["7", "7 天"]');
+  const thirty = USAGE_LIST.indexOf('["30", "30 天"]');
+  assert.ok(today >= 0 && seven > today && thirty > seven, "按钮顺序应为 今天 → 7 天 → 30 天");
 });
 
-test("明细列表有表头：时间 / 模型或奖励 / 来源 / 积分", () => {
+test("明细列表有表头：时间 / 模型或对话 / 来源 / 积分，且滚动时冻结", () => {
   assert.ok(USAGE_LIST.includes('className="usage-head"'));
   assert.ok(USAGE_LIST.includes("<span>时间</span>"));
-  assert.ok(USAGE_LIST.includes("<span>模型 / 奖励</span>"));
+  assert.ok(USAGE_LIST.includes("<span>模型 / 对话</span>"));
   assert.ok(USAGE_LIST.includes("<span>来源</span>"));
   assert.ok(USAGE_LIST.includes("<span>积分</span>"));
   assert.match(
     CSS,
     /\.usage-head \{[\s\S]*grid-template-columns: 86px minmax\(0, 1fr\) 38px 96px;/,
   );
+  assert.match(CSS, /\.usage-head \{[\s\S]*position: sticky;[\s\S]*top: 0;/);
+  assert.match(CSS, /\.usage-scroll \{[\s\S]*overflow-y: auto;/);
 });
 
-test("明细页按需取数，不进 bootstrap；分页只追加不覆盖", () => {
-  assert.ok(API.includes("usageDetail: (accountId: string"));
+test("总结行：获得在左、消耗在右，数值后带积分符号，并与列表分隔", () => {
+  const gain = USAGE_LIST.indexOf("获得{");
+  const spend = USAGE_LIST.indexOf("消耗{");
+  assert.ok(gain >= 0 && spend > gain, "获得要排在消耗前面");
+  assert.ok(USAGE_LIST.includes('PointsIcon tone="jade" size={10}'));
+  assert.ok(USAGE_LIST.includes('PointsIcon tone="ruby" size={10}'));
+  assert.match(CSS, /\.usage-summary \{[\s\S]*margin-bottom: 10px;/);
+});
+
+test("自定义时间范围：点击日期文本弹出两个日期框，最多 30 天", () => {
+  assert.ok(USAGE_LIST.includes('type="date"'));
+  assert.ok(USAGE_LIST.includes("最多可选 30 天"));
+  assert.ok(USAGE_LIST.includes("rangeDayCount"));
+  assert.ok(USAGE_LIST.includes('preset: "custom"'));
+  assert.ok(USAGE_LIST.includes("formatRange"));
+});
+
+test("账号下拉顺序与「账号」页一致：按平台顺序分组", () => {
+  assert.match(USAGE_SCREEN, /rank\.get\(a\.vendor\)/);
+  assert.match(USAGE_SCREEN, /view\.platforms\.map\(\(p, i\) => \[p\.vendor, i\]\)/);
+  assert.ok(!USAGE_SCREEN.includes('label="共 "'), "不再单独渲染账号名/条数行");
+});
+
+test("明细页按需取数，不进 bootstrap；按页替换而不是无限追加", () => {
+  assert.ok(API.includes("usageDetail: ("));
+  assert.ok(API.includes("accountId: string,"));
   assert.ok(API.includes('invoke<UsagePage>("usage_detail"'));
-  assert.ok(USAGE_LIST.includes("setItems((prev) => [...prev, ...res.items]);"));
-  assert.ok(USAGE_SCREEN.includes("最近 30 天"));
-  assert.ok(USAGE_SCREEN.includes("加载更多"));
-  // 开关只看后端给的口径，不在前端自己判平台
-  assert.ok(USAGE_SCREEN.includes("data.official"));
-  assert.ok(!USAGE_SCREEN.includes("vendor === \"workbuddy\""));
+  assert.ok(!USAGE_LIST.includes("setItems((prev) => [...prev, ...res.items]);"));
+  assert.ok(USAGE_LIST.includes("setData(res);"), "翻页后直接替换当前页");
+  assert.ok(USAGE_SCREEN.includes("data?.official"));
+  assert.ok(!USAGE_SCREEN.includes('vendor === "workbuddy"'));
+});
+
+test("分页：默认 10 条/页，可切 10/50/100，页码按钮在右下角", () => {
+  assert.ok(USAGE_LIST.includes("USAGE_PAGE_SIZES = [10, 50, 100]"));
+  assert.ok(USAGE_LIST.includes("条/页"));
+  assert.ok(USAGE_MODAL.includes("useState(10)"));
+  assert.ok(USAGE_SCREEN.includes("useState(10)"));
+  assert.match(CSS, /\.usage-footer \{[\s\S]*justify-content: space-between;/);
+  assert.match(CSS, /\.usage-footer-right \{[\s\S]*margin-left: auto;/);
+  assert.match(USAGE_LIST, /pageNumbers\(/);
 });
 
 test("明细列表在窄窗口也能读：来源列与金额列固定宽", () => {

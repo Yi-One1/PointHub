@@ -402,11 +402,17 @@ impl UsageItem {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UsagePage {
     pub items: Vec<UsageItem>,
-    /// 平台侧总条数；追加了本机记录时会一并计入。
+    /// 所选时间范围内的总条数（官方消耗 + 本机签到）。
     pub total: usize,
     pub has_more: bool,
     /// 本页是否来自官方明细；false 表示纯本机记录兜底。
     pub official: bool,
+    /// 所选时间范围内的消耗合计（正数）。
+    #[serde(default)]
+    pub spent: f64,
+    /// 所选时间范围内的获得合计（正数，通常来自本机签到）。
+    #[serde(default)]
+    pub gained: f64,
     /// 读取失败或降级说明，界面直接展示。
     #[serde(default)]
     pub note: Option<String>,

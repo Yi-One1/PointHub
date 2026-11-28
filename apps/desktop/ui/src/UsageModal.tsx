@@ -1,13 +1,19 @@
 /**
  * 账号卡片上的「积分明细」弹窗。
  *
- * 只做就近查看：完整筛选、翻页和账号切换在独立的「明细」页。
- * 数据口径由后端决定：官方明细优先，平台未接入时是本机签到记录。
+ * 与独立明细页共用时间范围、列表和分页；弹窗只做就近查看，完整操作可跳转。
  */
 import { useEffect, useState } from "react";
 import type { AccountView } from "./types";
-import { UsageRows, UsageSummary, useUsage } from "./UsageList";
-import type { UsageRangeDays } from "./UsageList";
+import {
+  UsageFooter,
+  UsageRangeBar,
+  UsageRows,
+  UsageSummary,
+  presetRange,
+  useUsage,
+} from "./UsageList";
+import type { UsageRange } from "./UsageList";
 
 export function UsageModal({
   account,
@@ -19,8 +25,15 @@ export function UsageModal({
   /** 跳到独立明细页（由 App 切页并关掉弹窗） */
   onOpenPage: () => void;
 }) {
-  const [days, setDays] = useState<UsageRangeDays>(7);
-  const { data, items, loading, loadingMore, error, loadMore } = useUsage(account.id, days);
+  const [range, setRange] = useState<UsageRange>(() => presetRange("7"));
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+  const { data, items, loading, error, reload } = useUsage(
+    account.id,
+    range,
+    page,
+    pageSize,
+  );
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -29,6 +42,11 @@ export function UsageModal({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
+
+  const changeRange = (next: UsageRange) => {
+    setRange(next);
+    setPage(1);
+  };
 
   return (
     <div
@@ -51,46 +69,45 @@ export function UsageModal({
         </div>
 
         <div className="usage-toolbar">
-          <div className="seg usage-seg">
-            <button
-              className={`seg-item ${days === 7 ? "active" : ""}`}
-              onClick={() => setDays(7)}
-            >
-              最近 7 天
-            </button>
-            <button
-              className={`seg-item ${days === 30 ? "active" : ""}`}
-              onClick={() => setDays(30)}
-            >
-              最近 30 天
-            </button>
-          </div>
+          <UsageRangeBar range={range} onChange={changeRange} />
           <span className="usage-vendor">{account.vendor_display}</span>
         </div>
 
         {error && <p className="hint warn">{error}</p>}
         {data?.note && <p className="hint warn">{data.note}</p>}
 
-        <UsageSummary items={items} />
+        <UsageSummary spent={data?.spent ?? 0} gained={data?.gained ?? 0} />
 
         <div className="usage-body">
           {loading ? (
             <p className="panel-empty">正在读取…</p>
           ) : items.length === 0 ? (
             <p className="panel-empty">
-              {data?.official ? "这几天没有消耗记录" : "这几天还没有本机签到记录"}
+              {data?.official ? "这个时间范围内没有消耗记录" : "这个时间范围内还没有本机签到记录"}
             </p>
           ) : (
-            <UsageRows items={items} />
-          )}
-          {data?.has_more && (
-            <button className="btn usage-more" onClick={loadMore} disabled={loadingMore}>
-              {loadingMore ? "加载中…" : "加载更多"}
-            </button>
+            <>
+              <div className="usage-scroll">
+                <UsageRows items={items} />
+              </div>
+              <UsageFooter
+                total={data?.total ?? 0}
+                page={page}
+                pageSize={pageSize}
+                onPage={setPage}
+                onPageSize={(n) => {
+                  setPageSize(n);
+                  setPage(1);
+                }}
+              />
+            </>
           )}
         </div>
 
         <div className="modal-actions" style={{ marginTop: 14 }}>
+          <button className="btn" onClick={reload} disabled={loading} title="重新读取明细">
+            {loading ? "读取中…" : "刷新明细"}
+          </button>
           <button className="btn" onClick={onOpenPage}>
             查看完整明细 →
           </button>

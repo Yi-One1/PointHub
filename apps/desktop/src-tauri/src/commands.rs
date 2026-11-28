@@ -533,6 +533,7 @@ pub async fn usage_detail(
     to: String,
     page: Option<u32>,
     page_size: Option<u32>,
+    force: Option<bool>,
 ) -> Result<ph_core::UsagePage, String> {
     remote_guard(state.inner()).await?;
     let from = chrono::NaiveDate::parse_from_str(&from, "%Y-%m-%d")
@@ -542,6 +543,9 @@ pub async fn usage_detail(
     if to < from {
         return Err("结束日期不能早于开始日期".into());
     }
+    if (to - from).num_days() >= 30 {
+        return Err("单次最多查看 30 天".into());
+    }
     let mut engine = state.engine.lock().await;
     engine
         .usage_detail(
@@ -549,7 +553,8 @@ pub async fn usage_detail(
             from,
             to,
             page.unwrap_or(1),
-            page_size.unwrap_or(50),
+            page_size.unwrap_or(10),
+            force.unwrap_or(false),
         )
         .await
         .map_err(|e| e.user_message())

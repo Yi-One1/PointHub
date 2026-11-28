@@ -2,9 +2,9 @@
 
 > 给新对话看的**当前快照**：只写结论与可验证事实，过程细节见 `CHANGELOG.md`、
 > `docs/SPEC.md`、`DECISIONS.md`。最后更新：2026-11-29，当前版本 **v0.16.0**
-> （工作区在开发积分明细，尚未发版）。测试基线：workspace 144 / 前端 133。
-> 关键提交：0.16.0 收尾 `e8d91e6`；积分明细 `0154606`、`0ebbfd1`、`1f23210`、
-> `e98de2c`、`b6fec7d`；本文件为交接快照。
+> （积分明细开发中，尚未发版）。测试基线：workspace 157 / 桌面端 22 / 前端 135。
+> 关键提交：G2 始于 `b108953`，验收修复至 `64fc239`，入口收尾 `c27f6a6` /
+> `e81b83e` / `3175f65`；G1 收尾 `6b714f3`。本文件为交接快照。
 
 仓库：`https://github.com/Yi-One1/PointHub`（`master`）
 最新发布：<https://github.com/Yi-One1/PointHub/releases/tag/v0.15.0>
@@ -69,6 +69,19 @@
   - 明细行走独立 Tauri 命令 `usage_detail`，不进 bootstrap；后端有 60 秒会话内行缓存，
     「刷新明细」可强制重取。
   - 提交：`0154606`（主体）、`0ebbfd1` / `1f23210` / `e98de2c` / `b6fec7d`（验收修复）。
+- **G2 软件内网页登录 + Trae 官方明细（已验收）**：
+  - 明细页 / 弹窗「登录网页读取官方明细」：软件内开窗 `trae.cn/login`，
+    确认 `uid_tt` 且明细接口 200 后才保存 Cookie，加密进 vault；重新导入不会清掉登录态。
+  - 官方消耗走网页 `query_user_usage_group_by_session`（`usage_type=[7]`，
+    单页 50 条自动翻页）；「模型 / 对话」下方显示网页使用详情的用户输入预览。
+  - 官方获得从积分包 `ide_user_ent_usage` 还原（签到 / 每月登录 / 新人福利），
+    与同日本机签到按天去重。
+  - 身份用网页 `GetUserInfo` 的 UserID 与导入账号 `platform_uid` 比对（昵称只提示）；
+    不一致时红字提示并保留「重新登录网页账号」，不需要删号重导。
+  - 入口只在未登录网页或身份不一致时显示；已连接且一致时 0 条也不显示；
+    红字排在按钮右侧；明细页切出再回来保持上次账号。
+  - 提交：`b108953`（网页登录 + 明细）、`5aca293`…`64fc239`（验收修复）、
+    `c27f6a6` / `e81b83e` / `3175f65`（入口与红字收尾）。
 - **多账号与调度**：独立凭据 / 排期 / 历史；逐账号签到 + 一键全部签到；
   时间规则见上条 G6，启动补签仍在。
 - **签到稳定性（0.13.1）**：执行端指向「已不存在的设备」时启动自动收回本机；
@@ -130,9 +143,8 @@
 
 ## 未完成的待办
 
-- [ ] **G2 软件内网页登录 + Trae 官方明细**：Tauri `WebviewWindow::cookies()`
-      登录并保存 Cookie（加密进 vault），接 Trae 网页明细接口。
-- [ ] **G3 Qoder 官方明细**：网页 Cookie + CSRF，接 Credits histories。
+- [ ] **G3 Qoder 官方明细**：优先用导入凭据直接读取（无需额外网页登录）；
+      接口不支持再退回网页 Cookie + CSRF / Credits histories。
 - [ ] **G4 收尾**：全量测试、文档、语义化版本升级（预计 MINOR）、Windows / Android 构建与发布。
 - [ ] **Windows 静默自替换**：需接 Tauri updater 签名链，暂不做（D08）；
       目前仍由安装向导确认。
@@ -145,6 +157,8 @@
 
 - G8 提交 = `3ca7f3c`（更新内容展示）；测试修复 `3967cf6`（午夜边界）。
 - 积分明细（G1）= `0154606`，验收修复 `0ebbfd1`、`1f23210`、`e98de2c`、`b6fec7d`。
+- Trae 官方明细（G2）= `b108953` 起，验收修复至 `64fc239`；
+  入口收尾 `c27f6a6`、`e81b83e`、`3175f65`。
 - 版本仍为 **0.16.0**，G4 收尾时再按语义化版本升级（新增功能，预计 MINOR）。
 - v0.14.0 收尾 `8314dd8`；0.15.0 收尾 `878082e`；0.16.0 修复提交
   `d81a0f2`（金额兜底）、`c42fa6f`（活动清理），收尾 `e8d91e6`。
@@ -186,8 +200,8 @@
 | Windows 打包 | `scripts\build-windows.ps1`；`-Installer` 同时出安装包；`-InstallerOnly` 只补安装包 |
 | Android 打包 | `scripts\build-android.bat release --target aarch64`（构建缓存 `E:\Cache\Android_Build`） |
 | 图标生成/校验 | `python scripts/gen-app-icons.py [--check]` |
-| 前端测试 | `cd apps\desktop\ui`；PowerShell 下用 `$env:PATH = "D:\APP\Python 3.14.6;$env:PATH"; $f = Get-ChildItem test\*.test.mjs \| % FullName; node --test $f`（**119 项**；需 Python 带 Pillow。Git Bash 下用 `PATH="/d/APP/Python 3.14.6:$PATH" node --test test/*.test.mjs`） |
-| Rust 测试 | `cargo test --workspace`（**136 项**）；桌面端 20 项：`cargo test -p pointhub --manifest-path apps\desktop\src-tauri\Cargo.toml` |
+| 前端测试 | `cd apps\desktop\ui`；PowerShell 下用 `$env:PATH = "D:\APP\Python 3.14.6;$env:PATH"; $f = Get-ChildItem test\*.test.mjs \| % FullName; node --test $f`（**135 项**；需 Python 带 Pillow。Git Bash 下用 `PATH="/d/APP/Python 3.14.6:$PATH" node --test test/*.test.mjs`） |
+| Rust 测试 | `cargo test --workspace`（**157 项**）；桌面端 22 项：`cargo test -p pointhub --manifest-path apps\desktop\src-tauri\Cargo.toml` |
 | 前端构建 | `cd apps\desktop\ui; npm run build`（内含 `tsc --noEmit`） |
 | 防火墙手动修复 | `netsh advfirewall firewall add rule name="PointHub LAN" dir=in action=allow program="<exe 完整路径>" profile=domain,private,public remoteip=localsubnet`（需管理员） |
 | 单实例验证 | `powershell -File scripts\test-single-instance.ps1`（需先 `cargo build` 出 debug exe） |
@@ -195,8 +209,12 @@
 
 ### 验证过的证据
 
-- 当前基线：`cargo test --workspace` **138 项全绿**；桌面端 **20 项**；前端 **119/119**；
+- 当前基线：`cargo test --workspace` **157 项全绿**；桌面端 **22 项**；前端 **135/135**；
   `tsc --noEmit` 与 `vite build` 通过。
+- G2 真实账号验证：网页 `GetUserInfo.UserID` 与导入账号 `platform_uid` 同为
+  `798672238164233`（昵称「毅One」），登录其他账号时返回不同 UserID；
+  近 30 天官方获得 13 条、合计 3200（签到 / 手机奖励 / 新用户福利 / 每月登录），
+  与网页端「用量明细」消耗一致。
 - 0.16.0 新增：签到金额兜底、平台标签、已签噪音过滤；引擎 36 项、前端 119 项。
 - G5：QA 用 29,839 组随机样本验证曲线零越界；5 组变异（all 分支失效 / 去 `labelAll` /
   加回按钮 / 放大写成全局 / 菜单改回「趋势」）均能变红。

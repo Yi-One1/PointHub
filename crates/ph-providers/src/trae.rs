@@ -900,15 +900,18 @@ fn parse_usage_row(row: &Value, index: usize) -> UsageItem {
     )
     .unwrap_or_else(|| format!("trae-{}-{index}", at.unwrap_or(0)));
     let title = usage_title(row);
+    // 「模型 / 对话」下方展示的是网页端的「使用详情」，即用户输入预览；
+    // 不能拿 session_id 兜底，否则会显示一串无意义的会话 id。
     let detail = http::pick_str(
         row,
         &[
-            "session_id",
-            "sessionId",
+            "user_input_preview",
+            "userInputPreview",
+            "session_title",
+            "sessionTitle",
             "summary",
             "description",
             "input",
-            "title",
         ],
     );
     UsageItem {
@@ -1409,6 +1412,7 @@ mod tests {
                 "session_id": "s-1",
                 "usage_time": 1764300000,
                 "amount_float": 12.5,
+                "user_input_preview": "本地读取文件出现问题，请检查网络连接",
                 "usage_group_details": [
                     {"model_display_name": "Doubao-Seed"},
                     {"model_display_name": "Trae-Fast"}
@@ -1419,6 +1423,10 @@ mod tests {
         assert_eq!(page.items.len(), 1);
         assert_eq!(page.items[0].delta, -12.5);
         assert_eq!(page.items[0].title, "Doubao-Seed / Trae-Fast");
+        assert_eq!(
+            page.items[0].detail.as_deref(),
+            Some("本地读取文件出现问题，请检查网络连接")
+        );
         assert!(page.items[0].at.is_some());
     }
 

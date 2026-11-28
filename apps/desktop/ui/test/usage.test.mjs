@@ -200,6 +200,7 @@ test("G2 Trae：用网页登录态读官方明细，缺 Cookie 时明确退回�
   assert.ok(TRAE.includes('"usage_type": [7]'));
   assert.ok(TRAE.includes("amount_float"));
   assert.ok(TRAE.includes("usage_group_details"));
+  assert.ok(TRAE.includes("user_input_preview"));
   assert.ok(ENGINE.includes("provider.usage_ready(&stored)"));
   assert.ok(ENGINE.includes("pub fn set_web_cookie("));
   assert.ok(ENGINE.includes("web_name"));

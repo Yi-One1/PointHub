@@ -116,14 +116,6 @@ fn infer_source(a: &Account) -> Option<String> {
     }
 }
 
-/// 从 `Cookie` 头里取指定名字的值。
-fn cookie_value(cookie: &str, names: &[&str]) -> Option<String> {
-    cookie.split(';').find_map(|part| {
-        let (k, v) = part.trim().split_once('=')?;
-        names.contains(&k).then(|| v.trim().to_string())
-    })
-}
-
 /// 只露尾号，避免把完整账号 id 显示在界面上。
 fn uid_tail(uid: &str) -> String {
     let chars: Vec<char> = uid.chars().collect();
@@ -131,62 +123,28 @@ fn uid_tail(uid: &str) -> String {
     chars[chars.len() - n..].iter().collect()
 }
 
-/// 网页账号 (`uid_tt`) 与导入账号 (`platform_uid`) 是否一致。
-///
-/// 两边都是数字 id 才敢下结论；格式不认识时返回 None，界面显示「无法确认」，
-/// 避免把不同命名空间的 id 误判成「登错号」。
-fn trae_uid_match(cookie: &str, imported: &str) -> Option<bool> {
-    let web = cookie_value(cookie, &["uid_tt", "uid_tt_ss"])?;
-    let imported = imported.trim();
-    if imported.is_empty() {
+fn trae_identity_note(cred: &Credential, nickname: Option<&str>) -> Option<String> {
+    // 唯一依据：网页 GetUserInfo 的 UserID 与导入账号的 platform_uid。
+    // 昵称只用于让人看懂提示，不参与判断。
+    let web = cred.web_uid.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
+    let imported = cred
+        .platform_uid
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    if web == imported {
         return None;
     }
-    if web == imported {
-        return Some(true);
-    }
-    let numeric = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    if numeric(&web) && numeric(imported) {
-        Some(false)
-    } else {
-        None
-    }
-}
-
-fn trae_identity_note(cred: &Credential, nickname: Option<&str>) -> Option<String> {
     let web_name = cred.web_name.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let imported_name = nickname.map(str::trim).filter(|s| !s.is_empty());
-    if let (Some(w), Some(n)) = (web_name, imported_name) {
-        if w.eq_ignore_ascii_case(n) {
-            return None;
-        }
-        return Some(format!(
-            "网页登录账号「{w}」与导入账号「{n}」不一致，可能登错了号，请重新登录网页账号"
-        ));
-    }
-
-    let imported = cred.platform_uid.as_deref()?.trim();
-    if imported.is_empty() {
-        return None;
-    }
-    if let Some(web) = cred.web_uid.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        if web == imported {
-            return None;
-        }
-        return Some(format!(
-            "网页登录账号（尾号 {}）与导入账号（尾号 {}）不一致，可能登错了号，请重新登录网页账号",
-            uid_tail(web),
-            uid_tail(imported)
-        ));
-    }
-    let cookie = cred.cookie.as_deref()?;
-    if trae_uid_match(cookie, imported)? {
-        return None;
-    }
-    let web = cookie_value(cookie, &["uid_tt", "uid_tt_ss"]).unwrap_or_default();
+    let web_label = web_name
+        .map(|n| format!("「{n}」"))
+        .unwrap_or_else(|| format!("（尾号 {}）", uid_tail(web)));
+    let imported_label = imported_name
+        .map(|n| format!("「{n}」"))
+        .unwrap_or_else(|| format!("（尾号 {}）", uid_tail(imported)));
     Some(format!(
-        "网页登录账号（尾号 {}）与导入账号（尾号 {}）不一致，可能登错了号，请重新登录网页账号",
-        uid_tail(&web),
-        uid_tail(imported)
+        "网页登录账号{web_label}与导入账号{imported_label}不一致，可能登错了号，请重新登录网页账号"
     ))
 }
 
@@ -1253,36 +1211,25 @@ impl Engine {
         web_name: Option<String>,
         web_uid: Option<String>,
     ) -> Result<Option<bool>> {
-        let nickname = self
-            .accounts
-            .iter()
-            .find(|a| a.id == account_id)
-            .map(|a| a.nickname.clone())
-            .ok_or_else(|| Error::NotFound(format!("账号 {account_id}")))?;
+        if !self.accounts.iter().any(|a| a.id == account_id) {
+            return Err(Error::NotFound(format!("账号 {account_id}")));
+        }
         let mut cred = self
             .vault
             .get(account_id)
             .cloned()
             .ok_or_else(|| Error::Auth("该账号还没有导入凭据".into()))?;
-        // 优先比昵称（本机导入现在能读到平台 username），其次比两边 uid，
-        // 最后才退回 Cookie 里的 `uid_tt`。都拿不到返回 None，不误报。
-        let matches = if let (Some(w), Some(n)) = (web_name.as_deref(), nickname.as_deref()) {
-            let (w, n) = (w.trim(), n.trim());
-            if !w.is_empty() && !n.is_empty() {
-                Some(w.eq_ignore_ascii_case(n))
-            } else {
-                None
-            }
-        } else if let Some(w) = web_uid.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        // 只用平台唯一的 UserID 判断，昵称只用于提示文案。
+        // 昵称可能重复或可修改，不能作为身份依据。
+        let matches = match (
+            web_uid.as_deref().map(str::trim).filter(|s| !s.is_empty()),
             cred.platform_uid
                 .as_deref()
                 .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|p| p == w)
-        } else {
-            cred.platform_uid
-                .as_deref()
-                .and_then(|uid| trae_uid_match(&cookie, uid))
+                .filter(|s| !s.is_empty()),
+        ) {
+            (Some(w), Some(p)) => Some(w == p),
+            _ => None,
         };
         cred.cookie = Some(cookie);
         cred.web_name = web_name;
@@ -3785,38 +3732,28 @@ mod tests {
 
     /// 临时诊断：确认网页身份字段是否写入，以及 GetUserInfo 的真实返回结构。
 
-    #[test]
-    fn trae_web_uid_comparison() {
-        assert_eq!(trae_uid_match("sid_tt=x; uid_tt=1234", "1234"), Some(true));
-        assert_eq!(trae_uid_match("sid_tt=x; uid_tt=1234", "9999"), Some(false));
-        // 格式不认识或缺少 Cookie 时不乱下结论
-        assert_eq!(trae_uid_match("sid_tt=x; uid_tt=abc", "1234"), None);
-        assert_eq!(trae_uid_match("sid_tt=x", "1234"), None);
-        assert_eq!(trae_uid_match("uid_tt=1234", ""), None);
-    }
+    /// 临时诊断：查看明细行里「使用详情」对应的字段。
 
     #[test]
-    fn trae_identity_note_only_when_mismatched() {
+    fn trae_identity_uses_unique_uid() {
         let mut cred = Credential::from_access_token("jwt");
         cred.platform_uid = Some("1234".into());
-        cred.cookie = Some("uid_tt=1234; sessionid=x".into());
-        assert!(trae_identity_note(&cred, None).is_none());
-
-        cred.cookie = Some("uid_tt=9999; sessionid=x".into());
-        let note = trae_identity_note(&cred, None).unwrap();
-        assert!(note.contains("不一致"));
-        assert!(note.contains("1234"));
-        assert!(note.contains("9999"));
-
-        cred.cookie = Some("sessionid=x".into());
-        assert!(trae_identity_note(&cred, None).is_none());
-
-        // 有网页昵称时优先比昵称，大小写不敏感
+        cred.web_uid = Some("1234".into());
+        // 同名同 id：一致
         cred.web_name = Some("Alice".into());
-        assert!(trae_identity_note(&cred, Some("alice")).is_none());
-        let note = trae_identity_note(&cred, Some("bob")).unwrap();
-        assert!(note.contains("Alice"));
-        assert!(note.contains("bob"));
+        assert!(trae_identity_note(&cred, Some("Alice")).is_none());
+
+        // 同名但 id 不同：仍要判为不一致
+        cred.web_uid = Some("9999".into());
+        assert!(trae_identity_note(&cred, Some("Alice")).is_some());
+
+        // 不同名但 id 相同：以 id 为准，不误报
+        cred.web_uid = Some("1234".into());
+        assert!(trae_identity_note(&cred, Some("Bob")).is_none());
+
+        // 没有网页 id 时不下结论
+        cred.web_uid = None;
+        assert!(trae_identity_note(&cred, Some("Bob")).is_none());
     }
 
 }

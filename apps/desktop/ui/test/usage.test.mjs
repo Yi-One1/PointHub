@@ -239,11 +239,12 @@ test("G2 网页登录：软件内开窗、只存 Cookie、成功后通知明细�
   assert.ok(USAGE_LIST.includes('"ph://web-login"'));
   assert.ok(USAGE_SCREEN.includes("<UsageLoginHint"));
   assert.ok(USAGE_MODAL.includes("<UsageLoginHint"));
-  // 官方已连接但 0 条时也要保留入口，允许换号
-  assert.ok(USAGE_LIST.includes("official && hasOfficialRows"));
+  // 已连接且身份一致时，即使当前范围 0 条也不显示入口；只在未登录或身份不一致时显示
+  assert.ok(USAGE_LIST.includes("official && !identityMismatch"));
   assert.ok(USAGE_LIST.includes("重新登录网页账号"));
-  assert.ok(USAGE_SCREEN.includes('hasOfficialRows={items.some((i) => i.source === "official")}'));
-  assert.ok(USAGE_MODAL.includes('hasOfficialRows={items.some((i) => i.source === "official")}'));
+  assert.ok(!USAGE_LIST.includes("hasOfficialRows"), "无数据不再作为换号依据");
+  assert.ok(!USAGE_SCREEN.includes("hasOfficialRows"));
+  assert.ok(!USAGE_MODAL.includes("hasOfficialRows"));
   // 身份不一致时即使官方有数据（其实是登错号的数据）也必须保留换号入口
   assert.ok(TYPES.includes("identity_mismatch"));
   assert.ok(ENGINE.includes("let mut identity_mismatch = false;"));

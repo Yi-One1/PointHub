@@ -260,17 +260,17 @@ export function UsageRangeBar({
 }
 
 /**
- * 官方明细未接入时的登录入口。
+ * 官方明细的网页登录入口。
  *
  * Trae 的官方明细走网页接口，需要用户在软件内登录一次网页；
  * 入口只放在明细区域（弹窗 / 独立页），不放到账号页。
+ * 只在「还没登录网页」或「网页账号与导入账号不一致」时显示。
  * 登录成功后后端会发 `ph://web-login`，这里收到就刷新当前页。
  */
 export function UsageLoginHint({
   accountId,
   vendor,
   official,
-  hasOfficialRows,
   identityMismatch,
   onReload,
 }: {
@@ -278,9 +278,7 @@ export function UsageLoginHint({
   vendor: string;
   /** undefined 表示还在加载，不闪按钮 */
   official: boolean | undefined;
-  /** 当前范围是否有官方记录；官方已连接但 0 条时仍要允许重新登录换账号 */
-  hasOfficialRows: boolean;
-  /** 网页登录账号与导入账号不一致；有记录时也要保留换号入口 */
+  /** 网页登录账号与导入账号不一致；此时必须保留换号入口 */
   identityMismatch: boolean;
   onReload: () => void;
 }) {
@@ -318,10 +316,9 @@ export function UsageLoginHint({
   }, [accountId]);
 
   if (official === undefined || !isTraeVendor(vendor)) return null;
-  // 官方明细有数据且账号一致时才隐藏入口；登错号时即使是别人的数据，
-  // 也必须让用户能重新登录，不能逼用户删号重导。
-  if (official && hasOfficialRows && !identityMismatch) return null;
-  const connectedButEmpty = official && !hasOfficialRows && !identityMismatch;
+  // 身份判断已可靠：只有「还没登录网页」或「网页账号与导入账号不一致」时才需要入口。
+  // 已连接且身份一致时，即使当前范围没有记录也不显示按钮。
+  if (official && !identityMismatch) return null;
 
   const start = async () => {
     setBusy(true);
@@ -340,11 +337,6 @@ export function UsageLoginHint({
       <button className="btn" onClick={start} disabled={busy} title="打开 Trae 官网登录">
         {busy ? "等待网页登录…" : official ? "重新登录网页账号" : "登录网页读取官方明细"}
       </button>
-      {connectedButEmpty && !message && (
-        <span className="usage-login-msg">
-          官方明细已连接，但当前范围没有记录；如果登录的不是这个账号，可重新登录网页账号。
-        </span>
-      )}
       {message && <span className="usage-login-msg">{message}</span>}
     </div>
   );

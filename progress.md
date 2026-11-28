@@ -2,9 +2,10 @@
 
 > 给新对话看的**当前快照**：只写结论与可验证事实，过程细节见 `CHANGELOG.md`、
 > `docs/SPEC.md`、`DECISIONS.md`。最后更新：2026-11-29，当前版本 **v0.16.0**
-> （积分明细开发中，尚未发版）。测试基线：Rust 全量 166 / 前端 136。
+> （积分明细开发中，尚未发版）。测试基线：Rust 全量 168 / 前端 137。
 > 关键提交：G2 始于 `b108953`，验收修复至 `64fc239`，入口收尾 `c27f6a6` /
-> `e81b83e` / `3175f65`；积分明细 G1 收尾 `6b714f3`、WorkBuddy 发放行 `984ec62`。
+> `e81b83e` / `3175f65`；积分明细 G1 收尾 `6b714f3`、WorkBuddy 发放行 `984ec62`、
+> 明细缓存与切换体验 `12305c6`。
 
 仓库：`https://github.com/Yi-One1/PointHub`（`master`）
 最新发布：<https://github.com/Yi-One1/PointHub/releases/tag/v0.15.0>
@@ -69,8 +70,9 @@
   - WorkBuddy 官方发放（`984ec62`）：读免费积分包（活动 / 礼包 / 额外赠送），
     请求体与客户端对齐（`Status` / `PackageCodes` / `SlicePeriod*`），并补查区间内
     已过期的历史包；两路按资源 id 去重，有效包优先。
-  - 明细行走独立 Tauri 命令 `usage_detail`，不进 bootstrap；后端有 60 秒会话内行缓存，
-    「刷新明细」可强制重取。
+  - 明细行走独立 Tauri 命令 `usage_detail`，不进 bootstrap；明细行按「账号 + 区间」
+    落盘（`usage-rows.json`），打开与翻页直接复用；超过 5 分钟只标 stale，
+    界面先展示旧结果再后台静默刷新（`12305c6`）。
   - 提交：`0154606`（主体）、`0ebbfd1` / `1f23210` / `e98de2c` / `b6fec7d`（验收修复）。
 - **G2 软件内网页登录 + Trae 官方明细（已验收）**：
   - 明细页 / 弹窗「登录网页读取官方明细」：软件内开窗 `trae.cn/login`，

@@ -2457,7 +2457,21 @@ html[data-window="ball"] body {
   color: var(--muted);
 }
 
-/* 红字提醒与列表内容左对齐；它现在排在登录按钮下方 */
+/* 按钮宽度不随右侧提醒文字变长而被压缩 */
+.usage-login > .btn {
+  flex: none;
+}
+
+/* 与登录入口相关的红字提醒：排在按钮右侧，换行时占满剩余宽度 */
+.usage-login-note {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--warn);
+}
+
+/* 没有登录入口时（例如平台未接入），红字提醒单独占一行 */
 .usage-note {
   padding-left: 14px;
   padding-right: 14px;

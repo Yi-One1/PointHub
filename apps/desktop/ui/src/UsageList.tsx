@@ -260,11 +260,26 @@ export function UsageRangeBar({
 }
 
 /**
+ * 登录入口是否需要显示。
+ *
+ * 只在「还没登录网页」或「网页账号与导入账号不一致」时需要；
+ * 已连接且身份一致时，即使当前范围没有记录也不显示。
+ * 父组件用同一个判断决定红字是跟在按钮右侧，还是单独占一行。
+ */
+export function shouldShowUsageLogin(
+  official: boolean | undefined,
+  vendor: string,
+  identityMismatch: boolean,
+): boolean {
+  if (official === undefined || !isTraeVendor(vendor)) return false;
+  return !official || identityMismatch;
+}
+
+/**
  * 官方明细的网页登录入口。
  *
  * Trae 的官方明细走网页接口，需要用户在软件内登录一次网页；
  * 入口只放在明细区域（弹窗 / 独立页），不放到账号页。
- * 只在「还没登录网页」或「网页账号与导入账号不一致」时显示。
  * 登录成功后后端会发 `ph://web-login`，这里收到就刷新当前页。
  */
 export function UsageLoginHint({
@@ -272,6 +287,7 @@ export function UsageLoginHint({
   vendor,
   official,
   identityMismatch,
+  note,
   onReload,
 }: {
   accountId: string;
@@ -280,6 +296,8 @@ export function UsageLoginHint({
   official: boolean | undefined;
   /** 网页登录账号与导入账号不一致；此时必须保留换号入口 */
   identityMismatch: boolean;
+  /** 与登录入口相关的红字提醒，排在按钮右侧 */
+  note?: string | null;
   onReload: () => void;
 }) {
   const [busy, setBusy] = useState(false);
@@ -315,10 +333,7 @@ export function UsageLoginHint({
     };
   }, [accountId]);
 
-  if (official === undefined || !isTraeVendor(vendor)) return null;
-  // 身份判断已可靠：只有「还没登录网页」或「网页账号与导入账号不一致」时才需要入口。
-  // 已连接且身份一致时，即使当前范围没有记录也不显示按钮。
-  if (official && !identityMismatch) return null;
+  if (!shouldShowUsageLogin(official, vendor, identityMismatch)) return null;
 
   const start = async () => {
     setBusy(true);
@@ -337,7 +352,11 @@ export function UsageLoginHint({
       <button className="btn" onClick={start} disabled={busy} title="打开 Trae 官网登录">
         {busy ? "等待网页登录…" : official ? "重新登录网页账号" : "登录网页读取官方明细"}
       </button>
-      {message && <span className="usage-login-msg">{message}</span>}
+      {note ? (
+        <span className="usage-login-note">{note}</span>
+      ) : (
+        message && <span className="usage-login-msg">{message}</span>
+      )}
     </div>
   );
 }

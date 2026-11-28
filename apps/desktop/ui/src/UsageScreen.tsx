@@ -12,6 +12,7 @@ import {
   UsageRows,
   UsageSummary,
   presetRange,
+  shouldShowUsageLogin,
   usageEmptyText,
   useUsage,
 } from "./UsageList";
@@ -84,6 +85,13 @@ export function UsageScreen({
     setPage(1);
   };
 
+  // 同一判断既决定入口是否显示，也决定红字跟在按钮右侧还是单独一行。
+  const showLogin = shouldShowUsageLogin(
+    data?.official,
+    account?.vendor ?? "",
+    data?.identity_mismatch ?? false,
+  );
+
   return (
     <div className="usage-screen">
       <div className="head">
@@ -148,10 +156,13 @@ export function UsageScreen({
               vendor={account.vendor}
               official={data?.official}
               identityMismatch={data?.identity_mismatch ?? false}
+              note={showLogin ? data?.note : null}
               onReload={reload}
             />
           )}
-          {data?.note && <p className="hint warn usage-note">{data.note}</p>}
+          {!showLogin && data?.note && (
+            <p className="hint warn usage-note">{data.note}</p>
+          )}
 
           <UsageSummary spent={data?.spent ?? 0} gained={data?.gained ?? 0} />
 

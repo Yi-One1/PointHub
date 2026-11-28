@@ -240,7 +240,7 @@ test("G2 网页登录：软件内开窗、只存 Cookie、成功后通知明细�
   assert.ok(USAGE_SCREEN.includes("<UsageLoginHint"));
   assert.ok(USAGE_MODAL.includes("<UsageLoginHint"));
   // 已连接且身份一致时，即使当前范围 0 条也不显示入口；只在未登录或身份不一致时显示
-  assert.ok(USAGE_LIST.includes("official && !identityMismatch"));
+  assert.ok(USAGE_LIST.includes("return !official || identityMismatch;"));
   assert.ok(USAGE_LIST.includes("重新登录网页账号"));
   assert.ok(!USAGE_LIST.includes("hasOfficialRows"), "无数据不再作为换号依据");
   assert.ok(!USAGE_SCREEN.includes("hasOfficialRows"));
@@ -250,7 +250,7 @@ test("G2 网页登录：软件内开窗、只存 Cookie、成功后通知明细�
   assert.ok(ENGINE.includes("let mut identity_mismatch = false;"));
   assert.ok(ENGINE.includes("identity_mismatch,"));
   assert.ok(USAGE_LIST.includes("identityMismatch"));
-  assert.ok(USAGE_LIST.includes("!identityMismatch"));
+  assert.ok(USAGE_LIST.includes("shouldShowUsageLogin(official, vendor, identityMismatch)"));
   assert.ok(USAGE_SCREEN.includes("identity_mismatch"));
   assert.ok(USAGE_MODAL.includes("identity_mismatch"));
   // 红字提醒排在登录按钮下方，并带左内边距
@@ -262,6 +262,13 @@ test("G2 网页登录：软件内开窗、只存 Cookie、成功后通知明细�
 
   assert.ok(USAGE_SCREEN.indexOf("<UsageLoginHint") < USAGE_SCREEN.indexOf("data?.note"));
   assert.ok(USAGE_MODAL.indexOf("<UsageLoginHint") < USAGE_MODAL.indexOf("data?.note"));
+  // 有登录入口时红字排在按钮右侧；无入口时单独一行
+  assert.ok(USAGE_LIST.includes("usage-login-note"));
+  assert.ok(CSS.includes(".usage-login-note"));
+  assert.ok(USAGE_SCREEN.includes("note={showLogin ? data?.note : null}"));
+  assert.ok(USAGE_MODAL.includes("note={showLogin ? data?.note : null}"));
+  assert.ok(USAGE_SCREEN.includes("!showLogin && data?.note"));
+  assert.ok(USAGE_MODAL.includes("!showLogin && data?.note"));
   assert.ok(USAGE_SCREEN.includes("usage-note"));
   assert.ok(USAGE_MODAL.includes("usage-note"));
   // 平台标识必须认后端序列化的 trae-cn，否则入口永远不显示

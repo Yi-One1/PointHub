@@ -413,6 +413,12 @@ pub struct UsagePage {
     pub has_more: bool,
     /// 本页是否来自官方明细；false 表示纯本机记录兜底。
     pub official: bool,
+    /// 网页登录账号与导入账号不一致。
+    ///
+    /// 有官方记录时界面原本会隐藏登录入口；置为 true 后仍保留「重新登录」，
+    /// 否则用户只能删号重导才能换回正确账号。
+    #[serde(default)]
+    pub identity_mismatch: bool,
     /// 所选时间范围内的消耗合计（正数）。
     #[serde(default)]
     pub spent: f64,

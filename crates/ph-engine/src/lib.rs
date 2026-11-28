@@ -1081,7 +1081,9 @@ impl Engine {
             .ok_or_else(|| Error::Auth("该账号还没有导入凭据".into()))?;
         // 旧版本保存的网页登录态没有 web_name；这里补一次，用户不必为了
         // 触发身份识别而重新登录。成功后写回凭据仓，避免每次明细都查。
-        if account.vendor == Vendor::TraeCn && stored.web_name.is_none() {
+        if account.vendor == Vendor::TraeCn
+            && (stored.web_name.is_none() || stored.web_uid.is_none())
+        {
             if let Some(cookie) = stored
                 .cookie
                 .as_deref()
@@ -1180,8 +1182,10 @@ impl Engine {
 
         // 网页登录态可能属于另一个 Trae 账号：登错号时接口会返回 0 条，
         // 看起来像「没有明细」。这里把身份不一致直接写进提示，用户能立刻换号。
+        let mut identity_mismatch = false;
         if account.vendor == Vendor::TraeCn {
             if let Some(msg) = trae_identity_note(&stored, account.nickname.as_deref()) {
+                identity_mismatch = true;
                 note = Some(match note {
                     Some(n) => format!("{msg}；{n}"),
                     None => msg,
@@ -1225,6 +1229,7 @@ impl Engine {
             total,
             has_more: end < total,
             official: official_ok,
+            identity_mismatch,
             spent,
             gained,
             note,

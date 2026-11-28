@@ -271,6 +271,7 @@ export function UsageLoginHint({
   vendor,
   official,
   hasOfficialRows,
+  identityMismatch,
   onReload,
 }: {
   accountId: string;
@@ -279,6 +280,8 @@ export function UsageLoginHint({
   official: boolean | undefined;
   /** 当前范围是否有官方记录；官方已连接但 0 条时仍要允许重新登录换账号 */
   hasOfficialRows: boolean;
+  /** 网页登录账号与导入账号不一致；有记录时也要保留换号入口 */
+  identityMismatch: boolean;
   onReload: () => void;
 }) {
   const [busy, setBusy] = useState(false);
@@ -315,10 +318,10 @@ export function UsageLoginHint({
   }, [accountId]);
 
   if (official === undefined || !isTraeVendor(vendor)) return null;
-  // 官方明细有数据时不需要登录入口；没有数据（含已连接但 0 条）时保留，
-  // 否则登错网页账号后用户没有任何办法换号。
-  if (official && hasOfficialRows) return null;
-  const connectedButEmpty = official && !hasOfficialRows;
+  // 官方明细有数据且账号一致时才隐藏入口；登错号时即使是别人的数据，
+  // 也必须让用户能重新登录，不能逼用户删号重导。
+  if (official && hasOfficialRows && !identityMismatch) return null;
+  const connectedButEmpty = official && !hasOfficialRows && !identityMismatch;
 
   const start = async () => {
     setBusy(true);

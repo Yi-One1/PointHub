@@ -244,6 +244,14 @@ test("G2 网页登录：软件内开窗、只存 Cookie、成功后通知明细�
   assert.ok(USAGE_LIST.includes("重新登录网页账号"));
   assert.ok(USAGE_SCREEN.includes('hasOfficialRows={items.some((i) => i.source === "official")}'));
   assert.ok(USAGE_MODAL.includes('hasOfficialRows={items.some((i) => i.source === "official")}'));
+  // 身份不一致时即使官方有数据（其实是登错号的数据）也必须保留换号入口
+  assert.ok(TYPES.includes("identity_mismatch"));
+  assert.ok(ENGINE.includes("let mut identity_mismatch = false;"));
+  assert.ok(ENGINE.includes("identity_mismatch,"));
+  assert.ok(USAGE_LIST.includes("identityMismatch"));
+  assert.ok(USAGE_LIST.includes("!identityMismatch"));
+  assert.ok(USAGE_SCREEN.includes("identity_mismatch"));
+  assert.ok(USAGE_MODAL.includes("identity_mismatch"));
   // 红字提醒排在登录按钮下方，并带左内边距
   // 切出再回来保留上次查看的账号
   assert.ok(USAGE_SCREEN.includes("ph.usage.last-account"));

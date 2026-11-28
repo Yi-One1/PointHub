@@ -178,6 +178,8 @@ export interface UsagePage {
   has_more: boolean;
   /** false 表示该平台官方明细未接入，整页都是本机签到记录 */
   official: boolean;
+  /** 网页登录账号与导入账号不一致；有官方记录时也要保留「重新登录」入口 */
+  identity_mismatch?: boolean;
   /** 所选时间范围内的消耗合计（正数） */
   spent: number;
   /** 所选时间范围内的获得合计（正数，通常来自本机签到） */

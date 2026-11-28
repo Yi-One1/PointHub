@@ -81,6 +81,7 @@ export function UsageModal({
           vendor={account.vendor}
           official={data?.official}
           hasOfficialRows={items.some((i) => i.source === "official")}
+          identityMismatch={data?.identity_mismatch ?? false}
           onReload={reload}
         />
         {data?.note && <p className="hint warn usage-note">{data.note}</p>}

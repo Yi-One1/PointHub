@@ -68,7 +68,7 @@ export function UsageScreen({
   };
 
   return (
-    <>
+    <div className="usage-screen">
       <div className="head">
         <div>
           <h1>积分明细</h1>
@@ -161,6 +161,6 @@ export function UsageScreen({
           </section>
         </>
       )}
-    </>
+    </div>
   );
 }

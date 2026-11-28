@@ -170,12 +170,15 @@ test("分页：默认 10 条/页，可切 10/50/100，页码可输入跳转", ()
   assert.ok(!USAGE_LIST.includes("pageNumbers("));
 });
 
-test("独立明细页：10 条直接铺开，页脚与卡片边缘留出内边距", () => {
-  assert.match(CSS, /\.usage-page \{\s*padding: 14px;/);
+test("独立明细页：列表随窗口高度伸缩，内部滚动，页脚留白", () => {
+  assert.match(CSS, /\.usage-page \{\s*padding: 14px;\s*flex: 1;/);
   assert.match(
     CSS,
-    /\.usage-page \.usage-scroll \{\s*max-height: none;\s*overflow: visible;/,
+    /\.usage-page \.usage-scroll \{\s*flex: 1;\s*min-height: 180px;\s*max-height: none;\s*overflow-y: auto;/,
   );
+  // 账号/时间范围/合计不随列表滚动
+  assert.match(CSS, /\.usage-screen \{[\s\S]*height: 100%;[\s\S]*flex-direction: column;/);
+  assert.ok(USAGE_SCREEN.includes('className="usage-screen"'));
 });
 
 test("明细列表在窄窗口也能读：来源列与金额列固定宽", () => {

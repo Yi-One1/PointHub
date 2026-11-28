@@ -153,14 +153,29 @@ test("明细页按需取数，不进 bootstrap；按页替换而不是无限追�
   assert.ok(!USAGE_SCREEN.includes('vendor === "workbuddy"'));
 });
 
-test("分页：默认 10 条/页，可切 10/50/100，页码按钮在右下角", () => {
+test("分页：默认 10 条/页，可切 10/50/100，页码可输入跳转", () => {
   assert.ok(USAGE_LIST.includes("USAGE_PAGE_SIZES = [10, 50, 100]"));
   assert.ok(USAGE_LIST.includes("条/页"));
   assert.ok(USAGE_MODAL.includes("useState(10)"));
   assert.ok(USAGE_SCREEN.includes("useState(10)"));
   assert.match(CSS, /\.usage-footer \{[\s\S]*justify-content: space-between;/);
   assert.match(CSS, /\.usage-footer-right \{[\s\S]*margin-left: auto;/);
-  assert.match(USAGE_LIST, /pageNumbers\(/);
+  // 上一页/下一页只留符号，中间一个页码按钮，点击后变成输入框
+  assert.ok(USAGE_LIST.includes('aria-label="上一页"'));
+  assert.ok(USAGE_LIST.includes('aria-label="下一页"'));
+  assert.ok(USAGE_LIST.includes("&lt;"));
+  assert.ok(USAGE_LIST.includes("&gt;"));
+  assert.ok(USAGE_LIST.includes('className="usage-page-input"'));
+  assert.ok(USAGE_LIST.includes('type="number"'));
+  assert.ok(!USAGE_LIST.includes("pageNumbers("));
+});
+
+test("独立明细页：10 条直接铺开，页脚与卡片边缘留出内边距", () => {
+  assert.match(CSS, /\.usage-page \{\s*padding: 14px;/);
+  assert.match(
+    CSS,
+    /\.usage-page \.usage-scroll \{\s*max-height: none;\s*overflow: visible;/,
+  );
 });
 
 test("明细列表在窄窗口也能读：来源列与金额列固定宽", () => {

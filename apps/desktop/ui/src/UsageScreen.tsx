@@ -130,8 +130,9 @@ export function UsageScreen({
           {error && <p className="hint warn">{error}</p>}
           {data?.note && <p className="hint warn">{data.note}</p>}
 
+          <UsageSummary spent={data?.spent ?? 0} gained={data?.gained ?? 0} />
+
           <section className="panel usage-page">
-            <UsageSummary spent={data?.spent ?? 0} gained={data?.gained ?? 0} />
             {loading ? (
               <p className="panel-empty">正在读取…</p>
             ) : items.length === 0 ? (

@@ -2498,9 +2498,18 @@ html[data-window="ball"] body {
   background: var(--surface);
 }
 
+.usage-page {
+  padding: 14px;
+}
+
+/* 独立页不用内层滚动：让 10 条直接铺开，表头跟随页面滚动冻结 */
 .usage-page .usage-scroll {
-  max-height: calc(100vh - 450px);
-  min-height: 220px;
+  max-height: none;
+  overflow: visible;
+}
+
+.usage-page .usage-head {
+  border-radius: 10px 10px 0 0;
 }
 
 .usage-list {
@@ -2618,7 +2627,7 @@ html[data-window="ball"] body {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 10px 2px 0;
+  padding: 12px 4px 2px;
   flex-wrap: wrap;
 }
 
@@ -2672,6 +2681,34 @@ html[data-window="ball"] body {
   border-color: var(--accent);
   background: var(--accent-w);
   font-weight: 600;
+}
+
+.usage-page-current {
+  min-width: 34px;
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-w);
+  font-weight: 600;
+}
+
+.usage-page-input {
+  width: 48px;
+  height: 26px;
+  padding: 0 4px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 11.5px;
+  text-align: center;
+  outline: none;
+}
+
+.usage-page-input::-webkit-outer-spin-button,
+.usage-page-input::-webkit-inner-spin-button {
+  appearance: none;
+  margin: 0;
 }
 
 .usage-page-btn:disabled {

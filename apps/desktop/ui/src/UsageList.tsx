@@ -318,22 +318,7 @@ export function usageTime(item: UsageItem): string {
   return "—";
 }
 
-/** 页码序列：首尾 + 当前页附近，间隔用省略号。 */
-function pageNumbers(current: number, total: number): (number | "…")[] {
-  if (total <= 7) return Array.from({ length: total }, (_, i) => i + 1);
-  const wanted = new Set([1, total, current - 1, current, current + 1]);
-  const nums = [...wanted].filter((n) => n >= 1 && n <= total).sort((a, b) => a - b);
-  const out: (number | "…")[] = [];
-  let prev = 0;
-  for (const n of nums) {
-    if (prev > 0 && n - prev > 1) out.push("…");
-    out.push(n);
-    prev = n;
-  }
-  return out;
-}
-
-/** 右下角：总数、每页条数、页码按钮。 */
+/** 右下角：总数、每页条数、上一页/页码/下一页。 */
 export function UsageFooter({
   total,
   page,
@@ -349,6 +334,29 @@ export function UsageFooter({
 }) {
   const pages = Math.max(1, Math.ceil(total / pageSize));
   const current = Math.min(page, pages);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(String(current));
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!editing) return;
+    inputRef.current?.focus();
+    inputRef.current?.select();
+  }, [editing]);
+
+  useEffect(() => {
+    if (!editing) setDraft(String(current));
+  }, [current, editing]);
+
+  const commit = () => {
+    const n = Number(draft);
+    const next = Number.isFinite(n)
+      ? Math.min(pages, Math.max(1, Math.trunc(n)))
+      : current;
+    setEditing(false);
+    if (next !== current) onPage(next);
+  };
+
   return (
     <div className="usage-footer">
       <span className="usage-total">共 {total} 条数据</span>
@@ -370,30 +378,47 @@ export function UsageFooter({
             className="usage-page-btn"
             disabled={current <= 1}
             onClick={() => onPage(current - 1)}
+            aria-label="上一页"
+            title="上一页"
           >
-            上一页
+            &lt;
           </button>
-          {pageNumbers(current, pages).map((n, i) =>
-            typeof n === "number" ? (
-              <button
-                key={n}
-                className={`usage-page-btn ${n === current ? "active" : ""}`}
-                onClick={() => onPage(n)}
-              >
-                {n}
-              </button>
-            ) : (
-              <span key={`gap-${i}`} className="usage-ellipsis">
-                …
-              </span>
-            ),
+          {editing ? (
+            <input
+              ref={inputRef}
+              className="usage-page-input"
+              type="number"
+              min={1}
+              max={pages}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onBlur={commit}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") commit();
+                if (e.key === "Escape") setEditing(false);
+              }}
+              aria-label="输入页码"
+            />
+          ) : (
+            <button
+              className="usage-page-btn usage-page-current"
+              onClick={() => {
+                setDraft(String(current));
+                setEditing(true);
+              }}
+              title={`当前第 ${current} 页，点击输入页码`}
+            >
+              {current}
+            </button>
           )}
           <button
             className="usage-page-btn"
             disabled={current >= pages}
             onClick={() => onPage(current + 1)}
+            aria-label="下一页"
+            title="下一页"
           >
-            下一页
+            &gt;
           </button>
         </div>
       </div>

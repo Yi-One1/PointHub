@@ -12,6 +12,7 @@ import {
   UsageRows,
   UsageSummary,
   presetRange,
+  usageEmptyText,
   useUsage,
 } from "./UsageList";
 import type { UsageRange } from "./UsageList";
@@ -146,9 +147,7 @@ export function UsageScreen({
               <p className="panel-empty">正在读取…</p>
             ) : items.length === 0 ? (
               <p className="panel-empty">
-                {data?.official
-                  ? "这个时间范围内没有消耗记录"
-                  : "这个时间范围内还没有本机签到记录"}
+                {usageEmptyText(data?.official, account?.vendor ?? "")}
               </p>
             ) : (
               <>

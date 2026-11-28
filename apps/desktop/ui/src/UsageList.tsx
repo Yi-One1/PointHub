@@ -22,6 +22,25 @@ export interface UsageRange {
 
 export const USAGE_PAGE_SIZES = [10, 50, 100] as const;
 
+/**
+ * 平台标识判断。
+ *
+ * 后端序列化出来的是 `trae-cn`；早期前端按 `trae` 判断导致登录入口不显示。
+ * 两个值都认，避免以后改标识再次踩坑。
+ */
+export function isTraeVendor(vendor: string): boolean {
+  return vendor === "trae-cn" || vendor === "trae";
+}
+
+/** 明细为空时给用户一句能行动的话，而不是只报「没有记录」。 */
+export function usageEmptyText(official: boolean | undefined, vendor: string): string {
+  if (official) return "这个时间范围内没有消耗记录";
+  if (isTraeVendor(vendor)) {
+    return "还没有官方明细：点上方的「登录网页读取官方明细」，登录后即可查看";
+  }
+  return "这个时间范围内还没有本机签到记录";
+}
+
 /** 本地日期 → `YYYY-MM-DD`（后端只认这个格式）。 */
 export function usageYmd(d: Date): string {
   const m = String(d.getMonth() + 1).padStart(2, "0");
@@ -292,7 +311,7 @@ export function UsageLoginHint({
     };
   }, [accountId]);
 
-  if (official !== false || vendor !== "trae") return null;
+  if (official !== false || !isTraeVendor(vendor)) return null;
 
   const start = async () => {
     setBusy(true);

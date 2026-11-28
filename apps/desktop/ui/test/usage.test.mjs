@@ -216,6 +216,11 @@ test("G2 网页登录：软件内开窗、只存 Cookie、成功后通知明细�
   assert.ok(USAGE_LIST.includes('"ph://web-login"'));
   assert.ok(USAGE_SCREEN.includes("<UsageLoginHint"));
   assert.ok(USAGE_MODAL.includes("<UsageLoginHint"));
+  // 平台标识必须认后端序列化的 trae-cn，否则入口永远不显示
+  assert.ok(USAGE_LIST.includes('vendor === "trae-cn"'));
+  assert.ok(!USAGE_LIST.includes('vendor !== "trae"'));
+  assert.ok(USAGE_SCREEN.includes("usageEmptyText"));
+  assert.ok(USAGE_MODAL.includes("usageEmptyText"));
 });
 
 test("明细列表在窄窗口也能读：来源列与金额列固定宽", () => {

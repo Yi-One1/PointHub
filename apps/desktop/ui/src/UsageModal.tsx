@@ -19,7 +19,7 @@ export function UsageModal({
   /** 跳到独立明细页（由 App 切页并关掉弹窗） */
   onOpenPage: () => void;
 }) {
-  const [days, setDays] = useState<UsageRangeDays>(30);
+  const [days, setDays] = useState<UsageRangeDays>(7);
   const { data, items, loading, loadingMore, error, loadMore } = useUsage(account.id, days);
 
   useEffect(() => {
@@ -53,16 +53,16 @@ export function UsageModal({
         <div className="usage-toolbar">
           <div className="seg usage-seg">
             <button
-              className={`seg-item ${days === 30 ? "active" : ""}`}
-              onClick={() => setDays(30)}
-            >
-              最近 30 天
-            </button>
-            <button
               className={`seg-item ${days === 7 ? "active" : ""}`}
               onClick={() => setDays(7)}
             >
               最近 7 天
+            </button>
+            <button
+              className={`seg-item ${days === 30 ? "active" : ""}`}
+              onClick={() => setDays(30)}
+            >
+              最近 30 天
             </button>
           </div>
           <span className="usage-vendor">{account.vendor_display}</span>

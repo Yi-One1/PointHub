@@ -74,7 +74,8 @@ test("刷新积分时顺带刷新官方明细缓存，统计消耗优先采信�
 
 test("明细两个入口：账号卡片弹窗 + 左侧独立页", () => {
   assert.match(APP, /type Tab = "overview" \| "accounts" \| "trends" \| "usage";/);
-  assert.ok(APP.includes('label="明细"'));
+  assert.ok(APP.includes('label="积分明细"'), "左侧菜单要叫「积分明细」");
+  assert.ok(!APP.includes('label="明细"'), "不能再显示旧名称「明细」");
   assert.ok(APP.includes("<UsageScreen view={view} initialAccountId={usageAccount} />"));
   assert.ok(APP.includes("<UsageModal"));
   // 总览账号行整块可点开弹窗
@@ -85,6 +86,28 @@ test("明细两个入口：账号卡片弹窗 + 左侧独立页", () => {
   // 弹窗能跳到独立页
   assert.ok(USAGE_MODAL.includes("查看完整明细"));
   assert.ok(APP.includes("openUsage(usageAccountView.id)"));
+});
+
+test("默认看近 7 天，7 天在 30 天前面", () => {
+  assert.ok(USAGE_MODAL.includes("useState<UsageRangeDays>(7)"));
+  assert.ok(USAGE_SCREEN.includes("useState<Range>(7)"));
+  for (const src of [USAGE_MODAL, USAGE_SCREEN]) {
+    const seven = src.indexOf("最近 7 天");
+    const thirty = src.indexOf("最近 30 天");
+    assert.ok(seven >= 0 && thirty > seven, "7 天按钮必须排在 30 天前面");
+  }
+});
+
+test("明细列表有表头：时间 / 模型或奖励 / 来源 / 积分", () => {
+  assert.ok(USAGE_LIST.includes('className="usage-head"'));
+  assert.ok(USAGE_LIST.includes("<span>时间</span>"));
+  assert.ok(USAGE_LIST.includes("<span>模型 / 奖励</span>"));
+  assert.ok(USAGE_LIST.includes("<span>来源</span>"));
+  assert.ok(USAGE_LIST.includes("<span>积分</span>"));
+  assert.match(
+    CSS,
+    /\.usage-head \{[\s\S]*grid-template-columns: 86px minmax\(0, 1fr\) 38px 96px;/,
+  );
 });
 
 test("明细页按需取数，不进 bootstrap；分页只追加不覆盖", () => {

@@ -150,6 +150,12 @@ export function UsageSummary({ items }: { items: UsageItem[] }) {
 export function UsageRows({ items }: { items: UsageItem[] }) {
   return (
     <div className="usage-list">
+      <div className="usage-head" aria-hidden>
+        <span>时间</span>
+        <span>模型 / 奖励</span>
+        <span>来源</span>
+        <span>积分</span>
+      </div>
       {items.map((it) => {
         const spend = it.delta < 0;
         return (

@@ -287,7 +287,7 @@ export default function App() {
                 setUsageAccount(null);
                 setTab("usage");
               }}
-              label="明细"
+              label="积分明细"
               icon={<IconList />}
             />
           )}

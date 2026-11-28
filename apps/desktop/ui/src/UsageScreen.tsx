@@ -24,7 +24,7 @@ export function UsageScreen({
   const [accountId, setAccountId] = useState<string | null>(
     initialAccountId ?? accounts[0]?.id ?? null,
   );
-  const [days, setDays] = useState<Range>(30);
+  const [days, setDays] = useState<Range>(7);
 
   // 账号被删或从别处跳进来时，保证选中项仍然存在。
   useEffect(() => {
@@ -93,16 +93,16 @@ export function UsageScreen({
               <label>时间范围</label>
               <div className="seg usage-seg">
                 <button
-                  className={`seg-item ${days === 30 ? "active" : ""}`}
-                  onClick={() => setDays(30)}
-                >
-                  最近 30 天
-                </button>
-                <button
                   className={`seg-item ${days === 7 ? "active" : ""}`}
                   onClick={() => setDays(7)}
                 >
                   最近 7 天
+                </button>
+                <button
+                  className={`seg-item ${days === 30 ? "active" : ""}`}
+                  onClick={() => setDays(30)}
+                >
+                  最近 30 天
                 </button>
               </div>
             </div>

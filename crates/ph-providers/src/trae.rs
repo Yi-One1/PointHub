@@ -361,6 +361,7 @@ impl Provider for TraeCnProvider {
             travel: false,
             balance: true,
             token_refresh: true,
+            usage: false,
             verified: true,
         }
     }

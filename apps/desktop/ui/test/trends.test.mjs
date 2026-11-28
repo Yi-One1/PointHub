@@ -35,7 +35,11 @@ const ENGINE = readFileSync(
 );
 
 test("左侧菜单新增「统计」一栏，且在远程模式下不出现", () => {
-  assert.match(APP, /type Tab = "overview" \| "accounts" \| "trends";/, "Tab 要含 trends");
+  assert.match(
+    APP,
+    /type Tab = "overview" \| "accounts" \| "trends" \| "usage";/,
+    "Tab 要含 trends 与 usage",
+  );
   assert.ok(ICONS.includes("export function IconTrend"), "需要一枚趋势图标");
   assert.ok(APP.includes("<IconTrend />"), "菜单项要用趋势图标");
   assert.ok(APP.includes('label="统计"'));

@@ -149,7 +149,35 @@ export interface PlatformCap {
   travel: boolean;
   balance: boolean;
   token_refresh: boolean;
+  /** 是否支持官方积分明细 */
+  usage: boolean;
   verified: boolean;
+}
+
+/** 一条积分明细：delta > 0 是获得，< 0 是消耗。 */
+export interface UsageItem {
+  id: string;
+  at: number | null;
+  /** 平台原始时间文本，有就优先展示 */
+  time_text: string | null;
+  delta: number;
+  /** usage（消耗）| grant（获得） */
+  kind: string;
+  /** 模型名或奖励来源 */
+  title: string;
+  detail: string | null;
+  /** official | local */
+  source: string;
+}
+
+/** 一页积分明细 */
+export interface UsagePage {
+  items: UsageItem[];
+  total: number;
+  has_more: boolean;
+  /** false 表示该平台官方明细未接入，整页都是本机签到记录 */
+  official: boolean;
+  note: string | null;
 }
 
 /** 月度汇总（趋势页「本年度」里的一格；固定 12 条，没采样的月 days 为 0） */

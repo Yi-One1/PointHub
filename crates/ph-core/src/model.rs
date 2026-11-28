@@ -364,6 +364,97 @@ impl VendorSnapshot {
     }
 }
 
+/// 一条积分明细。
+///
+/// 统一表示「获得」和「消耗」：`delta > 0` 是获得，`delta < 0` 是消耗。
+/// 官方明细优先；平台未接入或某一项官方查不到时，用本机记录兜底，
+/// 此时 `source == "local"`，界面必须如实标注来源。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UsageItem {
+    /// 稳定 id：官方用平台请求 id，本机记录用 `ev-<时刻>`。
+    pub id: String,
+    /// 发生时间（epoch 秒）；平台只给文本且解析失败时为 None。
+    #[serde(default)]
+    pub at: Option<i64>,
+    /// 平台原始时间文本（如 `2026-11-01 23:50:00`），有就优先展示它。
+    #[serde(default)]
+    pub time_text: Option<String>,
+    /// 正数=获得，负数=消耗。
+    pub delta: f64,
+    /// `usage`（模型调用消耗）| `grant`（签到/奖励获得）。
+    pub kind: String,
+    /// 模型名或奖励来源，例如 `glm-5.3-flash` / `每日签到`。
+    pub title: String,
+    /// 请求摘要等补充说明。
+    #[serde(default)]
+    pub detail: Option<String>,
+    /// `official` | `local`。
+    pub source: String,
+}
+
+impl UsageItem {
+    pub fn is_spend(&self) -> bool {
+        self.delta < 0.0
+    }
+}
+
+/// 一页积分明细。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UsagePage {
+    pub items: Vec<UsageItem>,
+    /// 平台侧总条数；追加了本机记录时会一并计入。
+    pub total: usize,
+    pub has_more: bool,
+    /// 本页是否来自官方明细；false 表示纯本机记录兜底。
+    pub official: bool,
+    /// 读取失败或降级说明，界面直接展示。
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// 某个账号某一天的官方明细汇总。
+///
+/// 只存汇总不存明细行：明细页每次按需向平台取，统计只需要能离线复算。
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct UsageDay {
+    /// 当天消耗（正数）。
+    #[serde(default)]
+    pub spent: f64,
+    /// 当天获得（正数）。
+    #[serde(default)]
+    pub gained: f64,
+}
+
+/// 官方明细的每日汇总缓存。
+///
+/// 存在明文数据目录里：只有金额与日期，没有令牌、模型输入或请求 id。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UsageCache {
+    /// 账号 id -> 本地日期（`YYYY-MM-DD`）-> 当天汇总。
+    #[serde(default)]
+    pub days: std::collections::BTreeMap<String, std::collections::BTreeMap<String, UsageDay>>,
+    /// 账号 id -> 最近一次成功抓取时间（epoch 秒）。
+    #[serde(default)]
+    pub fetched_at: std::collections::BTreeMap<String, i64>,
+}
+
+impl UsageCache {
+    /// 某账号某天的官方汇总；`None` 表示这一天没有官方数据，应退回本地推算。
+    pub fn day(&self, account_id: &str, date: &str) -> Option<UsageDay> {
+        self.days.get(account_id)?.get(date).copied()
+    }
+
+    /// 某账号某天的官方消耗。
+    pub fn spent_on(&self, account_id: &str, date: &str) -> Option<f64> {
+        self.day(account_id, date).map(|d| d.spent)
+    }
+
+    /// 某账号某天的官方获得。
+    pub fn gained_on(&self, account_id: &str, date: &str) -> Option<f64> {
+        self.day(account_id, date).map(|d| d.gained)
+    }
+}
+
 /// 签到结果的状态分类。
 ///
 /// 单独区分 `NotEligible`（账号没有活动资格）与 `Failed`（请求失败），

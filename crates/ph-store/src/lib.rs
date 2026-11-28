@@ -302,6 +302,7 @@ pub mod locate {
             files::VAULT,
             files::HISTORY,
             files::EVENTS,
+            files::USAGE_CACHE,
         ]
         .iter()
         .any(|n| dir.join(n).is_file())
@@ -456,6 +457,7 @@ pub mod purge {
         files::VAULT,
         files::HISTORY,
         files::EVENTS,
+        files::USAGE_CACHE,
         files::DEVICE,
         files::DEVICES,
         files::TOMBSTONES,
@@ -465,6 +467,7 @@ pub mod purge {
         // 设置损坏时另存的文件，以及原子写的中间文件。
         "settings.broken.json",
         "settings.tmp",
+        "usage-cache.tmp",
         "location.tmp",
         // 图标缓存版本标记，删了下次启动会重新生成。
         ".icons-version",
@@ -604,6 +607,28 @@ impl Store {
             map.insert(s.account_id.clone(), s);
         }
         Ok(map)
+    }
+
+    // ------------------------------------------------------------ 官方明细缓存
+
+    /// 读取官方积分明细的每日汇总缓存。文件不存在或损坏时退回空缓存，
+    /// 统计会自动退回本地推算，不会因此打不开软件。
+    pub fn load_usage_cache(&self) -> Result<ph_core::UsageCache> {
+        let p = self.path_of(files::USAGE_CACHE);
+        if !p.exists() {
+            return Ok(ph_core::UsageCache::default());
+        }
+        let raw = std::fs::read_to_string(&p).map_err(|e| Error::Io(e.to_string()))?;
+        if raw.trim().is_empty() {
+            return Ok(ph_core::UsageCache::default());
+        }
+        Ok(serde_json::from_str(&raw).unwrap_or_default())
+    }
+
+    pub fn save_usage_cache(&self, cache: &ph_core::UsageCache) -> Result<()> {
+        let body = serde_json::to_vec_pretty(cache)
+            .map_err(|e| Error::Format(format!("明细缓存序列化失败：{e}")))?;
+        write_atomic(&self.path_of(files::USAGE_CACHE), &body)
     }
 
     /// 追加一条活动流水（签到 / 派猫猫）。同样是 JSONL 追加写。

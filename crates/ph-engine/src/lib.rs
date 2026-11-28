@@ -10,8 +10,8 @@
 
 use ph_core::{
     Account, AccountSchedule, ActivityEvent, CheckinOutcome, CheckinStatus, Credential, DeviceInfo,
-    Error, MergeReport, Result, Settings, SyncPayload, Tombstone, TravelSnapshot, Vendor,
-    VendorSnapshot, SYNC_PROTOCOL,
+    Error, MergeReport, Result, Settings, SyncPayload, Tombstone, TravelSnapshot, UsageDay,
+    UsageItem, UsagePage, Vendor, VendorSnapshot, SYNC_PROTOCOL,
 };
 use ph_providers::{provider_for, TravelAction};
 use ph_store::Store;
@@ -982,6 +982,282 @@ impl Engine {
         }
     }
 
+    // ------------------------------------------------------------ 积分明细
+
+    /// 读取某账号的积分明细。
+    ///
+    /// 官方明细优先；平台没接入或本次读取失败时退回本机签到记录，
+    /// 并在 `note` 里说清楚原因——界面必须能区分「官方数据」和「本机兜底」。
+    pub async fn usage_detail(
+        &mut self,
+        account_id: &str,
+        from: chrono::NaiveDate,
+        to: chrono::NaiveDate,
+        page: u32,
+        page_size: u32,
+    ) -> Result<UsagePage> {
+        let account = self
+            .accounts
+            .iter()
+            .find(|a| a.id == account_id)
+            .cloned()
+            .ok_or_else(|| Error::NotFound(format!("账号 {account_id}")))?;
+        if !self.is_local_executor(&account) {
+            return Err(Error::Unsupported(format!(
+                "账号「{}」由另一台设备执行，本机读不到明细",
+                account.label
+            )));
+        }
+        let stored = self
+            .vault
+            .get(account_id)
+            .cloned()
+            .ok_or_else(|| Error::Auth("该账号还没有导入凭据".into()))?;
+        let provider = provider_for(account.vendor);
+        let cap = provider.capabilities();
+        let page = page.max(1);
+        let page_size = page_size.clamp(1, 200);
+
+        let mut official: Option<UsagePage> = None;
+        let mut note = None;
+        if cap.usage {
+            let mut cred = stored.clone();
+            if cap.token_refresh && refresh_due(&cred) {
+                if let Err(e) = provider.refresh(&mut cred).await {
+                    if cred.access_token.is_none() {
+                        self.note_error(account_id, &e.user_message());
+                        note = Some(format!("官方明细读取失败：{}", e.user_message()));
+                    }
+                }
+            }
+            if note.is_none() {
+                match provider
+                    .usage_page(&account, &cred, from, to, page, page_size)
+                    .await
+                {
+                    Ok(p) => official = Some(p),
+                    Err(e) => {
+                        if matches!(e, Error::Auth(_)) {
+                            self.note_error(account_id, &e.user_message());
+                        }
+                        note = Some(format!(
+                            "官方明细读取失败，以下为本机签到记录：{}",
+                            e.user_message()
+                        ));
+                    }
+                }
+            }
+            // 令牌可能被轮换，必须回写。
+            if cred.refresh_token != stored.refresh_token
+                || cred.access_token != stored.access_token
+            {
+                self.vault.put(account_id, cred);
+                self.vault.flush()?;
+            }
+        } else {
+            note = Some("该平台官方明细尚未接入，以下为本机签到记录".into());
+        }
+
+        let mut items = Vec::new();
+        let mut total = 0usize;
+        let mut has_more = false;
+        let mut is_official = false;
+        if let Some(p) = official {
+            total = p.total;
+            has_more = p.has_more;
+            is_official = p.official;
+            items = p.items;
+        }
+        // 本机签到获得只在第一页合并：分页翻的是官方消耗，本机记录一次给全。
+        if page <= 1 {
+            let grants = self.local_grant_items(account_id, from, to);
+            total = total.max(items.len()).saturating_add(grants.len());
+            items.extend(grants);
+        }
+        items.sort_by(|a, b| b.at.unwrap_or(0).cmp(&a.at.unwrap_or(0)));
+        Ok(UsagePage {
+            items,
+            total,
+            has_more,
+            official: is_official,
+            note,
+        })
+    }
+
+    /// 本机签到流水转成「获得」明细行，用于官方明细缺失时的兜底。
+    fn local_grant_items(
+        &self,
+        account_id: &str,
+        from: chrono::NaiveDate,
+        to: chrono::NaiveDate,
+    ) -> Vec<UsageItem> {
+        self.store
+            .load_all_events()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|e| e.account_id == account_id && e.kind == "checkin")
+            .filter_map(|e| {
+                let delta = e.delta.filter(|d| *d > 0)?;
+                let d = ph_core::schedule::local_from_epoch(e.at)?.date();
+                if d < from || d > to {
+                    return None;
+                }
+                Some(UsageItem {
+                    id: format!("ev-{}-{}", e.account_id, e.at),
+                    at: Some(e.at),
+                    time_text: None,
+                    delta: delta as f64,
+                    kind: "grant".into(),
+                    title: "每日签到".into(),
+                    detail: Some(e.text),
+                    source: "local".into(),
+                })
+            })
+            .collect()
+    }
+
+    /// 批量刷新官方明细的每日汇总缓存。
+    ///
+    /// `ttl_secs` 内刚抓过的账号直接跳过：自动刷新没必要每隔几分钟就把
+    /// 近 30 天的消耗流水重新拉一遍。
+    pub async fn refresh_usage_all(&mut self, days: i64, ttl_secs: i64) {
+        let ids: Vec<String> = self
+            .accounts
+            .iter()
+            .filter(|a| a.enabled && self.is_local_executor(a))
+            .filter(|a| provider_for(a.vendor).capabilities().usage)
+            .map(|a| a.id.clone())
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        let cache = self.store.load_usage_cache().unwrap_or_default();
+        let now = chrono::Local::now().timestamp();
+        for id in ids {
+            if ttl_secs > 0 {
+                if let Some(t) = cache.fetched_at.get(&id) {
+                    if now - *t < ttl_secs {
+                        continue;
+                    }
+                }
+            }
+            if let Err(e) = self.refresh_usage(&id, days).await {
+                let label = self
+                    .find(&id)
+                    .map(|a| a.label.clone())
+                    .unwrap_or_else(|| id.clone());
+                self.store
+                    .log(&format!("{label} 官方明细刷新失败：{}", e.user_message()));
+            }
+        }
+    }
+
+    /// 拉取单个账号的官方明细，写成按天汇总缓存。
+    ///
+    /// 首次（或隔了几天没打开）回填 `days` 天；缓存已经覆盖到昨天时只补最近两天，
+    /// 因为历史流水不会变，每次刷新都翻完整 30 天纯属浪费上游配额。
+    /// 区间内**每一天都会写入**（没有消耗就是 0）：官方数据一旦覆盖某天，
+    /// 统计就应相信它，而不是继续用余额反推。
+    async fn refresh_usage(&mut self, account_id: &str, days: i64) -> Result<()> {
+        let account = self
+            .accounts
+            .iter()
+            .find(|a| a.id == account_id)
+            .cloned()
+            .ok_or_else(|| Error::NotFound(format!("账号 {account_id}")))?;
+        if !self.is_local_executor(&account) {
+            return Ok(());
+        }
+        let stored = self
+            .vault
+            .get(account_id)
+            .cloned()
+            .ok_or_else(|| Error::Auth("该账号还没有导入凭据".into()))?;
+        let provider = provider_for(account.vendor);
+        let cap = provider.capabilities();
+        if !cap.usage {
+            return Ok(());
+        }
+
+        let mut cred = stored.clone();
+        if cap.token_refresh && refresh_due(&cred) {
+            if let Err(e) = provider.refresh(&mut cred).await {
+                if cred.access_token.is_none() {
+                    return Err(e);
+                }
+            }
+        }
+
+        let today = chrono::Local::now().date_naive();
+        let mut cache = self.store.load_usage_cache().unwrap_or_default();
+        // 已经覆盖到昨天 → 只补今天/昨天；否则回填整个窗口。
+        let yesterday_key = (today - chrono::Duration::days(1))
+            .format("%Y-%m-%d")
+            .to_string();
+        let covered = cache
+            .days
+            .get(account_id)
+            .map(|m| m.contains_key(&yesterday_key))
+            .unwrap_or(false);
+        let span = if covered { 2 } else { days.clamp(1, 60) };
+        let from = today - chrono::Duration::days(span - 1);
+        let mut rows = Vec::new();
+        let mut page = 1u32;
+        loop {
+            let p = provider
+                .usage_page(&account, &cred, from, today, page, 200)
+                .await?;
+            let more = p.has_more;
+            rows.extend(p.items);
+            if !more || page >= 20 {
+                break;
+            }
+            page += 1;
+        }
+
+        if cred.refresh_token != stored.refresh_token || cred.access_token != stored.access_token {
+            self.vault.put(account_id, cred);
+            self.vault.flush()?;
+        }
+
+        let mut daily: std::collections::BTreeMap<String, UsageDay> =
+            std::collections::BTreeMap::new();
+        let mut d = from;
+        while d <= today {
+            daily.insert(d.format("%Y-%m-%d").to_string(), UsageDay::default());
+            d += chrono::Duration::days(1);
+        }
+        for item in &rows {
+            let Some(at) = item.at else { continue };
+            let Some(dt) = ph_core::schedule::local_from_epoch(at) else {
+                continue;
+            };
+            let date = dt.date();
+            if date < from || date > today {
+                continue;
+            }
+            if let Some(slot) = daily.get_mut(&date.format("%Y-%m-%d").to_string()) {
+                if item.delta < 0.0 {
+                    slot.spent += -item.delta;
+                } else {
+                    slot.gained += item.delta;
+                }
+            }
+        }
+
+        let mut cache = self.store.load_usage_cache().unwrap_or_default();
+        let from_key = from.format("%Y-%m-%d").to_string();
+        let to_key = today.format("%Y-%m-%d").to_string();
+        let slot = cache.days.entry(account_id.to_string()).or_default();
+        slot.retain(|k, _| k.as_str() < from_key.as_str() || k.as_str() > to_key.as_str());
+        slot.extend(daily);
+        cache
+            .fetched_at
+            .insert(account_id.to_string(), chrono::Local::now().timestamp());
+        self.store.save_usage_cache(&cache)?;
+        Ok(())
+    }
+
     // ------------------------------------------------------------ 签到
 
     pub async fn checkin_one(&mut self, account_id: &str) -> Result<CheckinOutcome> {
@@ -1308,14 +1584,18 @@ impl Engine {
             }
         }
 
-        // 每天签到实际领取之和：只认 checkin 且 delta>0，重复签到记的是 None，不进这里。
-        let mut claimed: BTreeMap<chrono::NaiveDate, f64> = BTreeMap::new();
+        // 每天签到实际领取：只认 checkin 且 delta>0，按账号分开记——
+        // 「消耗」要一个账号一个账号地决定用官方数据还是余额反推。
+        let mut claimed: BTreeMap<chrono::NaiveDate, BTreeMap<String, f64>> = BTreeMap::new();
         if let Ok(events) = self.store.load_all_events() {
             for e in events {
                 if e.kind != "checkin" {
                     continue;
                 }
                 if vendor.is_some_and(|v| e.vendor != v) {
+                    continue;
+                }
+                if !ids.iter().any(|id| *id == e.account_id) {
                     continue;
                 }
                 let Some(delta) = e.delta.filter(|d| *d > 0) else {
@@ -1328,42 +1608,75 @@ impl Engine {
                 if d < from || d > to {
                     continue;
                 }
-                *claimed.entry(d).or_default() += delta as f64;
+                *claimed
+                    .entry(d)
+                    .or_default()
+                    .entry(e.account_id.clone())
+                    .or_default() += delta as f64;
             }
         }
 
-        // 首日基线：区间前一天的合计。
+        // 官方明细的每日汇总：有就在那一天优先用它，没有才退回余额反推。
+        let usage = self.store.load_usage_cache().unwrap_or_default();
+
+        // 首日基线：区间前一天的合计，以及每个账号自己的余额。
         let mut prev: Option<f64> = per_day.get(&scan_from).map(|m| {
             ids.iter()
                 .filter_map(|id| m.get(*id))
                 .fold(0f64, |acc, b| acc + *b)
         });
+        let mut prev_bal: BTreeMap<String, f64> = BTreeMap::new();
+        if let Some(m) = per_day.get(&scan_from) {
+            for id in &ids {
+                if let Some(b) = m.get(*id) {
+                    prev_bal.insert((*id).to_string(), *b);
+                }
+            }
+        }
 
         let mut out = Vec::new();
         let mut d = from;
         while d <= to {
+            let date_key = d.format("%Y-%m-%d").to_string();
             let mut total = 0f64;
             let mut known = 0usize;
-            if let Some(m) = per_day.get(&d) {
-                for id in &ids {
-                    if let Some(b) = m.get(*id) {
-                        total += *b;
-                        known += 1;
-                    }
+            let mut claimed_today = 0f64;
+            let mut down_sum = 0f64;
+            let mut down_known = false;
+            for id in &ids {
+                let claim = claimed
+                    .get(&d)
+                    .and_then(|m| m.get(*id))
+                    .copied()
+                    .unwrap_or(0.0);
+                claimed_today += claim;
+                let today_bal = per_day.get(&d).and_then(|m| m.get(*id)).copied();
+                if let Some(b) = today_bal {
+                    total += b;
+                    known += 1;
+                }
+                if let Some(spent) = usage.spent_on(id, &date_key) {
+                    // 官方明细覆盖了这一天：直接采信，不再反推。
+                    down_sum += spent.max(0.0);
+                    down_known = true;
+                } else if let (Some(tb), Some(pb)) = (today_bal, prev_bal.get(*id).copied()) {
+                    // 兜底口径：昨日余额 + 今日领取 − 今日余额。
+                    down_sum += (claim - (tb - pb)).max(0.0);
+                    down_known = true;
                 }
             }
-            // 「新增」直接取当天领取流水，与余额差无关。
-            let claimed_today = claimed.get(&d).copied().unwrap_or(0.0);
-            // 「消耗」用 昨日余额 + 今日领取 − 今日余额 反推；没有前一天数据就算不出来。
-            let (gain, down) = match prev {
-                Some(pt) if known > 0 => {
-                    let net = total - pt;
-                    (Some(net), Some((claimed_today - net).max(0.0)))
-                }
-                _ => (None, None),
+            let gain = match prev {
+                Some(pt) if known > 0 => Some(total - pt),
+                _ => None,
             };
+            let down = down_known.then_some(down_sum);
             if known > 0 {
                 prev = Some(total);
+            }
+            for id in &ids {
+                if let Some(b) = per_day.get(&d).and_then(|m| m.get(*id)) {
+                    prev_bal.insert((*id).to_string(), *b);
+                }
             }
             out.push((
                 d,
@@ -2003,6 +2316,114 @@ mod tests {
         assert_eq!(last.up, Some(300.0), "新增只看签到领取流水");
         assert_eq!(last.down, Some(350.0), "消耗 = 昨日余额 + 今日领取 − 今日余额");
         assert_eq!(last.gain, Some(-50.0), "净值仍是余额差");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn official_usage_overrides_derived_spend() {
+        // 同样的余额与签到，只要官方明细覆盖了今天，就采信官方消耗。
+        let dir = tmpdir("trend-official");
+        let mut e = Engine::open(Some(dir.clone())).unwrap();
+        let acc = e
+            .add_account(
+                Vendor::WorkBuddy,
+                "主号",
+                Credential::from_refresh_token("tok-official-123456"),
+            )
+            .unwrap();
+
+        let today = chrono::Local::now().date_naive();
+        let yesterday = today - chrono::Duration::days(1);
+        let at = |d: chrono::NaiveDate, h: u32| local_epoch(d.and_hms_opt(h, 0, 0).unwrap());
+
+        let mut snap = ph_core::VendorSnapshot::empty(&acc, at(yesterday, 20));
+        snap.balance = Some(100.0);
+        e.store.append_snapshot(&snap).unwrap();
+        let mut snap = ph_core::VendorSnapshot::empty(&acc, at(today, 18));
+        snap.balance = Some(50.0);
+        e.store.append_snapshot(&snap).unwrap();
+        e.store
+            .append_event(&ph_core::ActivityEvent::checkin(
+                &acc,
+                at(today, 10),
+                "已领取",
+                Some(300),
+            ))
+            .unwrap();
+
+        let mut cache = ph_core::UsageCache::default();
+        cache.days.entry(acc.id.clone()).or_default().insert(
+            today.format("%Y-%m-%d").to_string(),
+            ph_core::UsageDay {
+                spent: 320.0,
+                gained: 0.0,
+            },
+        );
+        e.store.save_usage_cache(&cache).unwrap();
+
+        let last = e.daily_series(2).pop().unwrap();
+        assert_eq!(last.up, Some(300.0));
+        assert_eq!(last.down, Some(320.0), "官方明细优先于余额反推");
+        assert_eq!(last.gain, Some(-50.0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn official_usage_can_report_zero_spend_without_previous_balance() {
+        // 只有官方明细、没有前一天余额时，消耗也应能给出 0，而不是「—」。
+        let dir = tmpdir("trend-official-zero");
+        let mut e = Engine::open(Some(dir.clone())).unwrap();
+        let acc = e
+            .add_account(
+                Vendor::WorkBuddy,
+                "主号",
+                Credential::from_refresh_token("tok-official-zero"),
+            )
+            .unwrap();
+        let today = chrono::Local::now().date_naive();
+        let mut cache = ph_core::UsageCache::default();
+        cache.days.entry(acc.id.clone()).or_default().insert(
+            today.format("%Y-%m-%d").to_string(),
+            ph_core::UsageDay::default(),
+        );
+        e.store.save_usage_cache(&cache).unwrap();
+
+        let last = e.daily_series(1).pop().unwrap();
+        assert_eq!(last.down, Some(0.0));
+        assert_eq!(last.gain, None, "没有前一天余额时净值仍未知");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn usage_detail_falls_back_to_local_grants() {
+        let dir = tmpdir("usage-local");
+        let mut e = Engine::open(Some(dir.clone())).unwrap();
+        let acc = e
+            .add_account(
+                Vendor::TraeCn,
+                "Trae 主号",
+                Credential::from_refresh_token("tok-usage-local"),
+            )
+            .unwrap();
+        let today = chrono::Local::now().date_naive();
+        let at = local_epoch(today.and_hms_opt(9, 0, 0).unwrap());
+        e.store
+            .append_event(&ph_core::ActivityEvent::checkin(
+                &acc,
+                at,
+                "已领取",
+                Some(100),
+            ))
+            .unwrap();
+
+        let page = e.usage_detail(&acc.id, today, today, 1, 50).await.unwrap();
+        assert!(!page.official, "Trae 尚未接入官方明细");
+        assert!(page.note.unwrap().contains("尚未接入"));
+        assert_eq!(page.items.len(), 1);
+        let item = &page.items[0];
+        assert_eq!(item.kind, "grant");
+        assert_eq!(item.source, "local");
+        assert_eq!(item.delta, 100.0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

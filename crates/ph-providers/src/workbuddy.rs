@@ -14,7 +14,7 @@ use crate::{Capabilities, Provider, TravelAction};
 use async_trait::async_trait;
 use ph_core::{
     Account, CheckinOutcome, CheckinStatus, Credential, Error, Result, TravelSnapshot, TravelState,
-    Vendor, VendorSnapshot,
+    UsageItem, UsagePage, Vendor, VendorSnapshot,
 };
 use rand::Rng;
 use serde_json::{json, Value};
@@ -33,6 +33,8 @@ const DEFAULT_SIGNIN_DOMAIN: &str = "www.codebuddy.cn";
 const TRAVEL_BASE: &str = "https://www.workbuddy.cn";
 /// 积分汇总：**账户可用积分**的正主（注意这个路径没有 /v2）。
 const SUMMARY_PATH: &str = "/billing/meter/get-user-resource-summary";
+/// 官方消耗明细（与官网「积分明细」同口径，需 X-Client-Platform 头）。
+const USAGE_PATH: &str = "/billing/meter/get-user-request-usage";
 
 pub struct WorkBuddyProvider {
     client: reqwest::Client,
@@ -108,6 +110,82 @@ fn with_ua(rb: reqwest::RequestBuilder, cred: &Credential) -> reqwest::RequestBu
     match cred.user_agent.as_deref() {
         Some(ua) if !ua.trim().is_empty() => rb.header(reqwest::header::USER_AGENT, ua.trim()),
         _ => rb,
+    }
+}
+
+/// 解析 `get-user-request-usage` 的响应。
+///
+/// 平台把时间给成 `YYYY-MM-DD HH:mm:ss` 文本；解析失败时保留文本、`at` 留空，
+/// 明细页仍能展示，只是不参与按日统计。
+pub(crate) fn parse_usage_page(body: &Value, page: u32, page_size: u32) -> Result<UsagePage> {
+    let code = http::code_of(body);
+    if !matches!(code, Some(0) | Some(200)) {
+        let msg = http::msg_of(body);
+        return Err(Error::Upstream(format!(
+            "消耗明细接口返回错误（code {}）：{}",
+            code.map(|c| c.to_string()).unwrap_or_else(|| "-".into()),
+            if msg.is_empty() { "平台未给出原因" } else { &msg }
+        )));
+    }
+    let data = body.get("data").cloned().unwrap_or(Value::Null);
+    let rows = data
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or_else(|| Error::Upstream("消耗明细响应里没找到记录列表，平台可能已改版".into()))?;
+    let total = data
+        .get("total")
+        .and_then(Value::as_i64)
+        .unwrap_or(rows.len() as i64)
+        .max(0) as usize;
+    let page = page.max(1);
+    let page_size = page_size.max(1);
+    let items = rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| parse_usage_row(r, page, page_size, i))
+        .collect();
+    Ok(UsagePage {
+        items,
+        total,
+        has_more: (page as u64) * (page_size as u64) < total as u64,
+        official: true,
+        note: None,
+    })
+}
+
+fn parse_usage_row(row: &Value, page: u32, page_size: u32, index: usize) -> UsageItem {
+    let time_text = http::pick_str(row, &["requestTime", "request_time"]);
+    let at = time_text
+        .as_deref()
+        .and_then(|s| chrono::NaiveDateTime::parse_from_str(s.trim(), "%Y-%m-%d %H:%M:%S").ok())
+        .and_then(|dt| {
+            use chrono::TimeZone;
+            chrono::Local
+                .from_local_datetime(&dt)
+                .single()
+                .map(|d| d.timestamp())
+        });
+    let id = http::pick_str(row, &["requestId", "request_id"]).unwrap_or_else(|| {
+        format!(
+            "wb-{}-{}-{}",
+            time_text.as_deref().unwrap_or("unknown"),
+            (page as usize - 1) * page_size as usize + index,
+            http::pick_str(row, &["model"]).unwrap_or_default()
+        )
+    });
+    let credit = http::pick_f64(row, &["credit", "credits"]).unwrap_or(0.0);
+    let model = http::pick_str(row, &["model"]).unwrap_or_else(|| "WorkBuddy".into());
+    let detail = http::pick_str(row, &["inputTrunc", "input_trunc", "input"]);
+    UsageItem {
+        id,
+        at,
+        time_text,
+        // 消耗记为负数：和「获得」共用同一套符号，前后端都不用再判方向。
+        delta: -credit.abs(),
+        kind: "usage".into(),
+        title: model,
+        detail,
+        source: "official".into(),
     }
 }
 
@@ -303,6 +381,7 @@ impl Provider for WorkBuddyProvider {
             travel: true,
             balance: true,
             token_refresh: true,
+            usage: true,
             verified: true,
         }
     }
@@ -456,6 +535,50 @@ impl Provider for WorkBuddyProvider {
             ),
             at: now,
         })
+    }
+
+    /// 官方消耗明细（与官网「积分明细」同一接口）。
+    async fn usage_page(
+        &self,
+        _account: &Account,
+        cred: &Credential,
+        from: chrono::NaiveDate,
+        to: chrono::NaiveDate,
+        page: u32,
+        page_size: u32,
+    ) -> Result<UsagePage> {
+        let mut cred = cred.clone();
+        self.ensure_token(&mut cred).await?;
+        let base = Self::signin_base(&cred);
+        let token = cred.access_token.clone().unwrap_or_default();
+        // 计费网关会按用户身份做校验：有 uid / domain 就带上，和官网请求一致。
+        let mut rb = self
+            .client
+            .post(format!("{base}{USAGE_PATH}"))
+            .bearer_auth(token)
+            .header("accept", "application/json")
+            .header("X-Client-Platform", "workbuddy");
+        if let Some(uid) = crate::identity::platform_uid(&cred) {
+            rb = rb.header("X-User-Id", uid);
+        }
+        if let Some(domain) = cred.domain.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            rb = rb.header("X-Domain", domain);
+        }
+        let resp = with_ua(rb, &cred)
+            .json(&json!({
+                "startTime": format!("{} 00:00:00", from.format("%Y-%m-%d")),
+                "endTime": format!("{} 23:59:59", to.format("%Y-%m-%d")),
+                "pageNum": page.max(1),
+                "pageSize": page_size.clamp(1, 200),
+            }))
+            .send()
+            .await?;
+        let status = resp.status().as_u16();
+        let body: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+        if let Some(e) = http::map_status(status, &body) {
+            return Err(e);
+        }
+        parse_usage_page(&body, page, page_size)
     }
 
     async fn travel(
@@ -643,6 +766,51 @@ mod tests {
     fn capabilities_match_reality() {
         let p = WorkBuddyProvider::new();
         let c = p.capabilities();
-        assert!(c.checkin && c.travel && c.balance && c.token_refresh && c.verified);
+        assert!(c.checkin && c.travel && c.balance && c.token_refresh && c.usage && c.verified);
+    }
+
+    #[test]
+    fn parses_official_usage_page() {
+        let body = json!({
+            "code": 0,
+            "data": {
+                "total": 3,
+                "data": [
+                    {
+                        "requestId": "req-1",
+                        "requestTime": "2026-11-29 23:50:00",
+                        "input": "很长的输入",
+                        "inputTrunc": "你是客服",
+                        "credit": "3.97",
+                        "model": "glm-5.3-flash"
+                    },
+                    {
+                        "requestTime": "2026-11-29 10:00:00",
+                        "credit": 0,
+                        "model": "wb-lite"
+                    }
+                ]
+            }
+        });
+        let page = parse_usage_page(&body, 1, 2).unwrap();
+        assert_eq!(page.total, 3);
+        assert!(page.official);
+        assert!(page.has_more, "1*2 < 3，应还有下一页");
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(page.items[0].id, "req-1");
+        assert_eq!(page.items[0].title, "glm-5.3-flash");
+        assert_eq!(page.items[0].detail.as_deref(), Some("你是客服"));
+        assert!((page.items[0].delta + 3.97).abs() < 1e-9);
+        assert!(page.items[0].at.is_some(), "时间文本应能解析成 epoch");
+        assert_eq!(page.items[1].delta, 0.0);
+        assert!(!page.items[1].id.is_empty(), "缺 requestId 时也要有兜底 id");
+    }
+
+    #[test]
+    fn usage_page_surfaces_upstream_error() {
+        let err = parse_usage_page(&json!({"code": 500, "msg": "内部错误"}), 1, 20).unwrap_err();
+        assert!(err.user_message().contains("内部错误"));
+        let err = parse_usage_page(&json!({"code": 0, "data": {}}), 1, 20).unwrap_err();
+        assert!(err.user_message().contains("记录列表"));
     }
 }

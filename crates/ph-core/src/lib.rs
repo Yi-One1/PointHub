@@ -12,7 +12,8 @@ pub mod settings;
 pub use error::{Error, Result};
 pub use model::{
     Account, ActivityEvent, CheckinOutcome, CheckinStatus, Credential, DeviceInfo, MergeReport,
-    SyncPayload, Tombstone, TravelSnapshot, TravelState, Vendor, VendorSnapshot, SYNC_PROTOCOL,
+    SyncPayload, Tombstone, TravelSnapshot, TravelState, UsageCache, UsageDay, UsageItem, UsagePage,
+    Vendor, VendorSnapshot, SYNC_PROTOCOL,
 };
 pub use schedule::AccountSchedule;
 pub use settings::{
@@ -29,6 +30,8 @@ pub mod files {
     pub const VAULT: &str = "vault.bin";
     pub const HISTORY: &str = "history.jsonl";
     pub const EVENTS: &str = "events.jsonl";
+    /// 官方积分明细的每日汇总缓存（只有金额与日期，不含令牌）。
+    pub const USAGE_CACHE: &str = "usage-cache.json";
     pub const LOGS_DIR: &str = "logs";
     /// 本机身份（设备 id / 显示名）。
     pub const DEVICE: &str = "device.json";

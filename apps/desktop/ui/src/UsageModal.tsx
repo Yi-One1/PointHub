@@ -1,0 +1,101 @@
+/**
+ * 账号卡片上的「积分明细」弹窗。
+ *
+ * 只做就近查看：完整筛选、翻页和账号切换在独立的「明细」页。
+ * 数据口径由后端决定：官方明细优先，平台未接入时是本机签到记录。
+ */
+import { useEffect, useState } from "react";
+import type { AccountView } from "./types";
+import { UsageRows, UsageSummary, useUsage } from "./UsageList";
+import type { UsageRangeDays } from "./UsageList";
+
+export function UsageModal({
+  account,
+  onClose,
+  onOpenPage,
+}: {
+  account: AccountView;
+  onClose: () => void;
+  /** 跳到独立明细页（由 App 切页并关掉弹窗） */
+  onOpenPage: () => void;
+}) {
+  const [days, setDays] = useState<UsageRangeDays>(30);
+  const { data, items, loading, loadingMore, error, loadMore } = useUsage(account.id, days);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  return (
+    <div
+      className="modal-mask"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        className="modal usage-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`积分明细 ${account.label}`}
+      >
+        <div className="modal-head">
+          <h3>积分明细 · {account.label}</h3>
+          <button className="icon-btn" onClick={onClose} title="关闭" aria-label="关闭">
+            ✕
+          </button>
+        </div>
+
+        <div className="usage-toolbar">
+          <div className="seg usage-seg">
+            <button
+              className={`seg-item ${days === 30 ? "active" : ""}`}
+              onClick={() => setDays(30)}
+            >
+              最近 30 天
+            </button>
+            <button
+              className={`seg-item ${days === 7 ? "active" : ""}`}
+              onClick={() => setDays(7)}
+            >
+              最近 7 天
+            </button>
+          </div>
+          <span className="usage-vendor">{account.vendor_display}</span>
+        </div>
+
+        {error && <p className="hint warn">{error}</p>}
+        {data?.note && <p className="hint warn">{data.note}</p>}
+
+        <UsageSummary items={items} />
+
+        <div className="usage-body">
+          {loading ? (
+            <p className="panel-empty">正在读取…</p>
+          ) : items.length === 0 ? (
+            <p className="panel-empty">
+              {data?.official ? "这几天没有消耗记录" : "这几天还没有本机签到记录"}
+            </p>
+          ) : (
+            <UsageRows items={items} />
+          )}
+          {data?.has_more && (
+            <button className="btn usage-more" onClick={loadMore} disabled={loadingMore}>
+              {loadingMore ? "加载中…" : "加载更多"}
+            </button>
+          )}
+        </div>
+
+        <div className="modal-actions" style={{ marginTop: 14 }}>
+          <button className="btn" onClick={onOpenPage}>
+            查看完整明细 →
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

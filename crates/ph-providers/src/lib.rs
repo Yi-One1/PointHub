@@ -20,7 +20,7 @@ pub mod workbuddy;
 
 use async_trait::async_trait;
 use ph_core::{
-    Account, CheckinOutcome, Credential, Result, TravelSnapshot, Vendor, VendorSnapshot,
+    Account, CheckinOutcome, Credential, Result, TravelSnapshot, UsagePage, Vendor, VendorSnapshot,
 };
 
 /// 派猫猫旅行的动作选择。
@@ -44,6 +44,8 @@ pub struct Capabilities {
     pub travel: bool,
     pub balance: bool,
     pub token_refresh: bool,
+    /// 是否能读取官方积分明细（消耗流水）。不能时界面退回本机签到记录。
+    pub usage: bool,
     /// 该适配是否经过实机验证。
     pub verified: bool,
 }
@@ -78,6 +80,24 @@ pub trait Provider: Send + Sync {
 
     /// 执行签到。
     async fn checkin(&self, account: &Account, cred: &Credential) -> Result<CheckinOutcome>;
+
+    /// 读取官方积分明细（按平台分页）。
+    ///
+    /// 默认「该平台还没有接入明细」：引擎会用本机签到记录兜底，
+    /// 而不是把接口缺失包装成一个网络错误。
+    async fn usage_page(
+        &self,
+        _account: &Account,
+        _cred: &Credential,
+        _from: chrono::NaiveDate,
+        _to: chrono::NaiveDate,
+        _page: u32,
+        _page_size: u32,
+    ) -> Result<UsagePage> {
+        Err(ph_core::Error::Unsupported(
+            "该平台还没有接入官方积分明细".to_string(),
+        ))
+    }
 
     /// 附加活动（目前只有 WorkBuddy 的派猫猫旅行）。
     async fn travel(

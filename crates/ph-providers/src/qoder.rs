@@ -358,6 +358,7 @@ impl Provider for QoderCnProvider {
             travel: false,
             balance: true,
             token_refresh: true,
+            usage: false,
             verified: true,
         }
     }

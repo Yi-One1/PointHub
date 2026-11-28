@@ -24,6 +24,8 @@ pub struct PlatformCapView {
     pub travel: bool,
     pub balance: bool,
     pub token_refresh: bool,
+    /// 是否支持官方积分明细。
+    pub usage: bool,
     pub verified: bool,
 }
 
@@ -183,6 +185,7 @@ pub(crate) fn build_state(engine: &ph_engine::Engine) -> StateView {
             travel: c.travel,
             balance: c.balance,
             token_refresh: c.token_refresh,
+            usage: c.usage,
             verified: c.verified,
         })
         .collect();
@@ -308,6 +311,7 @@ fn build_remote_state(
             travel: c.travel,
             balance: c.balance,
             token_refresh: c.token_refresh,
+            usage: c.usage,
             verified: c.verified,
         })
         .collect();
@@ -431,11 +435,16 @@ pub async fn bootstrap(state: State<'_, SharedState>) -> Result<StateView, Strin
 /// 远程模式下这一步是「让电脑采样，再把结果拉回来」。
 #[tauri::command]
 pub async fn refresh_all(state: State<'_, SharedState>) -> Result<StateView, String> {
-    run_refresh_inner(state.inner()).await
+    // 手动刷新把明细缓存也强制更新一次：用户点了刷新，就该看到最新的消耗。
+    run_refresh_impl(state.inner(), true).await
 }
 
 /// 供命令与后台自动刷新共用的采样执行体（D18）。
 pub async fn run_refresh_inner(state: &SharedState) -> Result<StateView, String> {
+    run_refresh_impl(state, false).await
+}
+
+async fn run_refresh_impl(state: &SharedState, force_usage: bool) -> Result<StateView, String> {
     let (settings, local) = {
         let engine = state.engine.lock().await;
         (engine.settings().clone(), build_state(&engine))
@@ -451,6 +460,11 @@ pub async fn run_refresh_inner(state: &SharedState) -> Result<StateView, String>
     }
     let mut engine = state.engine.lock().await;
     let (_snaps, _errs) = engine.snapshot_all().await;
+    // 顺带刷新官方明细，让「今日消耗」直接用平台流水，而不是余额反推。
+    // 手动刷新强制更新；自动刷新按 TTL 跳过，避免每次空转。
+    engine
+        .refresh_usage_all(30, if force_usage { 0 } else { 600 })
+        .await;
     Ok(build_state(&engine))
 }
 
@@ -506,6 +520,39 @@ pub async fn credit_year_months(
     }
     let engine = state.engine.lock().await;
     Ok(engine.monthly_series_of_year(vendor, year))
+}
+
+/// 某账号的积分明细：官方优先，平台未接入时返回本机签到记录。
+///
+/// `page` / `page_size` 只翻官方消耗流水；本机签到获得固定合并在第一页。
+#[tauri::command]
+pub async fn usage_detail(
+    state: State<'_, SharedState>,
+    account_id: String,
+    from: String,
+    to: String,
+    page: Option<u32>,
+    page_size: Option<u32>,
+) -> Result<ph_core::UsagePage, String> {
+    remote_guard(state.inner()).await?;
+    let from = chrono::NaiveDate::parse_from_str(&from, "%Y-%m-%d")
+        .map_err(|_| format!("开始日期格式应为 YYYY-MM-DD：{from}"))?;
+    let to = chrono::NaiveDate::parse_from_str(&to, "%Y-%m-%d")
+        .map_err(|_| format!("结束日期格式应为 YYYY-MM-DD：{to}"))?;
+    if to < from {
+        return Err("结束日期不能早于开始日期".into());
+    }
+    let mut engine = state.engine.lock().await;
+    engine
+        .usage_detail(
+            &account_id,
+            from,
+            to,
+            page.unwrap_or(1),
+            page_size.unwrap_or(50),
+        )
+        .await
+        .map_err(|e| e.user_message())
 }
 
 // ------------------------------------------------------------------ 签到

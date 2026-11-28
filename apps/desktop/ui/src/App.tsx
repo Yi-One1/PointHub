@@ -10,6 +10,8 @@ import SettingsScreen from "./SettingsScreen";
 import { TrendModal } from "./TrendModal";
 import { TrendsScreen } from "./TrendsScreen";
 import { TrendChart, TrendLegend, dayTrendPoints, useTrendVisible, type TrendPoint } from "./TrendChart";
+import { UsageModal } from "./UsageModal";
+import { UsageScreen } from "./UsageScreen";
 import { credits } from "./format";
 import type { SettingsSectionId } from "./settings";
 import { Modal } from "./ui";
@@ -22,13 +24,17 @@ import type {
   UpdateCheck,
 } from "./types";
 
-type Tab = "overview" | "accounts" | "trends";
+type Tab = "overview" | "accounts" | "trends" | "usage";
 
 export default function App() {
   const [view, setView] = useState<StateView | null>(null);
   const [tab, setTab] = useState<Tab>("overview");
   // 统计页看哪个平台；null = 全部平台。受控在这一层，总览与弹窗都能把用户送过去。
   const [trendScope, setTrendScope] = useState<string | null>(null);
+  // 明细页看哪个账号；null = 由明细页自己选第一个。
+  const [usageAccount, setUsageAccount] = useState<string | null>(null);
+  // 明细弹窗打开的账号 id；null = 关闭。
+  const [usageModalId, setUsageModalId] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId | null>(null);
   const [settingsAnchor, setSettingsAnchor] = useState<"data-location" | null>(null);
@@ -150,6 +156,13 @@ export default function App() {
     setTab("trends");
   }, []);
 
+  /// 跳到明细页并指定账号（null = 由明细页自己选）。
+  const openUsage = useCallback((accountId: string | null) => {
+    setUsageAccount(accountId);
+    setUsageModalId(null);
+    setTab("usage");
+  }, []);
+
   // 统计页在远程模式下没有入口也取不到数：配对成功时把还停在该页的用户送回
   // 总览，否则主区会只剩一片空白。
   useEffect(() => {
@@ -223,6 +236,11 @@ export default function App() {
     );
   }
 
+  // 明细弹窗只认当前仍存在的账号：账号被删后残留的 id 不会再打开一个空弹窗。
+  const usageAccountView = usageModalId
+    ? view.accounts.find((a) => a.id === usageModalId) ?? null
+    : null;
+
   return (
     <div className="app">
       <aside className="rail">
@@ -261,6 +279,18 @@ export default function App() {
               icon={<IconTrend />}
             />
           )}
+          {/* 明细同样由电脑端读凭据，远程模式没有入口 */}
+          {view.mode !== "remote" && view.accounts.length > 0 && (
+            <NavItem
+              active={tab === "usage"}
+              onClick={() => {
+                setUsageAccount(null);
+                setTab("usage");
+              }}
+              label="明细"
+              icon={<IconList />}
+            />
+          )}
           <button
             className="nav rail-settings"
             onClick={() => {
@@ -291,6 +321,7 @@ export default function App() {
             onToggle={toggle}
             onAdd={() => setTab("accounts")}
             onOpenTrends={openTrends}
+            onOpenUsage={(id) => setUsageModalId(id)}
             updateVersion={update?.latest?.version ?? null}
             onOpenUpdate={() => {
               setSettingsSection("update");
@@ -311,6 +342,7 @@ export default function App() {
             busy={busy}
             onChanged={setView}
             notify={notify}
+            onOpenUsage={(id) => setUsageModalId(id)}
             onOpenSettings={(section) => {
               setSettingsSection(section ?? null);
               setSettingsAnchor(section === "data" ? "data-location" : null);
@@ -322,7 +354,19 @@ export default function App() {
         {tab === "trends" && view.mode !== "remote" && (
           <TrendsScreen view={view} scope={trendScope} onScope={setTrendScope} />
         )}
+
+        {tab === "usage" && view.mode !== "remote" && (
+          <UsageScreen view={view} initialAccountId={usageAccount} />
+        )}
       </main>
+
+      {usageAccountView && (
+        <UsageModal
+          account={usageAccountView}
+          onClose={() => setUsageModalId(null)}
+          onOpenPage={() => openUsage(usageAccountView.id)}
+        />
+      )}
 
       {settingsOpen && (
         <SettingsScreen
@@ -365,6 +409,7 @@ function Overview({
   onToggle,
   onAdd,
   onOpenTrends,
+  onOpenUsage,
   updateVersion,
   onOpenUpdate,
   onOpenCheckinSettings,
@@ -379,6 +424,8 @@ function Overview({
   onAdd: () => void;
   /** 跳到统计页；参数是该图要看的平台（null = 全部平台） */
   onOpenTrends: (vendor: string | null) => void;
+  /** 打开某账号的积分明细弹窗 */
+  onOpenUsage: (accountId: string) => void;
   /** 发现的新版本号；null 表示没有可更新的版本 */
   updateVersion: string | null;
   onOpenUpdate: () => void;
@@ -595,7 +642,18 @@ function Overview({
                 const working = busy === `checkin-${a.id}` || busy === `travel-${a.id}`;
                 return (
                   <div className="arow" key={a.id}>
-                    <div className="acell">
+                    <button
+                      className="acell acell-btn"
+                      onClick={() => onOpenUsage(a.id)}
+                      disabled={view.mode === "remote" || !a.has_credential}
+                      title={
+                        view.mode === "remote"
+                          ? "远程模式请在电脑上查看明细"
+                          : a.has_credential
+                            ? "查看积分明细"
+                            : "该账号缺少凭据，无法读取明细"
+                      }
+                    >
                       <div className="rname">
                         {a.label}
                         {!a.enabled && <span className="tag tag-muted">已停用</span>}
@@ -607,7 +665,7 @@ function Overview({
                           .join(" · ")}
                         {a.streak_days !== null && a.streak_days > 0 ? ` · 连签 ${a.streak_days} 天` : ""}
                       </div>
-                    </div>
+                    </button>
 
                     <div className="rnum">
                       {a.balance === null ? (
@@ -807,12 +865,14 @@ function AccountsPage({
   busy,
   onChanged,
   notify,
+  onOpenUsage,
   onOpenSettings,
 }: {
   view: StateView;
   busy: string | null;
   onChanged: (v: StateView) => void;
   notify: (t: string, k?: "ok" | "warn") => void;
+  onOpenUsage: (accountId: string) => void;
   onOpenSettings: (section?: SettingsSectionId) => void;
 }) {
   const [vendor, setVendor] = useState("workbuddy");
@@ -1067,6 +1127,15 @@ function AccountsPage({
                           </>
                         )}
                       </div>
+                      <button
+                        className="icon-btn"
+                        title="积分明细"
+                        aria-label={`查看 ${a.label} 的积分明细`}
+                        onClick={() => onOpenUsage(a.id)}
+                        disabled={!a.has_credential}
+                      >
+                        <IconList />
+                      </button>
                       <button className="icon-btn" title="删除" onClick={() => setTarget(a)} disabled={busy !== null}>
                         <IconTrash />
                       </button>
@@ -1323,6 +1392,15 @@ function IconTrash() {
   return (
     <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.5">
       <path d="M4 6h12M8 6V4.5h4V6M6 6l.7 9.2c.05.7.6 1.3 1.3 1.3h4c.7 0 1.25-.6 1.3-1.3L14 6" />
+    </svg>
+  );
+}
+
+/// 明细入口：三行流水，和「统计」的折线图标区分开。
+function IconList() {
+  return (
+    <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.5">
+      <path d="M3.5 5.5h13M3.5 10h13M3.5 14.5h8" />
     </svg>
   );
 }

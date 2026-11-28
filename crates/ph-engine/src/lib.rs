@@ -1029,7 +1029,7 @@ impl Engine {
         let mut official_rows: Vec<UsageItem> = Vec::new();
         let mut official_ok = false;
 
-        if cap.usage {
+        if cap.usage && provider.usage_ready(&stored) {
             let mut cred = stored.clone();
             let mut auth_failed = false;
             if cap.token_refresh && refresh_due(&cred) {
@@ -1087,6 +1087,10 @@ impl Engine {
                 self.vault.put(account_id, cred);
                 self.vault.flush()?;
             }
+        } else if cap.usage {
+            // 平台支持官方明细，但这份凭据还缺网页登录态（目前是 Trae）。
+            // 界面会据此显示「登录网页读取官方明细」入口。
+            note = Some("官方明细需要先登录网页；以下为本机签到记录".into());
         } else {
             note = Some("该平台官方明细尚未接入，以下为本机签到记录".into());
         }
@@ -1119,6 +1123,27 @@ impl Engine {
             gained,
             note,
         })
+    }
+
+    /// 保存网页登录态（目前只有 Trae 的官方明细用得到）。
+    ///
+    /// Cookie 只写进加密凭据仓，不落日志；同时清掉该账号的明细行缓存，
+    /// 让下一次打开明细立刻改用官方数据，而不是继续显示降级结果。
+    pub fn set_web_cookie(&mut self, account_id: &str, cookie: String) -> Result<()> {
+        if !self.accounts.iter().any(|a| a.id == account_id) {
+            return Err(Error::NotFound(format!("账号 {account_id}")));
+        }
+        let mut cred = self
+            .vault
+            .get(account_id)
+            .cloned()
+            .ok_or_else(|| Error::Auth("该账号还没有导入凭据".into()))?;
+        cred.cookie = Some(cookie);
+        self.vault.put(account_id, cred);
+        self.vault.flush()?;
+        let prefix = format!("{account_id}|");
+        self.usage_rows.retain(|k, _| !k.starts_with(&prefix));
+        Ok(())
     }
 
     /// 取回区间内全部官方明细行（自动翻页）。
@@ -1235,7 +1260,7 @@ impl Engine {
             .ok_or_else(|| Error::Auth("该账号还没有导入凭据".into()))?;
         let provider = provider_for(account.vendor);
         let cap = provider.capabilities();
-        if !cap.usage {
+        if !cap.usage || !provider.usage_ready(&stored) {
             return Ok(());
         }
 
@@ -2480,8 +2505,8 @@ mod tests {
             .usage_detail(&acc.id, today, today, 1, 50, false)
             .await
             .unwrap();
-        assert!(!page.official, "Trae 尚未接入官方明细");
-        assert!(page.note.unwrap().contains("尚未接入"));
+        assert!(!page.official, "没有网页登录态时退回本机记录");
+        assert!(page.note.unwrap().contains("登录网页"));
         assert_eq!(page.items.len(), 1);
         let item = &page.items[0];
         assert_eq!(item.kind, "grant");

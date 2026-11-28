@@ -28,6 +28,9 @@ const USAGE_SCREEN = read(UI_DIR, "src", "UsageScreen.tsx");
 const COMMANDS = read(ROOT, "apps", "desktop", "src-tauri", "src", "commands.rs");
 const ENGINE = read(ROOT, "crates", "ph-engine", "src", "lib.rs");
 const WORKBUDDY = read(ROOT, "crates", "ph-providers", "src", "workbuddy.rs");
+const TRAE = read(ROOT, "crates", "ph-providers", "src", "trae.rs");
+const WEB_LOGIN = read(ROOT, "apps", "desktop", "src-tauri", "src", "web_login.rs");
+const LIB = read(ROOT, "apps", "desktop", "src-tauri", "src", "lib.rs");
 
 test("统一明细模型：正负号表示获得/消耗，来源可区分官方与本机", () => {
   assert.match(TYPES, /export interface UsageItem \{[\s\S]*delta: number;[\s\S]*source: string;/);
@@ -179,6 +182,40 @@ test("独立明细页：列表随窗口高度伸缩，内部滚动，页脚留�
   // 账号/时间范围/合计不随列表滚动
   assert.match(CSS, /\.usage-screen \{[\s\S]*height: 100%;[\s\S]*flex-direction: column;/);
   assert.ok(USAGE_SCREEN.includes('className="usage-screen"'));
+});
+
+test("G2 Trae：用网页登录态读官方明细，缺 Cookie 时明确退回本机", () => {
+  assert.ok(TRAE.includes(
+    'const USAGE_PATH: &str = "/trae/api/v1/pay/query_user_usage_group_by_session";',
+  ));
+  assert.ok(TRAE.includes("usage: true"));
+  assert.ok(TRAE.includes("fn usage_ready(&self, cred: &Credential) -> bool"));
+  assert.ok(TRAE.includes("cred.cookie"));
+  assert.ok(TRAE.includes("fn parse_usage_page(body: &Value, page: u32, page_size: u32)"));
+  assert.ok(TRAE.includes("delta: -credit.abs()"));
+  // 时间单位不确定：先按秒，被参数错误拒绝后再按毫秒重试
+  assert.ok(TRAE.includes("fn usage_body("));
+  assert.ok(TRAE.includes("looks_like_time_reject"));
+  assert.ok(ENGINE.includes("provider.usage_ready(&stored)"));
+  assert.ok(ENGINE.includes("pub fn set_web_cookie("));
+  assert.ok(ENGINE.includes("官方明细需要先登录网页"));
+});
+
+test("G2 网页登录：软件内开窗、只存 Cookie、成功后通知明细刷新", () => {
+  assert.ok(LIB.includes("pub mod web_login;"));
+  assert.ok(LIB.includes("web_login::web_login"));
+  assert.ok(WEB_LOGIN.includes('const WINDOW: &str = "web-login";'));
+  assert.ok(WEB_LOGIN.includes("WebviewUrl::External"));
+  assert.ok(WEB_LOGIN.includes("window.cookies()"));
+  assert.ok(WEB_LOGIN.includes("sessionid"));
+  assert.ok(WEB_LOGIN.includes("engine.set_web_cookie(&account_id, cookie)"));
+  assert.ok(WEB_LOGIN.includes('"ph://web-login"'));
+  assert.ok(!WEB_LOGIN.includes("cookie={cookie}"), "Cookie 不能写日志");
+  assert.ok(API.includes('invoke<void>("web_login"'));
+  assert.ok(USAGE_LIST.includes("登录网页读取官方明细"));
+  assert.ok(USAGE_LIST.includes('"ph://web-login"'));
+  assert.ok(USAGE_SCREEN.includes("<UsageLoginHint"));
+  assert.ok(USAGE_MODAL.includes("<UsageLoginHint"));
 });
 
 test("明细列表在窄窗口也能读：来源列与金额列固定宽", () => {

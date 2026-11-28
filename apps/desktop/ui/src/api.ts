@@ -56,6 +56,8 @@ export const api = {
       pageSize,
       force,
     }),
+  /** 打开软件内网页登录窗口，成功后把 Cookie 保存到该账号并发 ph://web-login 事件 */
+  webLogin: (accountId: string) => invoke<void>("web_login", { accountId }),
   /** 改账号名；改过之后重复导入不再用平台昵称覆盖 */
   renameAccount: (id: string, label: string) =>
     invoke<string>("rename_account", { id, label }),

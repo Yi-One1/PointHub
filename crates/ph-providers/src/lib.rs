@@ -81,6 +81,14 @@ pub trait Provider: Send + Sync {
     /// 执行签到。
     async fn checkin(&self, account: &Account, cred: &Credential) -> Result<CheckinOutcome>;
 
+    /// 当前凭据是否具备读取官方明细的条件。
+    ///
+    /// 默认看 `capabilities().usage`。Trae 的明细走网页接口，必须先在软件内登录
+    /// 网页拿到会话 Cookie；此时返回 false，引擎会直接走本机兜底，不白跑失败请求。
+    fn usage_ready(&self, _cred: &Credential) -> bool {
+        self.capabilities().usage
+    }
+
     /// 读取官方积分明细（按平台分页）。
     ///
     /// 默认「该平台还没有接入明细」：引擎会用本机签到记录兜底，

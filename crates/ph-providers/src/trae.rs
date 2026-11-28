@@ -16,7 +16,8 @@ use crate::http;
 use crate::{Capabilities, Provider};
 use async_trait::async_trait;
 use ph_core::{
-    Account, CheckinOutcome, CheckinStatus, Credential, Error, Result, Vendor, VendorSnapshot,
+    Account, CheckinOutcome, CheckinStatus, Credential, Error, Result, UsageItem, UsagePage, Vendor,
+    VendorSnapshot,
 };
 use serde_json::{json, Value};
 
@@ -26,6 +27,12 @@ const STATUS_PATH: &str = "/trae/api/v2/ug/checkin_credits/status";
 const CLAIM_PATH: &str = "/trae/api/v2/ug/checkin_credits/claim";
 const BALANCE_PATH: &str = "/trae/api/v2/pay/ide_user_ent_usage";
 const EXCHANGE_PATH: &str = "/trae/api/v3/oauth/ExchangeToken";
+/// 网页端「积分明细」接口：必须用网页登录态（sessionid）调用，IDE 令牌不行。
+const WEB_BASE: &str = "https://www.trae.cn";
+const USAGE_PATH: &str = "/trae/api/v1/pay/query_user_usage_group_by_session";
+/// 网页会话对 UA 敏感，用一个常见的桌面浏览器 UA，避免被网关当成脚本。
+const WEB_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 /// IDE 版客户端 id（SOLO 版是另一套，本版只接 IDE）。
 const CLIENT_ID_IDE: &str = "ono9krqynydwx5";
 const FALLBACK_CLIENT_VERSION: &str = "3.4.25";
@@ -322,6 +329,39 @@ impl TraeCnProvider {
         Ok((status, body))
     }
 
+    /// 调用网页端接口。网页会话只认 Cookie，不认 IDE 令牌，
+    /// 因此这里不复用 `headers()`（那会带上 Authorization 并失去浏览器特征）。
+    async fn post_web_json(
+        &self,
+        cred: &Credential,
+        path: &str,
+        payload: &Value,
+    ) -> Result<(u16, Value)> {
+        let cookie = cred
+            .cookie
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                Error::Auth("Trae 官方明细需要网页登录态，请点「登录网页读取官方明细」".into())
+            })?;
+        let client = http::build_client(Some(WEB_UA))?;
+        let url = format!("{WEB_BASE}{path}");
+        let resp = client
+            .post(&url)
+            .header("Accept", "application/json, text/plain, */*")
+            .header("Content-Type", "application/json")
+            .header("Origin", WEB_BASE)
+            .header("Referer", format!("{WEB_BASE}/profile/plans-usage"))
+            .header("Cookie", cookie)
+            .json(payload)
+            .send()
+            .await?;
+        let status = resp.status().as_u16();
+        let body: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+        Ok((status, body))
+    }
+
     fn surface(status: u16, body: &Value) -> Option<Error> {
         if http::code_of(body) == Some(9074) {
             return Some(Error::Auth(
@@ -361,13 +401,62 @@ impl Provider for TraeCnProvider {
             travel: false,
             balance: true,
             token_refresh: true,
-            usage: false,
+            usage: true,
             verified: true,
         }
     }
 
+    /// IDEA 令牌读不了网页明细：必须先在软件内登录 Trae 网页并保存 Cookie。
+    fn usage_ready(&self, cred: &Credential) -> bool {
+        cred.cookie
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty())
+    }
+
     async fn refresh(&self, cred: &mut Credential) -> Result<()> {
         self.refresh_with_key(cred).await
+    }
+
+    /// 官方积分明细（网页端「按会话分组的用量」）。
+    ///
+    /// 接口要求网页登录态；网页把会话放在 HttpOnly 的 `sessionid` Cookie 里，
+    /// 所以凭据必须由「登录网页读取官方明细」写入。时间单位官方前端没有明确文档，
+    /// 先按秒传，若平台以参数错误拒绝再自动按毫秒重试一次。
+    async fn usage_page(
+        &self,
+        _account: &Account,
+        cred: &Credential,
+        from: chrono::NaiveDate,
+        to: chrono::NaiveDate,
+        page: u32,
+        page_size: u32,
+    ) -> Result<UsagePage> {
+        let page = page.max(1);
+        let page_size = page_size.clamp(1, 200);
+
+        let first = usage_body(from, to, page, page_size, false);
+        let mut result = self.post_web_json(cred, USAGE_PATH, &first).await?;
+        if matches!(result.0, 401 | 403) {
+            return Err(Error::Auth(
+                "Trae 网页登录态已失效，请重新点「登录网页读取官方明细」".into(),
+            ));
+        }
+        if let Some(e) = http::map_status(result.0, &result.1) {
+            if looks_like_time_reject(result.0, &e.user_message()) {
+                let second = usage_body(from, to, page, page_size, true);
+                result = self.post_web_json(cred, USAGE_PATH, &second).await?;
+                if matches!(result.0, 401 | 403) {
+                    return Err(Error::Auth(
+                        "Trae 网页登录态已失效，请重新点「登录网页读取官方明细」".into(),
+                    ));
+                }
+            }
+        }
+        if let Some(e) = Self::surface(result.0, &result.1) {
+            return Err(e);
+        }
+        parse_usage_page(&result.1, page, page_size)
     }
 
     async fn identity(&self, cred: &Credential) -> Result<Option<String>> {
@@ -558,6 +647,272 @@ impl Provider for TraeCnProvider {
             at: now,
         })
     }
+}
+
+// ---------------------------------------------------------------- 网页明细
+
+/// 构造网页明细请求体。
+///
+/// `millis` 只用于兜底重试：网页前端没有文档说明时间单位，
+/// 平台若以「参数不合法」拒绝秒级时间戳，就再按毫秒试一次。
+fn usage_body(
+    from: chrono::NaiveDate,
+    to: chrono::NaiveDate,
+    page: u32,
+    page_size: u32,
+    millis: bool,
+) -> Value {
+    let factor = if millis { 1000 } else { 1 };
+    json!({
+        "start_time": day_epoch(from, false) * factor,
+        "end_time": day_epoch(to, true) * factor,
+        "page_size": page_size,
+        "page_num": page,
+        "Request": {},
+    })
+}
+
+/// 某天 0 点或 23:59:59 的本地 epoch 秒；时区异常时退回当天。
+fn day_epoch(date: chrono::NaiveDate, end_of_day: bool) -> i64 {
+    use chrono::TimeZone;
+    let time = if end_of_day {
+        date.and_hms_opt(23, 59, 59)
+    } else {
+        date.and_hms_opt(0, 0, 0)
+    };
+    time.and_then(|t| chrono::Local.from_local_datetime(&t).single())
+        .map(|d| d.timestamp())
+        .unwrap_or_else(|| chrono::Local::now().timestamp())
+}
+
+/// 参数错误且看起来是时间格式问题时，值得换一种单位重试。
+/// 其他 400 不重试，避免把「登录态不完整」当成时间问题反复打接口。
+fn looks_like_time_reject(status: u16, message: &str) -> bool {
+    if status != 400 && status != 422 {
+        return false;
+    }
+    let msg = message.to_lowercase();
+    msg.contains("time") || msg.contains("参数") || msg.contains("invalid") || msg.contains("范围")
+}
+
+fn usage_total(body: &Value) -> Option<usize> {
+    let data = body.get("data");
+    let nested = data.and_then(|d| d.get("data"));
+    for node in [Some(body), data, nested].into_iter().flatten() {
+        if let Some(n) = http::pick_i64(
+            node,
+            &["total", "total_count", "totalCount", "count", "total_num", "totalNum"],
+        ) {
+            return Some(n.max(0) as usize);
+        }
+    }
+    None
+}
+
+fn rows_of(body: &Value) -> Option<Vec<Value>> {
+    const KEYS: &[&str] = &[
+        "data",
+        "list",
+        "items",
+        "records",
+        "sessions",
+        "usage_list",
+        "usageList",
+        "rows",
+        "result",
+        "Result",
+    ];
+    let data = body.get("data");
+    let nested = data.and_then(|d| d.get("data"));
+    for node in [Some(body), data, nested].into_iter().flatten() {
+        if let Some(arr) = node.as_array() {
+            return Some(arr.clone());
+        }
+        for key in KEYS {
+            if let Some(arr) = node.get(*key).and_then(Value::as_array) {
+                return Some(arr.clone());
+            }
+        }
+    }
+    // 总数为 0 时平台可能不返回空列表，这种情况是「没有记录」而不是「改版」。
+    if usage_total(body) == Some(0) {
+        return Some(Vec::new());
+    }
+    None
+}
+
+fn parse_usage_page(body: &Value, page: u32, page_size: u32) -> Result<UsagePage> {
+    if let Some(code) = http::code_of(body).filter(|c| *c != 0 && *c != 200) {
+        let msg = http::msg_of(body);
+        return Err(Error::Upstream(format!(
+            "Trae 明细接口返回错误（code {code}）：{}",
+            if msg.is_empty() { "平台未给出原因" } else { &msg }
+        )));
+    }
+    let rows = rows_of(body).ok_or_else(|| {
+        Error::Upstream(
+            "Trae 明细响应里没找到记录列表，平台可能已改版，或网页登录态不完整".into(),
+        )
+    })?;
+    let total = usage_total(body).unwrap_or(rows.len());
+    let items = rows
+        .iter()
+        .enumerate()
+        .map(|(i, row)| parse_usage_row(row, i))
+        .collect();
+    Ok(UsagePage {
+        items,
+        total,
+        has_more: (page as u64) * (page_size as u64) < total as u64,
+        official: true,
+        spent: 0.0,
+        gained: 0.0,
+        note: None,
+    })
+}
+
+fn parse_usage_row(row: &Value, index: usize) -> UsageItem {
+    let (at, time_text) = parse_usage_time(row);
+    let credit = http::pick_f64(
+        row,
+        &[
+            "credits",
+            "credit",
+            "total_credits",
+            "totalCredits",
+            "credit_amount",
+            "creditAmount",
+            "used_credits",
+            "usedCredits",
+            "usage_credits",
+            "usageCredits",
+            "cost",
+            "amount",
+        ],
+    )
+    .unwrap_or(0.0);
+    let id = http::pick_str(
+        row,
+        &["session_id", "sessionId", "request_id", "requestId", "id"],
+    )
+    .unwrap_or_else(|| format!("trae-{}-{index}", at.unwrap_or(0)));
+    let title = usage_title(row);
+    let detail = http::pick_str(
+        row,
+        &[
+            "session_id",
+            "sessionId",
+            "summary",
+            "description",
+            "input",
+            "title",
+        ],
+    );
+    UsageItem {
+        id,
+        at,
+        time_text,
+        // 网页明细全是消耗：统一记成负数，与获得行共用同一套符号。
+        delta: -credit.abs(),
+        kind: "usage".into(),
+        title,
+        detail,
+        source: "official".into(),
+    }
+}
+
+/// 时间字段可能是秒/毫秒时间戳，也可能是 `2026-11-01 23:50:00` 文本。
+fn parse_usage_time(row: &Value) -> (Option<i64>, Option<String>) {
+    const KEYS: &[&str] = &[
+        "request_time",
+        "requestTime",
+        "start_time",
+        "startTime",
+        "created_at",
+        "createdAt",
+        "timestamp",
+        "time",
+        "date",
+    ];
+    for key in KEYS {
+        let Some(v) = row.get(*key) else { continue };
+        if let Some(s) = v.as_str() {
+            let text = s.trim();
+            if text.is_empty() {
+                continue;
+            }
+            return (parse_time_text(text), Some(text.to_string()));
+        }
+        if let Some(n) = v.as_i64() {
+            return (epoch_guess(n), None);
+        }
+        if let Some(n) = v.as_f64() {
+            return (epoch_guess(n as i64), None);
+        }
+    }
+    (None, None)
+}
+
+fn parse_time_text(text: &str) -> Option<i64> {
+    use chrono::TimeZone;
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(text) {
+        return Some(dt.timestamp());
+    }
+    for fmt in [
+        "%Y-%m-%d %H:%M:%S",
+        "%Y/%m/%d %H:%M:%S",
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%d %H:%M",
+    ] {
+        if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(text, fmt) {
+            return chrono::Local.from_local_datetime(&dt).single().map(|d| d.timestamp());
+        }
+    }
+    None
+}
+
+/// 秒与毫秒都接受：小于一万亿按秒，否则按毫秒。
+fn epoch_guess(n: i64) -> Option<i64> {
+    if n <= 0 {
+        None
+    } else if n > 1_000_000_000_000 {
+        Some(n / 1000)
+    } else {
+        Some(n)
+    }
+}
+
+fn usage_title(row: &Value) -> String {
+    if let Some(s) = http::pick_str(
+        row,
+        &[
+            "model",
+            "model_name",
+            "modelName",
+            "session_title",
+            "sessionTitle",
+            "name",
+        ],
+    ) {
+        return s;
+    }
+    for key in ["models", "model_list", "modelList"] {
+        let Some(arr) = row.get(key).and_then(Value::as_array) else {
+            continue;
+        };
+        let names: Vec<String> = arr
+            .iter()
+            .filter_map(|m| {
+                m.as_str().map(str::to_string).or_else(|| {
+                    http::pick_str(m, &["model_name", "modelName", "model", "name"])
+                })
+            })
+            .collect();
+        if !names.is_empty() {
+            return names.join(" / ");
+        }
+    }
+    "Trae".into()
 }
 
 // ---------------------------------------------------------------- 授权辅助
@@ -825,6 +1180,80 @@ mod tests {
                 .encode(br#"{"sub":"sub-user"}"#)
         );
         assert_eq!(uid_from_jwt(&sub_token).as_deref(), Some("sub-user"));
+    }
+
+    #[test]
+    fn web_usage_page_parses_rows_and_total() {
+        let body = json!({
+            "code": 0,
+            "data": {
+                "total": 3,
+                "data": [
+                    {
+                        "session_id": "s-1",
+                        "request_time": "2026-11-28 10:20:30",
+                        "credits": "1.25",
+                        "model": "doubao-seed"
+                    },
+                    {
+                        "session_id": "s-2",
+                        "request_time": 1764260000000i64,
+                        "credits": 2,
+                        "models": ["glm-5", {"model_name": "kimi-k2"}]
+                    }
+                ]
+            }
+        });
+        let page = parse_usage_page(&body, 1, 2).unwrap();
+        assert!(page.official);
+        assert_eq!(page.total, 3);
+        assert!(page.has_more);
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(page.items[0].delta, -1.25);
+        assert_eq!(page.items[0].title, "doubao-seed");
+        assert_eq!(page.items[0].time_text.as_deref(), Some("2026-11-28 10:20:30"));
+        assert_eq!(page.items[1].title, "glm-5 / kimi-k2");
+        assert!(page.items[1].at.unwrap() > 1_700_000_000);
+    }
+
+    #[test]
+    fn web_usage_page_accepts_empty_total_zero() {
+        let page = parse_usage_page(&json!({"code": 0, "data": {"total": 0}}), 1, 10).unwrap();
+        assert!(page.items.is_empty());
+        assert_eq!(page.total, 0);
+        assert!(!page.has_more);
+    }
+
+    #[test]
+    fn web_usage_page_surfaces_upstream_error() {
+        let err = parse_usage_page(&json!({"code": 401, "msg": "未登录"}), 1, 10).unwrap_err();
+        assert!(matches!(err, Error::Upstream(_)));
+        let err = parse_usage_page(&json!({"code": 0, "data": {}}), 1, 10).unwrap_err();
+        assert!(matches!(err, Error::Upstream(_)));
+    }
+
+    #[test]
+    fn web_usage_ready_requires_cookie() {
+        let provider = TraeCnProvider::new();
+        let mut cred = Credential::from_access_token("jwt");
+        assert!(!provider.usage_ready(&cred));
+        cred.cookie = Some("sessionid=abc".into());
+        assert!(provider.usage_ready(&cred));
+    }
+
+    #[test]
+    fn web_usage_body_switches_seconds_and_millis() {
+        let from = chrono::NaiveDate::from_ymd_opt(2026, 11, 21).unwrap();
+        let to = chrono::NaiveDate::from_ymd_opt(2026, 11, 28).unwrap();
+        let seconds = usage_body(from, to, 2, 50, false);
+        let millis = usage_body(from, to, 2, 50, true);
+        assert_eq!(seconds["page_num"], 2);
+        assert_eq!(seconds["end_time"].as_i64().unwrap(),
+            seconds["start_time"].as_i64().unwrap() + 7 * 86_400 + 86_399);
+        assert_eq!(millis["start_time"].as_i64().unwrap(),
+            seconds["start_time"].as_i64().unwrap() * 1000);
+        assert!(looks_like_time_reject(400, "invalid start_time"));
+        assert!(!looks_like_time_reject(401, "unauthorized"));
     }
 
     #[test]

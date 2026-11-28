@@ -408,7 +408,7 @@ async fn remote_state(state: &SharedState, settings: Settings, fallback: StateVi
 }
 
 /// 远程模式下禁止修改账号；账号归电脑管。
-async fn remote_guard(state: &SharedState) -> Result<(), String> {
+pub(crate) async fn remote_guard(state: &SharedState) -> Result<(), String> {
     let engine = state.engine.lock().await;
     if engine.settings().mode == AppMode::Remote {
         return Err("远程模式下账号由电脑管理，请到电脑上操作".into());

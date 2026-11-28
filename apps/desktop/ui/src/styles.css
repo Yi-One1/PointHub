@@ -2444,6 +2444,18 @@ html[data-window="ball"] body {
   gap: 8px;
 }
 
+.usage-login {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.usage-login-msg {
+  font-size: 12px;
+  color: var(--muted);
+}
+
 .usage-summary {
   display: flex;
   align-items: baseline;

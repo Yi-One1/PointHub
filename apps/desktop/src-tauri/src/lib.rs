@@ -12,6 +12,7 @@ pub mod lan;
 pub mod firewall;
 pub mod commands;
 pub mod login;
+pub mod web_login;
 #[cfg(target_os = "android")]
 pub mod android_worker;
 #[cfg(target_os = "android")]
@@ -127,6 +128,7 @@ pub fn run() {
             commands::credit_days,
             commands::credit_year_months,
             commands::usage_detail,
+            web_login::web_login,
             commands::set_account_enabled,
             commands::save_settings,
             commands::default_settings,

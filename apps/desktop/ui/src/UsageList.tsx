@@ -240,6 +240,82 @@ export function UsageRangeBar({
   );
 }
 
+/**
+ * 官方明细未接入时的登录入口。
+ *
+ * Trae 的官方明细走网页接口，需要用户在软件内登录一次网页；
+ * 入口只放在明细区域（弹窗 / 独立页），不放到账号页。
+ * 登录成功后后端会发 `ph://web-login`，这里收到就刷新当前页。
+ */
+export function UsageLoginHint({
+  accountId,
+  vendor,
+  official,
+  onReload,
+}: {
+  accountId: string;
+  vendor: string;
+  /** false 才显示；undefined 表示还在加载，不闪按钮 */
+  official: boolean | undefined;
+  onReload: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  // reload 每次渲染都是新函数，用 ref 避免反复重订阅事件。
+  const reloadRef = useRef(onReload);
+  reloadRef.current = onReload;
+
+  useEffect(() => {
+    let alive = true;
+    let unlisten: (() => void) | undefined;
+    (async () => {
+      try {
+        const { listen } = await import("@tauri-apps/api/event");
+        const off = await listen<{ accountId: string; ok: boolean; message: string }>(
+          "ph://web-login",
+          (e) => {
+            if (e.payload?.accountId !== accountId) return;
+            setBusy(false);
+            setMessage(e.payload.message);
+            if (e.payload.ok) reloadRef.current();
+          },
+        );
+        if (alive) unlisten = off;
+        else off();
+      } catch {
+        /* 纯浏览器预览时没有 tauri 事件，忽略 */
+      }
+    })();
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, [accountId]);
+
+  if (official !== false || vendor !== "trae") return null;
+
+  const start = async () => {
+    setBusy(true);
+    setMessage(null);
+    try {
+      await api.webLogin(accountId);
+      setMessage("已打开登录窗口，请在窗口中完成登录；成功后会自动刷新明细");
+    } catch (e) {
+      setBusy(false);
+      setMessage(String(e));
+    }
+  };
+
+  return (
+    <div className="usage-login">
+      <button className="btn" onClick={start} disabled={busy} title="打开 Trae 官网登录">
+        {busy ? "等待网页登录…" : "登录网页读取官方明细"}
+      </button>
+      {message && <span className="usage-login-msg">{message}</span>}
+    </div>
+  );
+}
+
 /** 所选区间的合计：获得在左、消耗在右，数值后带积分符号。 */
 export function UsageSummary({ spent, gained }: { spent: number; gained: number }) {
   return (

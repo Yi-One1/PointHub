@@ -7,6 +7,7 @@ import { useEffect, useState } from "react";
 import type { AccountView } from "./types";
 import {
   UsageFooter,
+  UsageLoginHint,
   UsageRangeBar,
   UsageRows,
   UsageSummary,
@@ -75,6 +76,12 @@ export function UsageModal({
 
         {error && <p className="hint warn">{error}</p>}
         {data?.note && <p className="hint warn">{data.note}</p>}
+        <UsageLoginHint
+          accountId={account.id}
+          vendor={account.vendor}
+          official={data?.official}
+          onReload={reload}
+        />
 
         <UsageSummary spent={data?.spent ?? 0} gained={data?.gained ?? 0} />
 

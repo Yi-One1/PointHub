@@ -1104,11 +1104,28 @@ impl Engine {
                 account.label
             )));
         }
-        let stored = self
+        let mut stored = self
             .vault
             .get(account_id)
             .cloned()
             .ok_or_else(|| Error::Auth("该账号还没有导入凭据".into()))?;
+        // 旧版本保存的网页登录态没有 web_name；这里补一次，用户不必为了
+        // 触发身份识别而重新登录。成功后写回凭据仓，避免每次明细都查。
+        if account.vendor == Vendor::TraeCn && stored.web_name.is_none() {
+            if let Some(cookie) = stored
+                .cookie
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if let Ok(Some(user)) = ph_providers::trae::web_user_info(cookie).await {
+                    stored.web_name = user.name;
+                    stored.web_uid = user.uid;
+                    self.vault.put(account_id, stored.clone());
+                    let _ = self.vault.flush();
+                }
+            }
+        }
         let provider = provider_for(account.vendor);
         let cap = provider.capabilities();
         let page = page.max(1);
@@ -3765,6 +3782,8 @@ mod tests {
 
 
     /// 临时诊断：只打印身份相关字段是否存在/是否相等，不输出完整账号名。
+
+    /// 临时诊断：确认网页身份字段是否写入，以及 GetUserInfo 的真实返回结构。
 
     #[test]
     fn trae_web_uid_comparison() {

@@ -240,6 +240,12 @@ test("G2 网页登录：软件内开窗、只存 Cookie、成功后通知明细�
   assert.ok(USAGE_SCREEN.includes('hasOfficialRows={items.some((i) => i.source === "official")}'));
   assert.ok(USAGE_MODAL.includes('hasOfficialRows={items.some((i) => i.source === "official")}'));
   // 红字提醒排在登录按钮下方，并带左内边距
+  // 切出再回来保留上次查看的账号
+  assert.ok(USAGE_SCREEN.includes("ph.usage.last-account"));
+  assert.ok(USAGE_SCREEN.includes("const selectAccount"));
+  // 登录按钮上下间距对称
+  assert.ok(CSS.includes("margin: 0 0 12px"));
+
   assert.ok(USAGE_SCREEN.indexOf("<UsageLoginHint") < USAGE_SCREEN.indexOf("data?.note"));
   assert.ok(USAGE_MODAL.indexOf("<UsageLoginHint") < USAGE_MODAL.indexOf("data?.note"));
   assert.ok(USAGE_SCREEN.includes("usage-note"));

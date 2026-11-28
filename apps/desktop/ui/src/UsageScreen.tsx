@@ -18,6 +18,8 @@ import {
 import type { UsageRange } from "./UsageList";
 import { VendorIcon } from "./VendorIcon";
 
+const LAST_ACCOUNT_KEY = "ph.usage.last-account";
+
 export function UsageScreen({
   view,
   initialAccountId,
@@ -35,9 +37,15 @@ export function UsageScreen({
       .sort((a, b) => (rank.get(a.vendor) ?? 99) - (rank.get(b.vendor) ?? 99));
   }, [view.accounts, view.platforms]);
 
-  const [accountId, setAccountId] = useState<string | null>(
-    initialAccountId ?? accounts[0]?.id ?? null,
-  );
+  // 切出页面再回来时保持上次查看的账号，而不是回到第一个。
+  const [accountId, setAccountId] = useState<string | null>(() => {
+    if (initialAccountId && accounts.some((a) => a.id === initialAccountId)) {
+      return initialAccountId;
+    }
+    const saved = localStorage.getItem(LAST_ACCOUNT_KEY);
+    if (saved && accounts.some((a) => a.id === saved)) return saved;
+    return accounts[0]?.id ?? null;
+  });
   const [range, setRange] = useState<UsageRange>(() => presetRange("7"));
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
@@ -52,9 +60,16 @@ export function UsageScreen({
   useEffect(() => {
     if (initialAccountId && accounts.some((a) => a.id === initialAccountId)) {
       setAccountId(initialAccountId);
+      localStorage.setItem(LAST_ACCOUNT_KEY, initialAccountId);
       setPage(1);
     }
   }, [initialAccountId, accounts]);
+
+  const selectAccount = (id: string) => {
+    setAccountId(id);
+    localStorage.setItem(LAST_ACCOUNT_KEY, id);
+    setPage(1);
+  };
 
   const account = accounts.find((a) => a.id === accountId) ?? null;
   const { data, items, loading, error, reload } = useUsage(
@@ -105,10 +120,7 @@ export function UsageScreen({
               <select
                 className="select usage-select"
                 value={accountId ?? ""}
-                onChange={(e) => {
-                  setAccountId(e.target.value);
-                  setPage(1);
-                }}
+                onChange={(e) => selectAccount(e.target.value)}
               >
                 {accounts.map((a) => (
                   <option key={a.id} value={a.id}>

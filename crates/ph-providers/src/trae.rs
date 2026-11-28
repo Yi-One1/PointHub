@@ -659,8 +659,9 @@ pub struct WebUser {
 pub async fn web_user_info(cookie: &str) -> Result<Option<WebUser>> {
     let client = http::build_client(Some(WEB_UA))?;
     // 网页端自己的用户信息接口，和 Cookie 同域名，能直接读到昵称 / 用户 id。
+    // 注意：网页的 axios baseURL 是 api.trae.cn（不是 www），路径仍是 /cloudide。
     let resp = client
-        .post(format!("{WEB_BASE}/cloudide/api/v3/trae/GetUserInfo"))
+        .post(format!("{TRAE_BASE}/cloudide/api/v3/trae/GetUserInfo"))
         .header("Accept", "application/json, text/plain, */*")
         .header("Content-Type", "application/json")
         .header("Origin", WEB_BASE)
@@ -1355,6 +1356,12 @@ mod tests {
         assert_eq!(user.name.as_deref(), Some("Alice"));
         assert_eq!(user.email.as_deref(), Some("a@b.c"));
         assert_eq!(user.uid.as_deref(), Some("123"));
+
+        // 线上实际是扁平结构：ScreenName / UserID 直接在 Result 下
+        let flat = json!({"Result": {"UserID": "456", "ScreenName": "Bob"}});
+        let user = parse_web_user_api(&flat).unwrap();
+        assert_eq!(user.name.as_deref(), Some("Bob"));
+        assert_eq!(user.uid.as_deref(), Some("456"));
     }
 
     #[test]

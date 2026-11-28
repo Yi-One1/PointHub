@@ -2448,7 +2448,8 @@ html[data-window="ball"] body {
   display: flex;
   align-items: center;
   gap: 10px;
-  margin-bottom: 4px;
+  /* 与上方账号栏的 12px 间距对称，无红字时按钮上下距离一致 */
+  margin: 0 0 12px;
 }
 
 .usage-login-msg {

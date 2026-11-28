@@ -651,6 +651,8 @@ fn usage_body(from: chrono::NaiveDate, to: chrono::NaiveDate, page: u32, page_si
         "end_time": day_epoch(to, true),
         "page_size": page_size,
         "page_num": page,
+        // 网页端固定按「积分」口径查询；[7] 是前端的 credits 类型。
+        "usage_type": [7],
         "Request": {},
     })
 }
@@ -762,6 +764,8 @@ fn parse_usage_row(row: &Value, index: usize) -> UsageItem {
             "usedCredits",
             "usage_credits",
             "usageCredits",
+            "amount_float",
+            "amountFloat",
             "cost",
             "amount",
         ],
@@ -800,6 +804,8 @@ fn parse_usage_row(row: &Value, index: usize) -> UsageItem {
 /// 时间字段可能是秒/毫秒时间戳，也可能是 `2026-11-01 23:50:00` 文本。
 fn parse_usage_time(row: &Value) -> (Option<i64>, Option<String>) {
     const KEYS: &[&str] = &[
+        "usage_time",
+        "usageTime",
         "request_time",
         "requestTime",
         "start_time",
@@ -859,6 +865,29 @@ fn epoch_guess(n: i64) -> Option<i64> {
 }
 
 fn usage_title(row: &Value) -> String {
+    // 网页端把模型放在 `usage_group_details[].model_display_name` 里。
+    if let Some(details) = row.get("usage_group_details").and_then(Value::as_array) {
+        let mut names: Vec<String> = details
+            .iter()
+            .filter_map(|d| {
+                http::pick_str(
+                    d,
+                    &[
+                        "model_display_name",
+                        "modelDisplayName",
+                        "model_name",
+                        "modelName",
+                        "model",
+                    ],
+                )
+            })
+            .collect();
+        names.sort();
+        names.dedup();
+        if !names.is_empty() {
+            return names.join(" / ");
+        }
+    }
     if let Some(s) = http::pick_str(
         row,
         &[
@@ -1208,6 +1237,28 @@ mod tests {
     }
 
     #[test]
+    fn web_usage_page_parses_dashboard_row() {
+        // 网页 dashboard 的真实行结构：金额在 amount_float，模型在 usage_group_details。
+        let body = json!({
+            "total": 1,
+            "user_usage_group_by_sessions": [{
+                "session_id": "s-1",
+                "usage_time": 1764300000,
+                "amount_float": 12.5,
+                "usage_group_details": [
+                    {"model_display_name": "Doubao-Seed"},
+                    {"model_display_name": "Trae-Fast"}
+                ]
+            }]
+        });
+        let page = parse_usage_page(&body, 1, 50).unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].delta, -12.5);
+        assert_eq!(page.items[0].title, "Doubao-Seed / Trae-Fast");
+        assert!(page.items[0].at.is_some());
+    }
+
+    #[test]
     fn web_usage_page_parses_real_rows() {
         let body = json!({
             "total": "1",
@@ -1244,13 +1295,14 @@ mod tests {
     }
 
     #[test]
-    fn web_usage_body_uses_seconds_without_usage_type() {
+    fn web_usage_body_uses_seconds_and_credits_type() {
         let from = chrono::NaiveDate::from_ymd_opt(2026, 11, 21).unwrap();
         let to = chrono::NaiveDate::from_ymd_opt(2026, 11, 28).unwrap();
         let body = usage_body(from, to, 2, 50);
         assert_eq!(body["page_num"], 2);
         assert_eq!(body["page_size"], 50);
-        assert!(body.get("usage_type").is_none(), "不能带 usage_type");
+        // 网页端积分口径固定传 [7]；之前不传会返回 0 条
+        assert_eq!(body["usage_type"], json!([7]));
         assert_eq!(
             body["end_time"].as_i64().unwrap(),
             body["start_time"].as_i64().unwrap() + 7 * 86_400 + 86_399

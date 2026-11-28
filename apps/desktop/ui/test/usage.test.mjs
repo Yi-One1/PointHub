@@ -193,10 +193,13 @@ test("G2 Trae：用网页登录态读官方明细，缺 Cookie 时明确退回�
   assert.ok(TRAE.includes("cred.cookie"));
   assert.ok(TRAE.includes("fn parse_usage_page(body: &Value, page: u32, page_size: u32)"));
   assert.ok(TRAE.includes("delta: -credit.abs()"));
-  // 实测：秒级时间戳、不能带 usage_type、page_size 最大 50
+  // 实测：秒级时间戳、积分口径 usage_type=[7]、page_size 最大 50
   assert.ok(TRAE.includes("fn usage_body("));
   assert.ok(TRAE.includes("const USAGE_MAX_PAGE: u32 = 50;"));
   assert.ok(TRAE.includes("user_usage_group_by_sessions"));
+  assert.ok(TRAE.includes('"usage_type": [7]'));
+  assert.ok(TRAE.includes("amount_float"));
+  assert.ok(TRAE.includes("usage_group_details"));
   assert.ok(ENGINE.includes("provider.usage_ready(&stored)"));
   assert.ok(ENGINE.includes("pub fn set_web_cookie("));
   assert.ok(ENGINE.includes("官方明细需要先登录网页"));

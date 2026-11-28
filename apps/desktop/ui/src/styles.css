@@ -2448,7 +2448,7 @@ html[data-window="ball"] body {
   display: flex;
   align-items: center;
   gap: 10px;
-  margin-bottom: 10px;
+  margin-bottom: 4px;
 }
 
 .usage-login-msg {
@@ -2460,6 +2460,7 @@ html[data-window="ball"] body {
 .usage-note {
   padding-left: 14px;
   padding-right: 14px;
+  margin-top: 2px;
   margin-bottom: 8px;
 }
 

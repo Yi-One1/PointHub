@@ -150,6 +150,7 @@ pub(crate) fn parse_usage_page(body: &Value, page: u32, page_size: u32) -> Resul
         has_more: (page as u64) * (page_size as u64) < total as u64,
         official: true,
         identity_mismatch: false,
+        daily_aggregate: false,
         spent: 0.0,
         gained: 0.0,
         note: None,

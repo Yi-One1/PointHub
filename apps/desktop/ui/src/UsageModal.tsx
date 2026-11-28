@@ -56,6 +56,7 @@ export function UsageModal({
     data?.official,
     account.vendor,
     data?.identity_mismatch ?? false,
+    data?.daily_aggregate ?? false,
   );
 
   return (
@@ -89,6 +90,7 @@ export function UsageModal({
           vendor={account.vendor}
           official={data?.official}
           identityMismatch={data?.identity_mismatch ?? false}
+          dailyAggregate={data?.daily_aggregate ?? false}
           note={showLogin ? data?.note : null}
           onReload={reload}
         />

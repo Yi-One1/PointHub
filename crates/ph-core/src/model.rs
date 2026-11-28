@@ -204,6 +204,11 @@ pub struct Credential {
     /// Trae 网页登录账号的用户 id，昵称拿不到时用它兜底比对。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web_uid: Option<String>,
+    /// Qoder 网页会话的 CSRF 令牌（页面里的 `window.csrfToken`）。
+    ///
+    /// Qoder 网页接口要求 Cookie 与 CSRF 同时带上；只存 Cookie 会被网关拒绝。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_csrf: Option<String>,
 }
 
 impl fmt::Debug for Credential {
@@ -419,6 +424,11 @@ pub struct UsagePage {
     /// 否则用户只能删号重导才能换回正确账号。
     #[serde(default)]
     pub identity_mismatch: bool,
+    /// 明细只有官方「每日合计」，没有按对话的记录。
+    ///
+    /// Qoder 用导入令牌只能拿到按天汇总；界面据此提示「登录网页查看对话明细」。
+    #[serde(default)]
+    pub daily_aggregate: bool,
     /// 所选时间范围内的消耗合计（正数）。
     #[serde(default)]
     pub spent: f64,

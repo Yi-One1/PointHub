@@ -90,6 +90,7 @@ export function UsageScreen({
     data?.official,
     account?.vendor ?? "",
     data?.identity_mismatch ?? false,
+    data?.daily_aggregate ?? false,
   );
 
   return (
@@ -156,6 +157,7 @@ export function UsageScreen({
               vendor={account.vendor}
               official={data?.official}
               identityMismatch={data?.identity_mismatch ?? false}
+              dailyAggregate={data?.daily_aggregate ?? false}
               note={showLogin ? data?.note : null}
               onReload={reload}
             />

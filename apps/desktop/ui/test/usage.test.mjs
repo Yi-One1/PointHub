@@ -29,6 +29,7 @@ const COMMANDS = read(ROOT, "apps", "desktop", "src-tauri", "src", "commands.rs"
 const ENGINE = read(ROOT, "crates", "ph-engine", "src", "lib.rs");
 const WORKBUDDY = read(ROOT, "crates", "ph-providers", "src", "workbuddy.rs");
 const TRAE = read(ROOT, "crates", "ph-providers", "src", "trae.rs");
+const QODER = read(ROOT, "crates", "ph-providers", "src", "qoder.rs");
 const WEB_LOGIN = read(ROOT, "apps", "desktop", "src-tauri", "src", "web_login.rs");
 const LIB = read(ROOT, "apps", "desktop", "src-tauri", "src", "lib.rs");
 
@@ -218,13 +219,14 @@ test("G2 网页登录：软件内开窗、只存 Cookie、成功后通知明细�
   assert.ok(LIB.includes("pub mod web_login;"));
   assert.ok(LIB.includes("web_login::web_login"));
   assert.ok(WEB_LOGIN.includes('const WINDOW: &str = "web-login";'));
-  assert.ok(WEB_LOGIN.includes('const LOGIN_URL: &str = "https://www.trae.cn/login";'));
+  assert.ok(WEB_LOGIN.includes('login_url: "https://www.trae.cn/login"'));
+  assert.ok(WEB_LOGIN.includes('login_url: "https://qoder.com.cn/account/usage"'));
   assert.ok(WEB_LOGIN.includes("WebviewUrl::External"));
   assert.ok(WEB_LOGIN.includes("window.cookies()"));
   assert.ok(WEB_LOGIN.includes("sessionid"));
   assert.ok(WEB_LOGIN.includes("web_user_info(&cookie)"));
   assert.ok(
-    WEB_LOGIN.includes("engine.set_web_cookie(&account_id, cookie, web_name, web_uid)"),
+    WEB_LOGIN.includes("engine.set_web_cookie(&account_id, cookie, web_name, web_uid, csrf)"),
   );
   // 每次打开先清掉旧网页登录态，保证登错号后能换号
   assert.ok(WEB_LOGIN.includes("clear_all_browsing_data"));
@@ -240,7 +242,7 @@ test("G2 网页登录：软件内开窗、只存 Cookie、成功后通知明细�
   assert.ok(USAGE_SCREEN.includes("<UsageLoginHint"));
   assert.ok(USAGE_MODAL.includes("<UsageLoginHint"));
   // 已连接且身份一致时，即使当前范围 0 条也不显示入口；只在未登录或身份不一致时显示
-  assert.ok(USAGE_LIST.includes("return !official || identityMismatch;"));
+  assert.ok(USAGE_LIST.includes("return !official || identityMismatch || dailyAggregate;"));
   assert.ok(USAGE_LIST.includes("重新登录网页账号"));
   assert.ok(!USAGE_LIST.includes("hasOfficialRows"), "无数据不再作为换号依据");
   assert.ok(!USAGE_SCREEN.includes("hasOfficialRows"));
@@ -250,7 +252,9 @@ test("G2 网页登录：软件内开窗、只存 Cookie、成功后通知明细�
   assert.ok(ENGINE.includes("let mut identity_mismatch = false;"));
   assert.ok(ENGINE.includes("identity_mismatch,"));
   assert.ok(USAGE_LIST.includes("identityMismatch"));
-  assert.ok(USAGE_LIST.includes("shouldShowUsageLogin(official, vendor, identityMismatch)"));
+  assert.ok(
+    USAGE_LIST.includes("shouldShowUsageLogin(official, vendor, identityMismatch, dailyAggregate)"),
+  );
   assert.ok(USAGE_SCREEN.includes("identity_mismatch"));
   assert.ok(USAGE_MODAL.includes("identity_mismatch"));
   // 红字提醒排在登录按钮下方，并带左内边距
@@ -276,6 +280,42 @@ test("G2 网页登录：软件内开窗、只存 Cookie、成功后通知明细�
   assert.ok(!USAGE_LIST.includes('vendor !== "trae"'));
   assert.ok(USAGE_SCREEN.includes("usageEmptyText"));
   assert.ok(USAGE_MODAL.includes("usageEmptyText"));
+});
+
+test("G3 Qoder：导入即看每日合计，网页登录后按对话", () => {
+  // 令牌鉴权：热力图给出每日消耗，导入账号即可用
+  assert.ok(QODER.includes("usage: true,"));
+  assert.ok(QODER.includes("const HEATMAP_PATH"));
+  assert.ok(QODER.includes("credits-heatmap"));
+  assert.ok(QODER.includes("fn parse_heatmap"));
+  assert.ok(QODER.includes("daily_aggregate: true"));
+  // 网页会话：Cookie + CSRF，按对话读取消耗与官方获得
+  assert.ok(QODER.includes("const WEB_USAGE_PATH"));
+  assert.ok(QODER.includes("big_model_credits/histories"));
+  assert.ok(QODER.includes("fn web_get("));
+  assert.ok(QODER.includes("X-CSRF-TOKEN"));
+  assert.ok(QODER.includes("fn has_web_session("));
+  assert.ok(QODER.includes("fn parse_web_usage"));
+  assert.ok(QODER.includes("quota_histories"));
+  assert.ok(QODER.includes("pub async fn web_csrf"));
+  assert.ok(QODER.includes("pub async fn web_user_info"));
+  // 会话失效时退回每日合计，提示重新登录
+  assert.ok(QODER.includes("网页登录态已失效"));
+  // 引擎透传每日合计并保留缓存标记
+  assert.ok(ENGINE.includes("daily_aggregate"));
+  assert.ok(ENGINE.includes("Vendor::QoderCn"));
+  assert.ok(TYPES.includes("daily_aggregate"));
+  // 前端：Qoder 也显示登录入口，按钮文案区分「查看对话明细」
+  assert.ok(USAGE_LIST.includes("supportsWebLogin"));
+  assert.ok(USAGE_LIST.includes('vendor === "qoder-cn"'));
+  assert.ok(USAGE_LIST.includes("登录网页查看对话明细"));
+  assert.ok(USAGE_LIST.includes("当前为官方每日合计"));
+  assert.ok(USAGE_SCREEN.includes("daily_aggregate"));
+  assert.ok(USAGE_MODAL.includes("daily_aggregate"));
+  // 网页登录窗口支持 Qoder 并保存 CSRF
+  assert.ok(WEB_LOGIN.includes("qoder::web_csrf"));
+  assert.ok(WEB_LOGIN.includes("qoder.com.cn"));
+  assert.ok(WEB_LOGIN.includes("web_csrf: csrf.clone()"));
 });
 
 test("明细列表在窄窗口也能读：来源列与金额列固定宽", () => {

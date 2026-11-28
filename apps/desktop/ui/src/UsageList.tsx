@@ -32,10 +32,15 @@ export function isTraeVendor(vendor: string): boolean {
   return vendor === "trae-cn" || vendor === "trae";
 }
 
+/** 该平台的官方明细是否需要（或可以）网页登录。 */
+export function supportsWebLogin(vendor: string): boolean {
+  return isTraeVendor(vendor) || vendor === "qoder-cn" || vendor === "qoder";
+}
+
 /** 明细为空时给用户一句能行动的话，而不是只报「没有记录」。 */
 export function usageEmptyText(official: boolean | undefined, vendor: string): string {
   if (official) return "这个时间范围内没有消耗记录";
-  if (isTraeVendor(vendor)) {
+  if (supportsWebLogin(vendor)) {
     return "还没有官方明细：点上方的「登录网页读取官方明细」，登录后即可查看";
   }
   return "这个时间范围内还没有本机签到记录";
@@ -262,17 +267,21 @@ export function UsageRangeBar({
 /**
  * 登录入口是否需要显示。
  *
- * 只在「还没登录网页」或「网页账号与导入账号不一致」时需要；
- * 已连接且身份一致时，即使当前范围没有记录也不显示。
+ * - 还没登录网页：需要；
+ * - 网页账号与导入账号不一致：必须保留换号入口；
+ * - Qoder 当前只有每日合计：给一个升级到「按对话」的入口；
+ * - 已连接且身份一致、也没有可升级模式时隐藏，0 条也不显示。
+ *
  * 父组件用同一个判断决定红字是跟在按钮右侧，还是单独占一行。
  */
 export function shouldShowUsageLogin(
   official: boolean | undefined,
   vendor: string,
   identityMismatch: boolean,
+  dailyAggregate: boolean,
 ): boolean {
-  if (official === undefined || !isTraeVendor(vendor)) return false;
-  return !official || identityMismatch;
+  if (official === undefined || !supportsWebLogin(vendor)) return false;
+  return !official || identityMismatch || dailyAggregate;
 }
 
 /**
@@ -287,6 +296,7 @@ export function UsageLoginHint({
   vendor,
   official,
   identityMismatch,
+  dailyAggregate,
   note,
   onReload,
 }: {
@@ -296,6 +306,8 @@ export function UsageLoginHint({
   official: boolean | undefined;
   /** 网页登录账号与导入账号不一致；此时必须保留换号入口 */
   identityMismatch: boolean;
+  /** Qoder 当前只有官方每日合计，登录网页后可查看按对话明细 */
+  dailyAggregate: boolean;
   /** 与登录入口相关的红字提醒，排在按钮右侧 */
   note?: string | null;
   onReload: () => void;
@@ -333,7 +345,18 @@ export function UsageLoginHint({
     };
   }, [accountId]);
 
-  if (!shouldShowUsageLogin(official, vendor, identityMismatch)) return null;
+  if (!shouldShowUsageLogin(official, vendor, identityMismatch, dailyAggregate)) {
+    return null;
+  }
+
+  // 登错号 > 每日合计升级 > 首次登录，避免把「升级」写成「重新登录」。
+  const label = identityMismatch
+    ? "重新登录网页账号"
+    : dailyAggregate
+      ? "登录网页查看对话明细"
+      : official
+        ? "重新登录网页账号"
+        : "登录网页读取官方明细";
 
   const start = async () => {
     setBusy(true);
@@ -349,11 +372,15 @@ export function UsageLoginHint({
 
   return (
     <div className="usage-login">
-      <button className="btn" onClick={start} disabled={busy} title="打开 Trae 官网登录">
-        {busy ? "等待网页登录…" : official ? "重新登录网页账号" : "登录网页读取官方明细"}
+      <button className="btn" onClick={start} disabled={busy} title="打开官网登录">
+        {busy ? "等待网页登录…" : label}
       </button>
       {note ? (
         <span className="usage-login-note">{note}</span>
+      ) : dailyAggregate ? (
+        <span className="usage-login-msg">
+          当前为官方每日合计；登录网页可查看按对话明细
+        </span>
       ) : (
         message && <span className="usage-login-msg">{message}</span>
       )}

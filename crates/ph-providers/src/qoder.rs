@@ -15,6 +15,17 @@
 //!
 //! 鉴权用 `Authorization: Bearer <access_token>`，令牌来自客户端登录态，
 //! 本版不做刷新（客户端登录态有效期约 30 天），过期后重新导入即可。
+//!
+//! ## 积分明细（G3）
+//!
+//! Qoder 没有「用令牌读完整消耗流水」的接口：`/sash/api/v1/me/usages/.../histories`
+//! 强制要求 `businessID`，只能查单次对话。因此分两种模式：
+//!
+//! 1. **导入即可用**：`credits-heatmap` 返回每个自然日的消耗合计，界面按天展示，
+//!    不需要额外登录；
+//! 2. **网页登录后**：带上 `qoder.com.cn` 的 Cookie 与页面里的 `window.csrfToken`，
+//!    调 `/api/v1/me/usages/big_model_credits/histories` 拿到按对话的流水，
+//!    并从 `/api/v1/me/quotas/big_model_credits/histories` 读取官方获得记录。
 
 use crate::http;
 use crate::oauth;
@@ -22,7 +33,8 @@ use crate::{Capabilities, Provider};
 use async_trait::async_trait;
 use chrono::TimeZone as _;
 use ph_core::{
-    Account, CheckinOutcome, CheckinStatus, Credential, Error, Result, Vendor, VendorSnapshot,
+    Account, CheckinOutcome, CheckinStatus, Credential, Error, Result, UsageItem, UsagePage,
+    Vendor, VendorSnapshot,
 };
 use serde_json::{json, Value};
 
@@ -33,8 +45,28 @@ const USAGE_PATH: &str = "/sash/api/v2/me/usage";
 const DEVICE_LOGIN_PATH: &str = "/device/selectAccounts";
 const DEVICE_POLL_PATH: &str = "/api/v1/deviceToken/poll";
 const DEVICE_REFRESH_PATH: &str = "/api/v1/deviceToken/refresh";
+/// 每日消耗合计（令牌鉴权，导入即可用）。
+const HEATMAP_PATH: &str = "/sash/api/v1/ai-conversations/credits-heatmap";
+/// 网页端按对话的消耗流水（Cookie + CSRF）。
+const WEB_USAGE_PATH: &str = "/api/v1/me/usages/big_model_credits/histories";
+/// 网页端官方获得记录（积分包 / 活动发放）。
+const WEB_GRANTS_PATH: &str = "/api/v1/me/quotas/big_model_credits/histories";
+/// 网页端当前用户信息（身份比对用）。
+const WEB_ME_PATH: &str = "/api/v1/me";
+/// 网页 CSRF 令牌所在的页面。
+const WEB_CSRF_PAGE: &str = "/account/usage";
+/// 网页会话对 UA 敏感，用常见桌面浏览器 UA。
+const WEB_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 /// 领取窗口是每天 10:00 刷新，到次日 10:00 结束；文案按这个口径写。
 const WINDOW_HINT: &str = "每天 10:00 刷新，领取窗口到次日 10:00";
+
+/// 网页登录账号信息。
+#[derive(Debug, Clone, Default)]
+pub struct WebUser {
+    pub name: Option<String>,
+    pub uid: Option<String>,
+}
 
 /// 浏览器授权会话。`verifier` / `nonce` 只在内存里，不落盘、不下发界面。
 #[derive(Debug, Clone)]
@@ -255,6 +287,178 @@ impl QoderCnProvider {
         Ok(rb)
     }
 
+    /// 是否已经保存了网页登录态（Cookie 与 CSRF 必须同时存在）。
+    fn has_web_session(cred: &Credential) -> bool {
+        cred.cookie
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty())
+            && cred
+                .web_csrf
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty())
+    }
+
+    /// 带网页登录态的 GET。
+    fn web_get(&self, cred: &Credential, path: &str) -> Result<reqwest::RequestBuilder> {
+        let cookie = cred
+            .cookie
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| Error::Auth("Qoder 网页登录态已失效，请重新登录网页账号".into()))?;
+        let csrf = cred
+            .web_csrf
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| Error::Auth("Qoder 网页登录态缺少 CSRF，请重新登录网页账号".into()))?;
+        Ok(self
+            .client
+            .get(format!("{WEB_BASE}{path}"))
+            .header("Cookie", cookie)
+            .header("X-CSRF-TOKEN", csrf)
+            .header("X-Requested-With", "XMLHttpRequest")
+            .header("X-Timezone", "Asia/Shanghai")
+            .header("Accept", "application/json")
+            .header("User-Agent", WEB_UA))
+    }
+
+    /// 网页端按对话的消耗流水。
+    async fn web_usage_page(
+        &self,
+        cred: &Credential,
+        from: chrono::NaiveDate,
+        to: chrono::NaiveDate,
+        page: u32,
+        page_size: u32,
+    ) -> Result<UsagePage> {
+        let resp = self
+            .web_get(cred, WEB_USAGE_PATH)?
+            .query(&[
+                ("page", page.max(1).to_string()),
+                ("page_size", page_size.max(1).to_string()),
+                ("start_time", ist_millis(from, false).to_string()),
+                ("end_time", ist_millis(to, true).to_string()),
+                ("order_by", "begin_at".to_string()),
+                ("order", "-1".to_string()),
+            ])
+            .send()
+            .await?;
+        let status = resp.status().as_u16();
+        let body: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+        if status == 401 || status == 403 {
+            return Err(Error::Auth(
+                "Qoder 网页登录态已失效，请重新登录网页账号".into(),
+            ));
+        }
+        if let Some(e) = http::map_status(status, &body) {
+            return Err(e);
+        }
+        let (items, total, has_more) = parse_web_usage(&body, page.max(1));
+        Ok(UsagePage {
+            items,
+            total,
+            has_more,
+            official: true,
+            identity_mismatch: false,
+            daily_aggregate: false,
+            spent: 0.0,
+            gained: 0.0,
+            note: None,
+        })
+    }
+
+    /// 令牌鉴权的「每日消耗合计」。
+    ///
+    /// 这是没有网页登录态时的默认明细：导入账号即可看到，粒度到天。
+    async fn daily_usage_page(
+        &self,
+        cred: &Credential,
+        from: chrono::NaiveDate,
+        to: chrono::NaiveDate,
+        page: u32,
+        page_size: u32,
+    ) -> Result<UsagePage> {
+        let today = chrono::Local::now().date_naive();
+        let days = (today - from).num_days() + 1;
+        let days = days.clamp(1, 365);
+        let url = format!(
+            "{}{}?organization_id=&days={days}",
+            Self::base(cred),
+            HEATMAP_PATH
+        );
+        let resp = Self::signed(self.client.get(&url), cred)?.send().await?;
+        let status = resp.status().as_u16();
+        let body: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+        if let Some(e) = http::map_status(status, &body) {
+            return Err(e);
+        }
+
+        let mut items = parse_heatmap(&body, from, to);
+        items.sort_by(|a, b| b.at.unwrap_or(0).cmp(&a.at.unwrap_or(0)));
+        let total = items.len();
+        let page = page.max(1) as usize;
+        let size = page_size.max(1) as usize;
+        let start = ((page - 1) * size).min(total);
+        let end = (start + size).min(total);
+        Ok(UsagePage {
+            items: items[start..end].to_vec(),
+            total,
+            has_more: end < total,
+            official: true,
+            identity_mismatch: false,
+            daily_aggregate: true,
+            spent: 0.0,
+            gained: 0.0,
+            note: None,
+        })
+    }
+
+    /// 网页端官方获得记录（积分包 / 活动发放）。
+    async fn fetch_web_grants(
+        &self,
+        cred: &Credential,
+        from: chrono::NaiveDate,
+        to: chrono::NaiveDate,
+    ) -> Result<Vec<UsageItem>> {
+        let mut rows = Vec::new();
+        let mut page = 1u32;
+        loop {
+            let resp = self
+                .web_get(cred, WEB_GRANTS_PATH)?
+                .query(&[
+                    ("page", page.to_string()),
+                    ("page_size", "100".to_string()),
+                    ("quota_key", "big_model_credits".to_string()),
+                    ("start_time", ist_millis(from, false).to_string()),
+                    ("end_time", ist_millis(to, true).to_string()),
+                    ("order_by", "begin_at".to_string()),
+                    ("order", "-1".to_string()),
+                ])
+                .send()
+                .await?;
+            let status = resp.status().as_u16();
+            let body: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+            if status == 401 || status == 403 {
+                return Err(Error::Auth(
+                    "Qoder 网页登录态已失效，请重新登录网页账号".into(),
+                ));
+            }
+            if let Some(e) = http::map_status(status, &body) {
+                return Err(e);
+            }
+            rows.extend(parse_web_grants(&body));
+            let (_, has_more) = page_meta(&body, page);
+            if !has_more || page >= 10 {
+                break;
+            }
+            page += 1;
+        }
+        Ok(rows)
+    }
+
     async fn fetch_campaigns(&self, cred: &Credential) -> Result<Value> {
         let url = format!("{}{}", Self::base(cred), CAMPAIGNS_PATH);
         let resp = Self::signed(self.client.get(&url), cred)?.send().await?;
@@ -358,7 +562,7 @@ impl Provider for QoderCnProvider {
             travel: false,
             balance: true,
             token_refresh: true,
-            usage: false,
+            usage: true,
             verified: true,
         }
     }
@@ -422,6 +626,48 @@ impl Provider for QoderCnProvider {
             }
         }
         Ok(None)
+    }
+
+    /// 有网页登录态时按对话读取；没有（或已失效）时退回官方每日合计。
+    async fn usage_page(
+        &self,
+        _account: &Account,
+        cred: &Credential,
+        from: chrono::NaiveDate,
+        to: chrono::NaiveDate,
+        page: u32,
+        page_size: u32,
+    ) -> Result<UsagePage> {
+        if Self::has_web_session(cred) {
+            match self.web_usage_page(cred, from, to, page, page_size).await {
+                Ok(p) => return Ok(p),
+                Err(Error::Auth(_)) => {
+                    let mut p = self.daily_usage_page(cred, from, to, page, page_size).await?;
+                    p.note = Some(
+                        "网页登录态已失效，已退回官方每日合计；重新登录网页后可查看对话明细"
+                            .into(),
+                    );
+                    return Ok(p);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        self.daily_usage_page(cred, from, to, page, page_size)
+            .await
+    }
+
+    /// 官方获得记录只有网页接口提供；没有网页登录态时由本机签到补齐。
+    async fn usage_grants(
+        &self,
+        _account: &Account,
+        cred: &Credential,
+        from: chrono::NaiveDate,
+        to: chrono::NaiveDate,
+    ) -> Result<Vec<UsageItem>> {
+        if !Self::has_web_session(cred) {
+            return Ok(Vec::new());
+        }
+        self.fetch_web_grants(cred, from, to).await
     }
 
     async fn snapshot(&self, account: &Account, cred: &Credential) -> Result<VendorSnapshot> {
@@ -706,6 +952,250 @@ fn fmt_local(epoch: i64) -> String {
         .unwrap_or_else(|| epoch.to_string())
 }
 
+// ---------------------------------------------------------------- 网页 / 明细小工具
+
+/// 网页接口用的是 UTC+8 当天 0 点 / 23:59:59.999 的毫秒时间戳。
+fn ist_millis(d: chrono::NaiveDate, end: bool) -> i64 {
+    let offset = chrono::FixedOffset::east_opt(8 * 3600).expect("UTC+8 固定存在");
+    let naive = if end {
+        d.and_hms_milli_opt(23, 59, 59, 999)
+    } else {
+        d.and_hms_opt(0, 0, 0)
+    };
+    naive
+        .and_then(|t| offset.from_local_datetime(&t).single())
+        .map(|dt| dt.timestamp_millis())
+        .unwrap_or(0)
+}
+
+/// 毫秒或秒时间戳统一转成 epoch 秒。
+fn epoch_sec(v: Option<&Value>) -> Option<i64> {
+    let n = as_i64(v)?;
+    Some(if n > 1_000_000_000_000 { n / 1000 } else { n })
+}
+
+fn fmt_at(epoch: i64) -> String {
+    chrono::Local
+        .timestamp_opt(epoch, 0)
+        .single()
+        .map(|d| d.format("%Y-%m-%d %H:%M:%S").to_string())
+        .unwrap_or_default()
+}
+
+/// `items: [{date:"2026-11-25", value:29.95}]` → 每天一条消耗行。
+fn parse_heatmap(body: &Value, from: chrono::NaiveDate, to: chrono::NaiveDate) -> Vec<UsageItem> {
+    let rows = body
+        .get("items")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    rows.iter()
+        .filter_map(|row| {
+            let date = row.get("date").and_then(Value::as_str)?.trim();
+            let d = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?;
+            if d < from || d > to {
+                return None;
+            }
+            let value = row.get("value").and_then(Value::as_f64).unwrap_or(0.0);
+            if value <= 0.0 {
+                return None;
+            }
+            let at = d
+                .and_hms_opt(0, 0, 0)
+                .and_then(|t| chrono::Local.from_local_datetime(&t).single())
+                .map(|dt| dt.timestamp())
+                .unwrap_or(0);
+            Some(UsageItem {
+                id: format!("qoder-day-{date}"),
+                at: Some(at),
+                time_text: Some(date.to_string()),
+                delta: -value,
+                kind: "usage".into(),
+                title: "官方每日消耗".into(),
+                detail: Some("Qoder 官方每日合计；登录网页可按对话查看".into()),
+                source: "official".into(),
+            })
+        })
+        .collect()
+}
+
+/// `page_result` 里的总条数与是否还有下一页。
+fn page_meta(body: &Value, page: u32) -> (usize, bool) {
+    let pr = body.get("page_result");
+    let total = pr
+        .and_then(|p| p.get("total_size"))
+        .and_then(|v| as_i64(Some(v)))
+        .filter(|n| *n > 0)
+        .unwrap_or(0) as usize;
+    let next = pr
+        .and_then(|p| p.get("next_page"))
+        .and_then(|v| as_i64(Some(v)))
+        .unwrap_or(0);
+    (total, next > page as i64)
+}
+
+fn parse_web_usage(body: &Value, page: u32) -> (Vec<UsageItem>, usize, bool) {
+    let rows = body
+        .get("data")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut items = Vec::new();
+    for (i, row) in rows.iter().enumerate() {
+        let credits = http::pick_f64(row, &["credits", "credit"]).unwrap_or(0.0);
+        if credits == 0.0 {
+            continue;
+        }
+        let at = epoch_sec(row.get("begin_at"));
+        let model = http::pick_str(
+            row,
+            &["model_category", "model", "model_name", "model_tier"],
+        );
+        let kind = http::pick_str(row, &["kind"]);
+        let operation = http::pick_str(row, &["operation"]);
+        let source = http::pick_str(row, &["source"]);
+        let title = model
+            .clone()
+            .or_else(|| kind.clone())
+            .unwrap_or_else(|| "Qoder 对话".into());
+        let mut parts: Vec<String> = Vec::new();
+        for v in [kind, operation, source].into_iter().flatten() {
+            let v = v.trim().to_string();
+            if !v.is_empty() && !parts.contains(&v) {
+                parts.push(v);
+            }
+        }
+        let id = http::pick_str(row, &["aggregation_id", "session_id", "id"])
+            .unwrap_or_else(|| format!("{}-{i}", at.unwrap_or(0)));
+        items.push(UsageItem {
+            id: format!("qoder-{id}"),
+            at,
+            time_text: at.map(fmt_at),
+            delta: -credits.abs(),
+            kind: "usage".into(),
+            title,
+            detail: (!parts.is_empty()).then(|| parts.join(" · ")),
+            source: "official".into(),
+        });
+    }
+    let (total, has_more) = page_meta(body, page);
+    (items, total, has_more)
+}
+
+fn parse_web_grants(body: &Value) -> Vec<UsageItem> {
+    let rows = body
+        .get("quota_histories")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    rows.iter()
+        .enumerate()
+        .filter_map(|(i, row)| {
+            let amount = http::pick_f64(row, &["change_amount", "amount", "credits"])?;
+            if amount <= 0.0 {
+                return None;
+            }
+            let at = epoch_sec(row.get("effective_at"));
+            let description = http::pick_str(row, &["description", "title", "reason"])
+                .unwrap_or_else(|| "Qoder 发放".into());
+            Some(UsageItem {
+                id: format!("qoder-grant-{}-{i}", at.unwrap_or(0)),
+                at,
+                time_text: at.map(fmt_at),
+                delta: amount,
+                kind: "grant".into(),
+                title: description,
+                detail: None,
+                source: "official".into(),
+            })
+        })
+        .collect()
+}
+
+/// 从账号页 HTML 里取 `window.csrfToken`。
+fn extract_csrf(html: &str) -> Option<String> {
+    let start = html.find("window.csrfToken")?;
+    let rest = &html[start..];
+    let eq = rest.find('=')?;
+    let after = rest[eq + 1..].trim_start();
+    let quote = after.chars().next()?;
+    if quote != '\'' && quote != '"' {
+        return None;
+    }
+    let end = after[1..].find(quote)?;
+    let value = &after[1..1 + end];
+    (!value.trim().is_empty()).then(|| value.trim().to_string())
+}
+
+/// 用网页 Cookie 打开账号页，取当前会话的 CSRF 令牌。
+pub async fn web_csrf(cookie: &str) -> Result<String> {
+    let client = http::build_client(None)?;
+    let resp = client
+        .get(format!("{WEB_BASE}{WEB_CSRF_PAGE}"))
+        .header("Cookie", cookie)
+        .header("Accept", "text/html,application/xhtml+xml")
+        .header("User-Agent", WEB_UA)
+        .send()
+        .await?;
+    if !resp.status().is_success() {
+        return Err(Error::Upstream(format!(
+            "Qoder 网页账号页打开失败（HTTP {}）",
+            resp.status().as_u16()
+        )));
+    }
+    let html = resp.text().await.unwrap_or_default();
+    extract_csrf(&html).ok_or_else(|| {
+        Error::Upstream("Qoder 网页页面里没有找到 CSRF 令牌，请重新登录网页账号".into())
+    })
+}
+
+/// 网页当前登录账号的信息，用于身份比对与提示。
+///
+/// 网页登录态失效时返回 `Error::Auth`；其他异常返回 `Ok(None)`，不阻断保存。
+pub async fn web_user_info(cookie: &str, csrf: Option<&str>) -> Result<Option<WebUser>> {
+    let client = http::build_client(None)?;
+    let mut rb = client
+        .get(format!("{WEB_BASE}{WEB_ME_PATH}"))
+        .header("Cookie", cookie)
+        .header("Accept", "application/json")
+        .header("X-Requested-With", "XMLHttpRequest")
+        .header("User-Agent", WEB_UA);
+    if let Some(csrf) = csrf.map(str::trim).filter(|s| !s.is_empty()) {
+        rb = rb.header("X-CSRF-TOKEN", csrf);
+    }
+    let resp = rb.send().await?;
+    let status = resp.status().as_u16();
+    if status == 401 || status == 403 {
+        return Err(Error::Auth(
+            "Qoder 网页登录态已失效，请重新登录网页账号".into(),
+        ));
+    }
+    if !resp.status().is_success() {
+        return Ok(None);
+    }
+    let body: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+    let data = body
+        .get("data")
+        .filter(|d| d.is_object())
+        .unwrap_or(&body);
+    let keys_uid = ["id", "user_id", "userId", "uid", "sub"];
+    let keys_name = [
+        "name",
+        "nickname",
+        "nickName",
+        "displayName",
+        "username",
+        "email",
+    ];
+    let uid = http::pick_str(data, &keys_uid).or_else(|| http::pick_str(&body, &keys_uid));
+    let name = http::pick_str(data, &keys_name).or_else(|| http::pick_str(&body, &keys_name));
+    if uid.is_none() && name.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(WebUser { name, uid }))
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -785,6 +1275,93 @@ mod tests {
             Some("dt-wrapped")
         );
         assert!(parse_token_body(&json!({ "message": "waiting" }), "").is_none());
+    }
+
+    #[test]
+    fn heatmap_rows_become_daily_usage() {
+        let body = json!({
+            "items": [
+                { "date": "2026-11-20", "value": 0 },
+                { "date": "2026-11-25", "value": 29.95 },
+                { "date": "2026-11-27", "value": 18.8 },
+                { "date": "2026-12-02", "value": 5 }
+            ]
+        });
+        let from = chrono::NaiveDate::from_ymd_opt(2026, 11, 20).unwrap();
+        let to = chrono::NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
+        let rows = parse_heatmap(&body, from, to);
+        assert_eq!(rows.len(), 2, "0 与范围外都要过滤");
+        assert_eq!(rows[0].title, "官方每日消耗");
+        assert_eq!(rows[0].time_text.as_deref(), Some("2026-11-25"));
+        assert!((rows[0].delta + 29.95).abs() < 1e-9);
+        assert_eq!(rows[0].kind, "usage");
+        assert_eq!(rows[0].source, "official");
+    }
+
+    #[test]
+    fn web_usage_parses_rows_and_pagination() {
+        let body = json!({
+            "data": [
+                {
+                    "begin_at": 1_795_000_000_000i64,
+                    "credits": 12.5,
+                    "model_category": "advanced",
+                    "kind": "chat",
+                    "operation": "agent",
+                    "source": "IDE",
+                    "aggregation_id": "agg-1"
+                },
+                { "begin_at": 1_795_000_000_000i64, "credits": 0, "kind": "chat" }
+            ],
+            "page_result": { "next_page": 2, "total_size": 30 }
+        });
+        let (items, total, more) = parse_web_usage(&body, 1);
+        assert_eq!(items.len(), 1, "0 消耗行忽略");
+        assert_eq!(total, 30);
+        assert!(more);
+        assert_eq!(items[0].id, "qoder-agg-1");
+        assert!((items[0].delta + 12.5).abs() < 1e-9);
+        assert_eq!(items[0].title, "advanced");
+        assert!(items[0]
+            .detail
+            .as_deref()
+            .unwrap_or_default()
+            .contains("chat"));
+    }
+
+    #[test]
+    fn web_grants_keep_positive_amounts_only() {
+        let body = json!({
+            "quota_histories": [
+                { "effective_at": 1_795_000_000_000i64, "change_amount": 100, "description": "每日签到" },
+                { "effective_at": 1_795_000_000_000i64, "change_amount": -20, "description": "过期" }
+            ]
+        });
+        let rows = parse_web_grants(&body);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title, "每日签到");
+        assert_eq!(rows[0].kind, "grant");
+        assert_eq!(rows[0].source, "official");
+        assert!((rows[0].delta - 100.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn extracts_csrf_from_account_page() {
+        assert_eq!(
+            extract_csrf("window.csrfToken = 'abc123';\nwindow.env='cn';").as_deref(),
+            Some("abc123")
+        );
+        assert_eq!(extract_csrf("window.csrfToken=\"x\";").as_deref(), Some("x"));
+        assert!(extract_csrf("no token here").is_none());
+    }
+
+    #[test]
+    fn ist_millis_uses_utc8_day_bounds() {
+        let d = chrono::NaiveDate::from_ymd_opt(2026, 11, 25).unwrap();
+        let start = ist_millis(d, false);
+        let end = ist_millis(d, true);
+        assert_eq!(end - start, 86_400_000 - 1);
+        assert_eq!(start.rem_euclid(86_400_000), 16 * 3600 * 1000);
     }
 
     #[test]

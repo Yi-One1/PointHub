@@ -1,11 +1,16 @@
 //! 软件内网页登录：打开平台官网，等登录完成后读取网页会话 Cookie。
 //!
-//! 网页版把登录态放在 HttpOnly 的 `sessionid` Cookie 里，IDE 令牌读不到官方明细。
-//! 这里用一个独立 WebView 打开官网，轮询读取该窗口的 Cookie，
-//! 拿到 `sessionid` 后只把 Cookie 写进当前账号的加密凭据仓（不新建账号）。
+//! 网页版把登录态放在 HttpOnly Cookie 里，IDE 令牌读不到完整的官方明细。
+//! 这里用一个独立 WebView 打开官网，轮询读取该窗口的 Cookie：
+//!
+//! - Trae：需要 `sessionid` + `uid_tt`，再用明细接口确认真正登录；
+//! - Qoder：读取 `qoder.com.cn` 的 Cookie 与页面里的 `window.csrfToken`，
+//!   用网页明细接口确认真正登录。
+//!
+//! 拿到有效会话后只把凭据写进当前账号的加密凭据仓（不新建账号）。
 //!
 //! 注意：
-//! - Cookie 绝不写日志，也不回传前端；
+//! - Cookie / CSRF 绝不写日志，也不回传前端；
 //! - 用户关闭窗口或超时都发一条失败事件，界面据此恢复按钮；
 //! - 读 Cookie 必须放在异步任务里（Windows 上同步读会死锁）。
 
@@ -18,8 +23,6 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 /// 登录窗口的固定 id：同一时间只允许一个，避免多个窗口互相覆盖 Cookie。
 const WINDOW: &str = "web-login";
-/// 直接打开登录页，避免用户还要在官网右上角找一次「登录」。
-const LOGIN_URL: &str = "https://www.trae.cn/login";
 const POLL_EVERY: Duration = Duration::from_millis(1500);
 const DEADLINE: Duration = Duration::from_secs(300);
 
@@ -29,6 +32,33 @@ struct WebLoginEvent {
     account_id: String,
     ok: bool,
     message: String,
+}
+
+/// 各平台的网页登录入口。
+struct WebLoginConfig {
+    /// 直接打开登录页/账号页，避免用户还要在官网里找一次「登录」。
+    login_url: &'static str,
+    /// Cookie 域名里必须包含的片段。
+    domain_marker: &'static str,
+    /// 窗口标题与提示里用的平台名。
+    name: &'static str,
+}
+
+fn config_for(vendor: Vendor) -> Option<WebLoginConfig> {
+    match vendor {
+        Vendor::TraeCn => Some(WebLoginConfig {
+            login_url: "https://www.trae.cn/login",
+            domain_marker: "trae.cn",
+            name: "Trae",
+        }),
+        Vendor::QoderCn => Some(WebLoginConfig {
+            // 未登录时会自动跳到 SSO，登录后回到账号用量页。
+            login_url: "https://qoder.com.cn/account/usage",
+            domain_marker: "qoder.com.cn",
+            name: "Qoder",
+        }),
+        _ => None,
+    }
 }
 
 fn announce(app: &AppHandle, account_id: &str, ok: bool, message: &str) {
@@ -60,37 +90,38 @@ pub async fn web_login(
             .cloned()
             .ok_or_else(|| format!("账号不存在：{account_id}"))?
     };
-    if account.vendor != Vendor::TraeCn {
-        return Err("目前只支持 Trae 网页登录读取官方明细".into());
-    }
+    let config = config_for(account.vendor)
+        .ok_or_else(|| "该平台暂不支持网页登录读取官方明细".to_string())?;
 
     #[cfg(desktop)]
     {
-        start(app, account)
+        start(app, account, config)
     }
     #[cfg(mobile)]
     {
-        let _ = (app, account);
+        let _ = (app, account, config);
         Err("手机端暂不支持网页登录读取明细，请在电脑上操作".into())
     }
 }
 
 #[cfg(desktop)]
-fn start(app: AppHandle, account: Account) -> Result<(), String> {
+fn start(app: AppHandle, account: Account, config: WebLoginConfig) -> Result<(), String> {
     use tauri::{WebviewUrl, WebviewWindowBuilder};
 
     let account_id = account.id.clone();
     let label = account.label.clone();
+    let vendor = account.vendor;
 
     // 上一次没关的窗口先关掉，保证 Cookie 来自这一次登录。
     if let Some(old) = app.get_webview_window(WINDOW) {
         let _ = old.close();
     }
-    let url: tauri::Url = LOGIN_URL
+    let url: tauri::Url = config
+        .login_url
         .parse()
         .map_err(|e| format!("登录地址不合法：{e}"))?;
     let window = WebviewWindowBuilder::new(&app, WINDOW, WebviewUrl::External(url.clone()))
-        .title(format!("登录 Trae · {label}"))
+        .title(format!("登录 {} · {label}", config.name))
         .inner_size(1120.0, 780.0)
         .min_inner_size(860.0, 600.0)
         .center()
@@ -106,7 +137,10 @@ fn start(app: AppHandle, account: Account) -> Result<(), String> {
         crate::login::logln(&app, &format!("打开登录页失败：{e}"));
     }
 
-    crate::login::logln(&app, "已打开 Trae 网页登录窗口，等待登录完成");
+    crate::login::logln(
+        &app,
+        &format!("已打开 {} 网页登录窗口，等待登录完成", config.name),
+    );
 
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -132,46 +166,71 @@ fn start(app: AppHandle, account: Account) -> Result<(), String> {
                 Ok(v) => v,
                 Err(_) => continue,
             };
-            let Some(cookie) = cookie_header(&cookies) else {
+            let cookie = match vendor {
+                // Trae 只看 sessionid 不够：登录页刚打开时会有匿名会话，
+                // 必须等 `uid_tt` 下发才算真正登录。
+                Vendor::TraeCn => trae_cookie_header(&cookies),
+                _ => cookie_header(&cookies, config.domain_marker),
+            };
+            let Some(cookie) = cookie else {
                 continue;
             };
 
-            // 只看 `sessionid` 不够：登录页刚打开时会有匿名会话。先拿它查一次明细，
-            // 只有接口认可（200）才保存；401/1001 说明还没真正登录完，继续等。
+            // Qoder 的网页接口还要求 CSRF；没有它 Cookie 会被网关直接拒绝。
+            let csrf = match vendor {
+                Vendor::QoderCn => match ph_providers::qoder::web_csrf(&cookie).await {
+                    Ok(v) => Some(v),
+                    Err(_) => continue,
+                },
+                _ => None,
+            };
+
+            // 先拿当前时间范围查一次明细，只有接口认可（200）才保存；
+            // 401/1001 说明还没真正登录完，继续等。
             let candidate = Credential {
                 cookie: Some(cookie.clone()),
+                web_csrf: csrf.clone(),
                 ..Default::default()
             };
             let today = chrono::Local::now().date_naive();
             let from = today - chrono::Duration::days(6);
-            if let Err(Error::Auth(_)) =
-                provider_for(Vendor::TraeCn)
-                    .usage_page(&account, &candidate, from, today, 1, 10)
-                    .await
+            if let Err(Error::Auth(_)) = provider_for(vendor)
+                .usage_page(&account, &candidate, from, today, 1, 10)
+                .await
             {
                 continue;
             }
 
-            // 仪表盘 SSR 里有网页账号昵称，用它和导入账号的昵称比对；
-            // 拿不到就退回 uid 比对，不阻塞保存登录态。
-            let web_user = ph_providers::trae::web_user_info(&cookie)
+            // 网页账号昵称用于提示；唯一 id 用于和导入账号比对，不阻塞保存。
+            let (web_name, web_uid) = match vendor {
+                Vendor::TraeCn => match ph_providers::trae::web_user_info(&cookie).await {
+                    Ok(Some(u)) => (u.name, u.uid),
+                    _ => (None, None),
+                },
+                Vendor::QoderCn => match ph_providers::qoder::web_user_info(
+                    &cookie,
+                    csrf.as_deref(),
+                )
                 .await
-                .ok()
-                .flatten();
-            let (web_name, web_uid) = match web_user {
-                Some(u) => (u.name, u.uid),
-                None => (None, None),
+                {
+                    Ok(Some(u)) => (u.name, u.uid),
+                    _ => (None, None),
+                },
+                _ => (None, None),
             };
             let shown_name = web_name.clone();
 
             let saved = {
                 let state = handle.state::<SharedState>();
                 let mut engine = state.engine.lock().await;
-                engine.set_web_cookie(&account_id, cookie, web_name, web_uid)
+                engine.set_web_cookie(&account_id, cookie, web_name, web_uid, csrf)
             };
             match saved {
                 Ok(matches) => {
-                    crate::login::logln(&handle, "已保存 Trae 网页登录态");
+                    crate::login::logln(
+                        &handle,
+                        &format!("已保存 {} 网页登录态", config.name),
+                    );
                     let message = match matches {
                         Some(true) => match shown_name {
                             Some(name) => format!("网页登录成功，网页账号「{name}」与导入账号一致"),
@@ -211,11 +270,30 @@ fn start(app: AppHandle, account: Account) -> Result<(), String> {
     Ok(())
 }
 
-/// 从窗口 Cookie 里拼出请求头；没有登录会话（`sessionid`）时返回 None。
-///
-/// 只取 Trae 域下的 Cookie，避免把埋点/安全 SDK 的无关 Cookie 一起发出去。
+/// 从窗口 Cookie 里拼出请求头；没有该域名下的 Cookie 时返回 None。
 #[cfg(desktop)]
-fn cookie_header(cookies: &[tauri::webview::Cookie<'static>]) -> Option<String> {
+fn cookie_header(cookies: &[tauri::webview::Cookie<'static>], domain_marker: &str) -> Option<String> {
+    let mut parts = Vec::new();
+    for c in cookies {
+        if let Some(domain) = c.domain() {
+            if !domain.to_ascii_lowercase().contains(domain_marker) {
+                continue;
+            }
+        }
+        let name = c.name();
+        if name.is_empty() {
+            continue;
+        }
+        parts.push(format!("{name}={}", c.value()));
+    }
+    (!parts.is_empty()).then(|| parts.join("; "))
+}
+
+/// Trae 专用：必须同时看到会话与登录后才下发的 `uid_tt`。
+///
+/// 只看 `sessionid` 会把登录页刚打开时的匿名会话一起保存进账号。
+#[cfg(desktop)]
+fn trae_cookie_header(cookies: &[tauri::webview::Cookie<'static>]) -> Option<String> {
     let mut has_session = false;
     let mut has_user = false;
     let mut parts = Vec::new();
@@ -232,8 +310,6 @@ fn cookie_header(cookies: &[tauri::webview::Cookie<'static>]) -> Option<String> 
         if name == "sessionid" || name == "sessionid_ss" {
             has_session = true;
         }
-        // `uid_tt` 只在真正登录成功后才会下发；登录页刚打开时的匿名 sessionid
-        // 没有它，看到 sessionid 就保存会把未登录态写进账号。
         if name == "uid_tt" || name == "uid_tt_ss" || name == "sid_tt" {
             has_user = true;
         }
@@ -267,7 +343,7 @@ mod tests {
             cookie("_ga", "track", ".google.com"),
         ];
         assert_eq!(
-            cookie_header(&cookies).as_deref(),
+            trae_cookie_header(&cookies).as_deref(),
             Some("sessionid=abc; sid_tt=def")
         );
     }
@@ -275,7 +351,21 @@ mod tests {
     #[test]
     fn requires_session_cookie() {
         let cookies = vec![cookie("_ga", "track", ".trae.cn")];
-        assert!(cookie_header(&cookies).is_none());
-        assert!(cookie_header(&[]).is_none());
+        assert!(trae_cookie_header(&cookies).is_none());
+        assert!(trae_cookie_header(&[]).is_none());
+    }
+
+    #[test]
+    fn joins_qoder_cookies_by_domain() {
+        let cookies = vec![
+            cookie("qoder_session", "abc", ".qoder.com.cn"),
+            cookie("cna", "track", ".aliyun.com"),
+        ];
+        assert_eq!(
+            cookie_header(&cookies, "qoder.com.cn").as_deref(),
+            Some("qoder_session=abc")
+        );
+        assert!(cookie_header(&cookies, "qoder.com.cn").is_some());
+        assert!(cookie_header(&[], "qoder.com.cn").is_none());
     }
 }

@@ -180,6 +180,8 @@ export interface UsagePage {
   official: boolean;
   /** 网页登录账号与导入账号不一致；有官方记录时也要保留「重新登录」入口 */
   identity_mismatch?: boolean;
+  /** 官方明细只有每日合计（Qoder 未登录网页时） */
+  daily_aggregate?: boolean;
   /** 所选时间范围内的消耗合计（正数） */
   spent: number;
   /** 所选时间范围内的获得合计（正数，通常来自本机签到） */

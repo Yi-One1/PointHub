@@ -92,11 +92,11 @@ pub struct Engine {
     accounts: Vec<Account>,
     /// 本机身份。双端同步与执行端判定都以它为准。
     device: DeviceInfo,
-    /// 明细页的会话内行缓存：`账号|起|止 -> (抓取时刻, 官方明细行)`。
+    /// 明细页的会话内行缓存：`账号|起|止 -> (抓取时刻, 官方明细行, 是否每日合计)`。
     ///
     /// 分页 10/50/100 条只切内存里的同一份数据，避免每翻一页都重新拉全量；
     /// 只放内存，不落盘，退出即清。
-    usage_rows: HashMap<String, (i64, Vec<UsageItem>)>,
+    usage_rows: HashMap<String, (i64, Vec<UsageItem>, bool)>,
 }
 
 /// 设备类型：安卓壳编译出来就是 `android`，其余按 `pc` 处理。
@@ -123,7 +123,7 @@ fn uid_tail(uid: &str) -> String {
     chars[chars.len() - n..].iter().collect()
 }
 
-fn trae_identity_note(cred: &Credential, nickname: Option<&str>) -> Option<String> {
+fn web_identity_note(cred: &Credential, nickname: Option<&str>) -> Option<String> {
     // 唯一依据：网页 GetUserInfo 的 UserID 与导入账号的 platform_uid。
     // 昵称只用于让人看懂提示，不参与判断。
     let web = cred.web_uid.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
@@ -883,6 +883,7 @@ impl Engine {
                     cred.cookie = old.cookie.clone();
                     cred.web_name = old.web_name.clone();
                     cred.web_uid = old.web_uid.clone();
+                    cred.web_csrf = old.web_csrf.clone();
                 }
             }
         }
@@ -1081,7 +1082,7 @@ impl Engine {
             .ok_or_else(|| Error::Auth("该账号还没有导入凭据".into()))?;
         // 旧版本保存的网页登录态没有 web_name；这里补一次，用户不必为了
         // 触发身份识别而重新登录。成功后写回凭据仓，避免每次明细都查。
-        if account.vendor == Vendor::TraeCn
+        if matches!(account.vendor, Vendor::TraeCn | Vendor::QoderCn)
             && (stored.web_name.is_none() || stored.web_uid.is_none())
         {
             if let Some(cookie) = stored
@@ -1090,9 +1091,24 @@ impl Engine {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
-                if let Ok(Some(user)) = ph_providers::trae::web_user_info(cookie).await {
-                    stored.web_name = user.name;
-                    stored.web_uid = user.uid;
+                let user: Option<(Option<String>, Option<String>)> = match account.vendor {
+                    Vendor::TraeCn => ph_providers::trae::web_user_info(cookie)
+                        .await
+                        .ok()
+                        .flatten()
+                        .map(|u| (u.name, u.uid)),
+                    Vendor::QoderCn => {
+                        ph_providers::qoder::web_user_info(cookie, stored.web_csrf.as_deref())
+                            .await
+                            .ok()
+                            .flatten()
+                            .map(|u| (u.name, u.uid))
+                    }
+                    _ => None,
+                };
+                if let Some((name, uid)) = user {
+                    stored.web_name = name;
+                    stored.web_uid = uid;
                     self.vault.put(account_id, stored.clone());
                     let _ = self.vault.flush();
                 }
@@ -1106,6 +1122,7 @@ impl Engine {
         let mut note = None;
         let mut official_rows: Vec<UsageItem> = Vec::new();
         let mut official_ok = false;
+        let mut daily_aggregate = false;
 
         if cap.usage && provider.usage_ready(&stored) {
             let mut cred = stored.clone();
@@ -1129,22 +1146,24 @@ impl Engine {
                 } else {
                     self.usage_rows
                         .get(&key)
-                        .filter(|(t, _)| now - *t < 60)
-                        .map(|(_, rows)| rows.clone())
+                        .filter(|(t, _, _)| now - *t < 60)
+                        .map(|(_, rows, daily)| (rows.clone(), *daily))
                 };
                 match cached {
-                    Some(rows) => {
+                    Some((rows, daily)) => {
                         official_ok = true;
                         official_rows = rows;
+                        daily_aggregate = daily;
                     }
                     None => match self.fetch_usage_rows(&account, &cred, from, to).await {
-                        Ok(rows) => {
+                        Ok((rows, daily)) => {
                             if self.usage_rows.len() > 8 {
                                 self.usage_rows.clear();
                             }
-                            self.usage_rows.insert(key, (now, rows.clone()));
+                            self.usage_rows.insert(key, (now, rows.clone(), daily));
                             official_ok = true;
                             official_rows = rows;
+                            daily_aggregate = daily;
                         }
                         Err(e) => {
                             if matches!(e, Error::Auth(_)) {
@@ -1180,11 +1199,11 @@ impl Engine {
             note = Some("该平台官方明细尚未接入，以下为本机签到记录".into());
         }
 
-        // 网页登录态可能属于另一个 Trae 账号：登错号时接口会返回 0 条，
-        // 看起来像「没有明细」。这里把身份不一致直接写进提示，用户能立刻换号。
+        // 网页登录态可能属于另一个账号：登错号时接口返回的是别人的数据。
+        // 这里把身份不一致直接写进提示，用户能立刻换号。
         let mut identity_mismatch = false;
-        if account.vendor == Vendor::TraeCn {
-            if let Some(msg) = trae_identity_note(&stored, account.nickname.as_deref()) {
+        if matches!(account.vendor, Vendor::TraeCn | Vendor::QoderCn) {
+            if let Some(msg) = web_identity_note(&stored, account.nickname.as_deref()) {
                 identity_mismatch = true;
                 note = Some(match note {
                     Some(n) => format!("{msg}；{n}"),
@@ -1230,13 +1249,14 @@ impl Engine {
             has_more: end < total,
             official: official_ok,
             identity_mismatch,
+            daily_aggregate,
             spent,
             gained,
             note,
         })
     }
 
-    /// 保存网页登录态（目前只有 Trae 的官方明细用得到）。
+    /// 保存网页登录态（Trae / Qoder 的官方明细用得到）。
     ///
     /// Cookie 只写进加密凭据仓，不落日志；同时清掉该账号的明细行缓存，
     /// 让下一次打开明细立刻改用官方数据，而不是继续显示降级结果。
@@ -1246,6 +1266,7 @@ impl Engine {
         cookie: String,
         web_name: Option<String>,
         web_uid: Option<String>,
+        web_csrf: Option<String>,
     ) -> Result<Option<bool>> {
         if !self.accounts.iter().any(|a| a.id == account_id) {
             return Err(Error::NotFound(format!("账号 {account_id}")));
@@ -1270,6 +1291,7 @@ impl Engine {
         cred.cookie = Some(cookie);
         cred.web_name = web_name;
         cred.web_uid = web_uid;
+        cred.web_csrf = web_csrf;
         self.vault.put(account_id, cred);
         self.vault.flush()?;
         let prefix = format!("{account_id}|");
@@ -1277,27 +1299,29 @@ impl Engine {
         Ok(matches)
     }
 
-    /// 取回区间内全部官方明细行（自动翻页）。
+    /// 取回区间内全部官方明细行（自动翻页）；同时告诉调用方是否只是每日合计。
     async fn fetch_usage_rows(
         &self,
         account: &Account,
         cred: &Credential,
         from: chrono::NaiveDate,
         to: chrono::NaiveDate,
-    ) -> Result<Vec<UsageItem>> {
+    ) -> Result<(Vec<UsageItem>, bool)> {
         let provider = provider_for(account.vendor);
         let mut rows = Vec::new();
+        let mut daily_aggregate = false;
         let mut page = 1u32;
         loop {
             let p = provider.usage_page(account, cred, from, to, page, 200).await?;
             let more = p.has_more;
+            daily_aggregate |= p.daily_aggregate;
             rows.extend(p.items);
             if !more || page >= 20 {
                 break;
             }
             page += 1;
         }
-        Ok(rows)
+        Ok((rows, daily_aggregate))
     }
 
     /// 本机签到流水转成「获得」明细行，用于官方明细缺失时的兜底。
@@ -3779,19 +3803,19 @@ mod tests {
         cred.web_uid = Some("1234".into());
         // 同名同 id：一致
         cred.web_name = Some("Alice".into());
-        assert!(trae_identity_note(&cred, Some("Alice")).is_none());
+        assert!(web_identity_note(&cred, Some("Alice")).is_none());
 
         // 同名但 id 不同：仍要判为不一致
         cred.web_uid = Some("9999".into());
-        assert!(trae_identity_note(&cred, Some("Alice")).is_some());
+        assert!(web_identity_note(&cred, Some("Alice")).is_some());
 
         // 不同名但 id 相同：以 id 为准，不误报
         cred.web_uid = Some("1234".into());
-        assert!(trae_identity_note(&cred, Some("Bob")).is_none());
+        assert!(web_identity_note(&cred, Some("Bob")).is_none());
 
         // 没有网页 id 时不下结论
         cred.web_uid = None;
-        assert!(trae_identity_note(&cred, Some("Bob")).is_none());
+        assert!(web_identity_note(&cred, Some("Bob")).is_none());
     }
 
 }

@@ -35,6 +35,10 @@ const TRAVEL_BASE: &str = "https://www.workbuddy.cn";
 const SUMMARY_PATH: &str = "/billing/meter/get-user-resource-summary";
 /// 官方消耗明细（与官网「积分明细」同口径，需 X-Client-Platform 头）。
 const USAGE_PATH: &str = "/billing/meter/get-user-request-usage";
+/// 免费积分包：活动 / 礼包 / 额外赠送等发放记录（平台没有逐笔发放接口）。
+const FREE_PACKAGES_PATH: &str = "/billing/meter/get-user-resource-free-packages";
+/// 每日免费额度：每天刷新，不是一笔发放，列出来会天天重复。
+const DAILY_FREE_CODE: &str = "TCACA_code_001_PqouKr6QWV";
 
 pub struct WorkBuddyProvider {
     client: reqwest::Client,
@@ -155,6 +159,140 @@ pub(crate) fn parse_usage_page(body: &Value, page: u32, page_size: u32) -> Resul
         gained: 0.0,
         note: None,
     })
+}
+
+/// 免费积分包 → 官方发放行。
+///
+/// 字段来自客户端同款接口：`PackageName` / `PackageCode` / `CapacitySizePrecise`
+/// （没有时用 `CycleCapacitySizePrecise`）/ `DeductionStartTime` / `CycleStartTime`。
+fn parse_package_grants(
+    rows: &[Value],
+    from: chrono::NaiveDate,
+    to: chrono::NaiveDate,
+) -> Vec<UsageItem> {
+    rows.iter()
+        .filter_map(|row| {
+            let code = row
+                .get("PackageCode")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim();
+            if code == DAILY_FREE_CODE {
+                return None;
+            }
+            let start_ms = row
+                .get("DeductionStartTime")
+                .and_then(|v| parse_billing_ms(Some(v)))
+                .or_else(|| {
+                    row.get("CycleStartTime")
+                        .and_then(|v| parse_billing_ms(Some(v)))
+                })?;
+            let at = start_ms / 1000;
+            let date = chrono::DateTime::from_timestamp(at, 0)
+                .map(|d| d.with_timezone(&chrono::Local).date_naive())
+                .unwrap_or(from);
+            if date < from || date > to {
+                return None;
+            }
+            let total = package_total(row);
+            if total <= 0.0 {
+                return None;
+            }
+            let title = row
+                .get("PackageName")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| package_title(code).to_string());
+            let id = row
+                .get("ResourceId")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.trim().to_string())
+                .unwrap_or_else(|| format!("{start_ms}-{}", code));
+            Some(UsageItem {
+                id: format!("wb-grant-{id}"),
+                at: Some(at),
+                time_text: Some(
+                    chrono::DateTime::from_timestamp(at, 0)
+                        .map(|d| {
+                            d.with_timezone(&chrono::Local)
+                                .format("%Y-%m-%d %H:%M:%S")
+                                .to_string()
+                        })
+                        .unwrap_or_default(),
+                ),
+                delta: total,
+                kind: "grant".into(),
+                title,
+                detail: None,
+                source: "official".into(),
+            })
+        })
+        .collect()
+}
+
+fn package_total(row: &Value) -> f64 {
+    let precise = f64_of(row.get("CapacitySizePrecise"));
+    if precise > 0.0 {
+        precise
+    } else {
+        f64_of(row.get("CycleCapacitySizePrecise"))
+    }
+}
+
+fn f64_of(v: Option<&Value>) -> f64 {
+    v.and_then(|x| {
+        x.as_f64()
+            .or_else(|| x.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
+    })
+    .unwrap_or(0.0)
+}
+
+/// 毫秒/秒数字或 ISO 时间字符串 → epoch 毫秒。
+fn parse_billing_ms(v: Option<&Value>) -> Option<i64> {
+    let v = v?;
+    if let Some(n) = v.as_i64() {
+        return Some(if n > 1_000_000_000_000 { n } else { n * 1000 });
+    }
+    let s = v.as_str()?.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if s.chars().all(|c| c.is_ascii_digit()) {
+        let n: i64 = s.parse().ok()?;
+        return Some(if n > 1_000_000_000_000 { n } else { n * 1000 });
+    }
+    use chrono::TimeZone as _;
+    for fmt in ["%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d"] {
+        if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(s, fmt) {
+            return chrono::Local
+                .from_local_datetime(&dt)
+                .single()
+                .map(|d| d.timestamp_millis());
+        }
+        if let Ok(d) = chrono::NaiveDate::parse_from_str(s, fmt) {
+            return d
+                .and_hms_opt(0, 0, 0)
+                .and_then(|t| chrono::Local.from_local_datetime(&t).single())
+                .map(|dt| dt.timestamp_millis());
+        }
+    }
+    None
+}
+
+/// 包代码 → 中文名；优先用接口返回的 `PackageName`。
+fn package_title(code: &str) -> &'static str {
+    match code {
+        "TCACA_code_006_DbXS0lrypC" => "礼包奖励",
+        "TCACA_code_007_nzdH5h4Nl0" => "活动积分",
+        "TCACA_code_009_0XmEQc2xOf" => "额外赠送",
+        "TCACA_code_028_NtpWi0jzXs" => "限时奖励",
+        "TCACA_code_029_6wCGEWquYy" => "限时奖励",
+        c if c.starts_with("TCACA_code_030") => "限时奖励",
+        _ => "WorkBuddy 发放",
+    }
 }
 
 fn parse_usage_row(row: &Value, page: u32, page_size: u32, index: usize) -> UsageItem {
@@ -585,6 +723,57 @@ impl Provider for WorkBuddyProvider {
         parse_usage_page(&body, page, page_size)
     }
 
+    /// 官方发放记录：读免费积分包（活动 / 礼包 / 额外赠送）。
+    ///
+    /// 平台没有逐笔发放历史，这里用当前仍有效的积分包近似：
+    /// 每个包按起始时间出一行，金额取包的总额度。每日免费额度会每天刷新，
+    /// 单独排除，避免同一份额度每天重复出现。
+    async fn usage_grants(
+        &self,
+        _account: &Account,
+        cred: &Credential,
+        from: chrono::NaiveDate,
+        to: chrono::NaiveDate,
+    ) -> Result<Vec<UsageItem>> {
+        let mut cred = cred.clone();
+        self.ensure_token(&mut cred).await?;
+        let base = Self::signin_base(&cred);
+        let token = cred.access_token.clone().unwrap_or_default();
+        let mut rb = self
+            .client
+            .post(format!("{base}{FREE_PACKAGES_PATH}"))
+            .bearer_auth(token)
+            .header("accept", "application/json")
+            .header("accept-language", "zh-CN")
+            .header("X-Client-Platform", "workbuddy");
+        if let Some(uid) = crate::identity::platform_uid(&cred) {
+            rb = rb.header("X-User-Id", uid);
+        }
+        if let Some(domain) = cred.domain.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            rb = rb.header("X-Domain", domain);
+        }
+        let resp = with_ua(rb, &cred)
+            .json(&json!({
+                "PageNumber": 1,
+                "PageSize": 100,
+                "OnlyValidPeriod": true,
+                "IsDisplayTotalInfo": true,
+            }))
+            .send()
+            .await?;
+        let status = resp.status().as_u16();
+        let body: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+        if let Some(e) = http::map_status(status, &body) {
+            return Err(e);
+        }
+        let rows = body
+            .pointer("/data/Accounts")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        Ok(parse_package_grants(&rows, from, to))
+    }
+
     async fn travel(
         &self,
         _account: &Account,
@@ -808,6 +997,52 @@ mod tests {
         assert!(page.items[0].at.is_some(), "时间文本应能解析成 epoch");
         assert_eq!(page.items[1].delta, 0.0);
         assert!(!page.items[1].id.is_empty(), "缺 requestId 时也要有兜底 id");
+    }
+
+    #[test]
+    fn package_grants_skip_daily_free_and_out_of_range() {
+        let rows = vec![
+            json!({
+                "ResourceId": "r1",
+                "PackageCode": "TCACA_code_007_nzdH5h4Nl0",
+                "PackageName": "",
+                "CapacitySizePrecise": 500,
+                "DeductionStartTime": "2026-11-25 10:00:00"
+            }),
+            // 每日免费额度：每天刷新，不能当发放
+            json!({
+                "ResourceId": "r2",
+                "PackageCode": DAILY_FREE_CODE,
+                "CapacitySizePrecise": 100,
+                "DeductionStartTime": "2026-11-25 00:00:00"
+            }),
+            // 范围外
+            json!({
+                "ResourceId": "r3",
+                "PackageCode": "TCACA_code_007_nzdH5h4Nl0",
+                "CapacitySizePrecise": 300,
+                "DeductionStartTime": "2026-10-01 10:00:00"
+            }),
+            // 没有 CapacitySizePrecise 时用 CycleCapacitySizePrecise；优先用包名
+            json!({
+                "ResourceId": "r4",
+                "PackageCode": "TCACA_code_006_DbXS0lrypC",
+                "PackageName": "新人礼包",
+                "CapacitySizePrecise": 0,
+                "CycleCapacitySizePrecise": 200,
+                "DeductionStartTime": "2026-11-26 09:00:00"
+            }),
+        ];
+        let from = chrono::NaiveDate::from_ymd_opt(2026, 11, 20).unwrap();
+        let to = chrono::NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
+        let grants = parse_package_grants(&rows, from, to);
+        assert_eq!(grants.len(), 2);
+        assert_eq!(grants[0].title, "活动积分");
+        assert!((grants[0].delta - 500.0).abs() < 1e-9);
+        assert_eq!(grants[0].kind, "grant");
+        assert_eq!(grants[0].source, "official");
+        assert_eq!(grants[1].title, "新人礼包");
+        assert!((grants[1].delta - 200.0).abs() < 1e-9);
     }
 
     #[test]

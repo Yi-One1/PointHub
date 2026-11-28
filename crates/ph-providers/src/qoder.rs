@@ -1061,11 +1061,22 @@ fn parse_web_usage(body: &Value, page: u32) -> (Vec<UsageItem>, usize, bool) {
             .clone()
             .or_else(|| kind.clone())
             .unwrap_or_else(|| "Qoder 对话".into());
+        // 官方没有对话标题，只有客户端 / 操作 / 类型这些元信息。
+        // 用中文标签明确写出来，避免看起来像对话内容。
         let mut parts: Vec<String> = Vec::new();
-        for v in [kind, operation, source].into_iter().flatten() {
-            let v = v.trim().to_string();
-            if !v.is_empty() && !parts.contains(&v) {
-                parts.push(v);
+        if let Some(source) = source.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            parts.push(format!("客户端：{}", localize_qoder_source(source)));
+        }
+        if let Some(op) = operation.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            parts.push(format!("操作：{}", localize_qoder_operation(op)));
+        }
+        if let Some(k) = kind.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            // 操作与类型经常是同一个词，重复时只保留操作。
+            let same = operation
+                .as_deref()
+                .is_some_and(|op| op.eq_ignore_ascii_case(k));
+            if !same {
+                parts.push(format!("类型：{}", localize_qoder_operation(k)));
             }
         }
         let id = http::pick_str(row, &["aggregation_id", "session_id", "id"])
@@ -1100,6 +1111,9 @@ fn parse_web_grants(body: &Value) -> Vec<UsageItem> {
             }
             let at = epoch_sec(row.get("effective_at"));
             let description = http::pick_str(row, &["description", "title", "reason"])
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .map(|s| localize_grant(&s))
                 .unwrap_or_else(|| "Qoder 发放".into());
             Some(UsageItem {
                 id: format!("qoder-grant-{}-{i}", at.unwrap_or(0)),
@@ -1113,6 +1127,69 @@ fn parse_web_grants(body: &Value) -> Vec<UsageItem> {
             })
         })
         .collect()
+}
+
+/// 官方返回值里的英文客户端名转成界面能看懂的中文/通用名。
+fn localize_qoder_source(v: &str) -> String {
+    let key = v.trim().to_ascii_lowercase().replace([' ', '-'], "_");
+    match key.as_str() {
+        "vscode" | "vscode_extension" | "vs_code" => "VS Code".into(),
+        "jetbrains" | "jetbrains_ide" => "JetBrains".into(),
+        "cli" | "qoder_cli" => "命令行".into(),
+        "web" | "web_ide" => "网页".into(),
+        "ide" => "IDE".into(),
+        _ => v.trim().to_string(),
+    }
+}
+
+/// 操作 / 类型的中文名；认不出来的保留原值，避免瞎猜。
+fn localize_qoder_operation(v: &str) -> String {
+    let key = v.trim().to_ascii_lowercase().replace([' ', '-'], "_");
+    match key.as_str() {
+        "chat" => "对话".into(),
+        "agent" => "智能体".into(),
+        "completion" | "code_completion" => "代码补全".into(),
+        "inline_chat" => "行内对话".into(),
+        "apply" => "应用代码".into(),
+        "explain" => "解释代码".into(),
+        "terminal" => "终端".into(),
+        "edit" => "编辑".into(),
+        "review" => "代码审查".into(),
+        _ => v.trim().to_string(),
+    }
+}
+
+/// 官方发放记录是英文描述（如 `Daily check-in Bonus`）；常见项在本地翻成中文。
+///
+/// 认不出来的保留原文，避免把平台活动名翻译错。
+fn localize_grant(desc: &str) -> String {
+    let t = desc.trim();
+    let low = t.to_ascii_lowercase();
+    let exact = match low.as_str() {
+        "daily check-in bonus" | "daily checkin bonus" => Some("每日签到奖励"),
+        "new user bonus" | "new user reward" => Some("新用户福利"),
+        "welcome bonus" => Some("欢迎奖励"),
+        "sign-up bonus" | "signup bonus" => Some("注册奖励"),
+        "monthly bonus" | "monthly reward" => Some("每月奖励"),
+        "invite bonus" | "referral bonus" => Some("邀请奖励"),
+        _ => None,
+    };
+    if let Some(v) = exact {
+        return v.into();
+    }
+    if low.contains("check-in") || low.contains("checkin") || low.contains("check in") {
+        return "每日签到奖励".into();
+    }
+    if low.contains("new user") {
+        return "新用户福利".into();
+    }
+    if low.contains("invite") || low.contains("referral") {
+        return "邀请奖励".into();
+    }
+    if low.contains("monthly") {
+        return "每月奖励".into();
+    }
+    t.to_string()
 }
 
 /// 从账号页 HTML 里取 `window.csrfToken`。
@@ -1354,7 +1431,20 @@ mod tests {
             .detail
             .as_deref()
             .unwrap_or_default()
-            .contains("chat"));
+            .contains("客户端：IDE"));
+        assert!(items[0]
+            .detail
+            .as_deref()
+            .unwrap_or_default()
+            .contains("操作：智能体"));
+    }
+
+    #[test]
+    fn english_grant_description_becomes_chinese() {
+        assert_eq!(localize_grant("Daily check-in Bonus"), "每日签到奖励");
+        assert_eq!(localize_grant("New User Bonus"), "新用户福利");
+        assert_eq!(localize_grant("Invite a friend"), "邀请奖励");
+        assert_eq!(localize_grant("Some special event"), "Some special event");
     }
 
     #[test]

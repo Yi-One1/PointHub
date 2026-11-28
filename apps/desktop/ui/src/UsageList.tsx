@@ -41,7 +41,7 @@ export function supportsWebLogin(vendor: string): boolean {
 export function usageEmptyText(official: boolean | undefined, vendor: string): string {
   if (official) return "这个时间范围内没有消耗记录";
   if (supportsWebLogin(vendor)) {
-    return "还没有官方明细：点上方的「登录网页读取官方明细」，登录后即可查看";
+    return "还没有官方明细：点上方的「网页登录」，登录后即可查看";
   }
   return "这个时间范围内还没有本机签到记录";
 }
@@ -349,14 +349,8 @@ export function UsageLoginHint({
     return null;
   }
 
-  // 登错号 > 每日合计升级 > 首次登录，避免把「升级」写成「重新登录」。
-  const label = identityMismatch
-    ? "重新登录网页账号"
-    : dailyAggregate
-      ? "登录网页查看对话明细"
-      : official
-        ? "重新登录网页账号"
-        : "登录网页读取官方明细";
+  // 登错号时是「重新登录」；其余情况统一叫「网页登录」。
+  const label = identityMismatch ? "重新登录" : "网页登录";
 
   const start = async () => {
     setBusy(true);
@@ -379,7 +373,7 @@ export function UsageLoginHint({
         <span className="usage-login-note">{note}</span>
       ) : dailyAggregate ? (
         <span className="usage-login-msg">
-          当前为官方每日合计；登录网页可查看按对话明细
+          当前为官方每日合计，无积分增加相关数据，官方明细需要先登录网页
         </span>
       ) : (
         message && <span className="usage-login-msg">{message}</span>
@@ -417,7 +411,7 @@ export function UsageRows({ items }: { items: UsageItem[] }) {
     <div className="usage-list">
       <div className="usage-head" aria-hidden>
         <span>时间</span>
-        <span>模型 / 对话</span>
+        <span>模型 / 请求</span>
         <span>来源</span>
         <span>积分</span>
       </div>

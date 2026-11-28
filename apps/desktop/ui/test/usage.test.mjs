@@ -114,7 +114,7 @@ test("默认看近 7 天：今天 / 7 天 / 30 天，7 天在 30 天前面", () 
 test("明细列表有表头：时间 / 模型或对话 / 来源 / 积分，且滚动时冻结", () => {
   assert.ok(USAGE_LIST.includes('className="usage-head"'));
   assert.ok(USAGE_LIST.includes("<span>时间</span>"));
-  assert.ok(USAGE_LIST.includes("<span>模型 / 对话</span>"));
+  assert.ok(USAGE_LIST.includes("<span>模型 / 请求</span>"));
   assert.ok(USAGE_LIST.includes("<span>来源</span>"));
   assert.ok(USAGE_LIST.includes("<span>积分</span>"));
   assert.match(
@@ -237,13 +237,13 @@ test("G2 网页登录：软件内开窗、只存 Cookie、成功后通知明细�
   assert.ok(WEB_LOGIN.includes('"ph://web-login"'));
   assert.ok(!WEB_LOGIN.includes("cookie={cookie}"), "Cookie 不能写日志");
   assert.ok(API.includes('invoke<void>("web_login"'));
-  assert.ok(USAGE_LIST.includes("登录网页读取官方明细"));
+  assert.ok(USAGE_LIST.includes('const label = identityMismatch ? "重新登录" : "网页登录"'));
   assert.ok(USAGE_LIST.includes('"ph://web-login"'));
   assert.ok(USAGE_SCREEN.includes("<UsageLoginHint"));
   assert.ok(USAGE_MODAL.includes("<UsageLoginHint"));
   // 已连接且身份一致时，即使当前范围 0 条也不显示入口；只在未登录或身份不一致时显示
   assert.ok(USAGE_LIST.includes("return !official || identityMismatch || dailyAggregate;"));
-  assert.ok(USAGE_LIST.includes("重新登录网页账号"));
+  assert.ok(USAGE_LIST.includes('"重新登录"'));
   assert.ok(!USAGE_LIST.includes("hasOfficialRows"), "无数据不再作为换号依据");
   assert.ok(!USAGE_SCREEN.includes("hasOfficialRows"));
   assert.ok(!USAGE_MODAL.includes("hasOfficialRows"));
@@ -308,8 +308,7 @@ test("G3 Qoder：导入即看每日合计，网页登录后按对话", () => {
   // 前端：Qoder 也显示登录入口，按钮文案区分「查看对话明细」
   assert.ok(USAGE_LIST.includes("supportsWebLogin"));
   assert.ok(USAGE_LIST.includes('vendor === "qoder-cn"'));
-  assert.ok(USAGE_LIST.includes("登录网页查看对话明细"));
-  assert.ok(USAGE_LIST.includes("当前为官方每日合计"));
+  assert.ok(USAGE_LIST.includes("当前为官方每日合计，无积分增加相关数据，官方明细需要先登录网页"));
   assert.ok(USAGE_SCREEN.includes("daily_aggregate"));
   assert.ok(USAGE_MODAL.includes("daily_aggregate"));
   // 网页登录窗口支持 Qoder 并保存 CSRF

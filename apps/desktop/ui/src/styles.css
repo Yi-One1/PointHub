@@ -2671,6 +2671,11 @@ html[data-window="ball"] body {
   color: var(--accent);
 }
 
+/* 0 既不是获得也不是消耗：用中性灰，避免被当成新增 */
+.usage-delta.zero {
+  color: var(--muted);
+}
+
 /* 页脚：总数在左，每页条数与页码按钮都在右下 */
 .usage-footer {
   display: flex;

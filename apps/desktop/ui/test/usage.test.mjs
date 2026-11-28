@@ -343,6 +343,17 @@ test("明细打开与翻页：缓存优先，不整块闪成「正在读取」",
   assert.match(CSS, /\.usage-scroll\.refreshing \{[\s\S]*opacity: 0\.55;/);
 });
 
+test("积分为 0 的行显示灰色「0」，不带加减号", () => {
+  // 0 不能落进 gain 分支：既不该绿，也不该带「+」
+  assert.ok(USAGE_LIST.includes("const zero = it.delta === 0;"));
+  assert.ok(USAGE_LIST.includes('const sign = zero ? "" : spend ? "-" : "+";'));
+  assert.ok(USAGE_LIST.includes('const tone = zero ? "ink" : spend ? "ruby" : "jade";'));
+  assert.ok(
+    USAGE_LIST.includes('`usage-delta ${zero ? "zero" : spend ? "spend" : "gain"}`'),
+  );
+  assert.match(CSS, /\.usage-delta\.zero \{\s*color: var\(--muted\);/);
+});
+
 test("明细列表在窄窗口也能读：来源列与金额列固定宽", () => {
   assert.match(CSS, /\.usage-row \{[\s\S]*grid-template-columns: 86px minmax\(0, 1fr\) 38px 96px;/);
   assert.match(CSS, /\.usage-delta\.spend \{\s*color: var\(--danger\);/);

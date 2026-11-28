@@ -432,7 +432,11 @@ export function UsageRows({ items }: { items: UsageItem[] }) {
         <span>积分</span>
       </div>
       {items.map((it) => {
+        const zero = it.delta === 0;
         const spend = it.delta < 0;
+        // 0 不是「获得」：去掉符号，用灰色中性色，避免被误读成新增。
+        const sign = zero ? "" : spend ? "-" : "+";
+        const tone = zero ? "ink" : spend ? "ruby" : "jade";
         return (
           <div className="usage-row" key={it.id}>
             <time>{usageTime(it)}</time>
@@ -447,10 +451,10 @@ export function UsageRows({ items }: { items: UsageItem[] }) {
             <span className={`usage-src ${it.source === "official" ? "official" : "local"}`}>
               {it.source === "official" ? "官方" : "本机"}
             </span>
-            <span className={`usage-delta ${spend ? "spend" : "gain"}`}>
-              {spend ? "-" : "+"}
+            <span className={`usage-delta ${zero ? "zero" : spend ? "spend" : "gain"}`}>
+              {sign}
               {credits(Math.abs(it.delta))}
-              <PointsIcon tone={spend ? "ruby" : "jade"} size={9} />
+              <PointsIcon tone={tone} size={9} />
             </span>
           </div>
         );

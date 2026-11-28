@@ -483,8 +483,12 @@ fn parse_vendor_filter(vendor: Option<String>) -> Result<Option<Vendor>, String>
 /// 指定平台（`None` 为全部）与日期区间的每日积分序列。
 ///
 /// 趋势页的「本月每日」也走这一个命令：`from` 给该月 1 号、`days` 给该月天数即可。
+///
+/// 先用现有缓存/本机记录立刻返回（秒开），缺官方明细的日期在后台补拉，
+/// 补完发 `ph://usage-backfill` 让界面重绘。
 #[tauri::command]
 pub async fn credit_days(
+    app: AppHandle,
     state: State<'_, SharedState>,
     vendor: Option<String>,
     from: String,
@@ -495,12 +499,12 @@ pub async fn credit_days(
     let start = chrono::NaiveDate::parse_from_str(&from, "%Y-%m-%d")
         .map_err(|_| format!("日期格式应为 YYYY-MM-DD：{from}"))?;
     let span = days.clamp(1, 400);
+    let end = start + chrono::Duration::days(span - 1);
     let engine = state.engine.lock().await;
-    Ok(engine.series(
-        vendor,
-        start,
-        start + chrono::Duration::days(span - 1),
-    ))
+    let rows = engine.series(vendor, start, end);
+    drop(engine);
+    spawn_usage_backfill(&app, vendor, start, end);
+    Ok(rows)
 }
 
 /// 某一年 1~12 月的三项汇总（口径见 `Engine::monthly_series_of_year`）。
@@ -508,6 +512,7 @@ pub async fn credit_days(
 /// 固定返回 12 条：没采样的月 `days == 0`，由前端决定断线还是空状态。
 #[tauri::command]
 pub async fn credit_year_months(
+    app: AppHandle,
     state: State<'_, SharedState>,
     vendor: Option<String>,
     year: i32,
@@ -519,7 +524,36 @@ pub async fn credit_year_months(
         return Err(format!("年份应落在 2000–2100 之间：{year}"));
     }
     let engine = state.engine.lock().await;
-    Ok(engine.monthly_series_of_year(vendor, year))
+    let rows = engine.monthly_series_of_year(vendor, year);
+    drop(engine);
+    let start = chrono::NaiveDate::from_ymd_opt(year, 1, 1)
+        .ok_or_else(|| format!("年份不合法：{year}"))?;
+    let end = chrono::NaiveDate::from_ymd_opt(year, 12, 31)
+        .ok_or_else(|| format!("年份不合法：{year}"))?;
+    spawn_usage_backfill(&app, vendor, start, end);
+    Ok(rows)
+}
+
+/// 后台补拉统计所需的官方明细，完成后通知界面重绘。
+///
+/// 必须异步：统计页要先按缓存秒开，不能等平台接口。
+fn spawn_usage_backfill(
+    app: &AppHandle,
+    vendor: Option<Vendor>,
+    from: chrono::NaiveDate,
+    to: chrono::NaiveDate,
+) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<SharedState>();
+        let did = {
+            let mut engine = state.engine.lock().await;
+            engine.backfill_usage_range(vendor, from, to).await
+        };
+        if did {
+            let _ = app.emit("ph://usage-backfill", ());
+        }
+    });
 }
 
 /// 某账号的积分明细：官方优先，平台未接入时返回本机签到记录。

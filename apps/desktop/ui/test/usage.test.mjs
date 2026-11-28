@@ -68,7 +68,7 @@ test("刷新积分时顺带刷新官方明细缓存，统计消耗优先采信�
   assert.ok(COMMANDS.includes("run_refresh_impl(state.inner(), true)"), "手动刷新要强制更新");
   // 已覆盖到昨天时只补两天，首次才回填 30 天
   assert.match(ENGINE, /let span = if covered \{ 2 \} else \{ days\.clamp\(1, 60\) \};/);
-  assert.ok(ENGINE.includes(".usage_page(&account, &cred, from, today, page, 200)"));
+  assert.ok(ENGINE.includes(".usage_page(&account, &cred, from, to, page, 200)"));
   assert.match(ENGINE, /let usage = self\.store\.load_usage_cache\(\)\.unwrap_or_default\(\);/);
   assert.match(
     ENGINE,
@@ -326,10 +326,12 @@ test("明细打开与翻页：缓存优先，不整块闪成「正在读取」",
   assert.ok(ENGINE.includes("stale = now - fetched_at >= USAGE_ROWS_TTL"));
   // 发放行并入同一次抓取：缓存命中（翻页）不再重复请求发放接口
   assert.ok(ENGINE.includes("rows.extend(grants)"));
+  // 两处调用各司其职：明细页抓行、统计的每日汇总刷新；
+  // 都不在翻页路径上，翻页只切内存里的同一份行。
   assert.equal(
     (ENGINE.match(/usage_grants\(/g) || []).length,
-    1,
-    "发放行只随官方行一起取",
+    2,
+    "发放行只在两处取：明细行抓取与每日汇总刷新",
   );
   // 前端：只有完全没有数据时才显示整块占位，翻页/换账号保留旧列表
   assert.ok(USAGE_SCREEN.includes("const firstLoad = loading && data === null;"));

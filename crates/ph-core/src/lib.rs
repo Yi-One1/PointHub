@@ -13,7 +13,7 @@ pub use error::{Error, Result};
 pub use model::{
     Account, ActivityEvent, CheckinOutcome, CheckinStatus, Credential, DeviceInfo, MergeReport,
     SyncPayload, Tombstone, TravelSnapshot, TravelState, UsageCache, UsageDay, UsageItem, UsagePage,
-    UsageRowsCache, UsageRowsEntry, Vendor, VendorSnapshot, SYNC_PROTOCOL,
+    UsageRowsCache, UsageRowsEntry, Vendor, VendorSnapshot, SYNC_PROTOCOL, USAGE_CACHE_VERSION,
 };
 pub use schedule::AccountSchedule;
 pub use settings::{

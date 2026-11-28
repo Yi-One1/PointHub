@@ -93,6 +93,8 @@ pub struct MonthPoint {
 const USAGE_ROWS_TTL: i64 = 300;
 /// 最多保留多少个「账号 + 区间」的明细行缓存，避免无限增长。
 const USAGE_ROWS_MAX: usize = 24;
+/// 统计页按需补拉的失败重试间隔：同账号同区间在这个时间内只试一次。
+const USAGE_BACKFILL_TTL: i64 = 300;
 
 pub struct Engine {
     store: Store,
@@ -106,6 +108,10 @@ pub struct Engine {
     /// 分页 10/50/100 条只切内存里的同一份数据，避免每翻一页都重新拉全量；
     /// 只放内存，不落盘，退出即清。
     usage_rows: HashMap<String, (i64, Vec<UsageItem>, bool)>,
+    /// 统计页按需补拉的节流：`账号|起|止 -> 上次尝试时刻`。
+    ///
+    /// 拉取失败时缓存不会留下痕迹，没有这个表会导致每次切页都重试同一个失败区间。
+    usage_backfill_at: HashMap<String, i64>,
 }
 
 /// 设备类型：安卓壳编译出来就是 `android`，其余按 `pc` 处理。
@@ -185,6 +191,62 @@ fn usage_day_key(at: i64) -> String {
     chrono::DateTime::from_timestamp(secs, 0)
         .map(|d| d.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string())
         .unwrap_or_default()
+}
+
+/// 官方明细行 → 按天汇总（消耗记正数，获得累加）。
+///
+/// 区间内每一天都先占位为 0：官方一旦覆盖某天，统计就该相信它，
+/// 而不是继续按余额反推。发放行（活动 / 礼包）与消耗行走同一套汇总。
+fn daily_usage_from_rows(
+    rows: &[UsageItem],
+    from: chrono::NaiveDate,
+    to: chrono::NaiveDate,
+) -> std::collections::BTreeMap<String, UsageDay> {
+    let mut daily: std::collections::BTreeMap<String, UsageDay> =
+        std::collections::BTreeMap::new();
+    let mut d = from;
+    while d <= to {
+        daily.insert(d.format("%Y-%m-%d").to_string(), UsageDay::default());
+        d += chrono::Duration::days(1);
+    }
+    for item in rows {
+        let Some(at) = item.at else { continue };
+        let Some(dt) = ph_core::schedule::local_from_epoch(at) else {
+            continue;
+        };
+        let date = dt.date();
+        if date < from || date > to {
+            continue;
+        }
+        if let Some(slot) = daily.get_mut(&date.format("%Y-%m-%d").to_string()) {
+            if item.delta < 0.0 {
+                slot.spent += -item.delta;
+            } else {
+                slot.gained += item.delta;
+            }
+        }
+    }
+    daily
+}
+
+/// 缓存是否已经覆盖 `[from, to]` 的每一天（缺任何一天都算没覆盖）。
+fn usage_range_covered(
+    cache: &ph_core::UsageCache,
+    account_id: &str,
+    from: chrono::NaiveDate,
+    to: chrono::NaiveDate,
+) -> bool {
+    let Some(days) = cache.days.get(account_id) else {
+        return false;
+    };
+    let mut d = from;
+    while d <= to {
+        if !days.contains_key(&d.format("%Y-%m-%d").to_string()) {
+            return false;
+        }
+        d += chrono::Duration::days(1);
+    }
+    true
 }
 
 /// 今天 0 点的 epoch 秒（用于「每天只通知一次失败」的标记）。
@@ -347,6 +409,7 @@ impl Engine {
             accounts,
             device,
             usage_rows: HashMap::new(),
+            usage_backfill_at: HashMap::new(),
         };
         // 明细行缓存落盘：下次打开明细页/弹窗先用上次结果秒开，再按新鲜度后台刷新。
         engine.usage_rows = engine
@@ -1478,13 +1541,43 @@ impl Engine {
         }
     }
 
-    /// 拉取单个账号的官方明细，写成按天汇总缓存。
+    /// 刷新单个账号最近 `days` 天的官方明细。
     ///
     /// 首次（或隔了几天没打开）回填 `days` 天；缓存已经覆盖到昨天时只补最近两天，
     /// 因为历史流水不会变，每次刷新都翻完整 30 天纯属浪费上游配额。
+    async fn refresh_usage(&mut self, account_id: &str, days: i64) -> Result<()> {
+        let today = chrono::Local::now().date_naive();
+        let yesterday_key = (today - chrono::Duration::days(1))
+            .format("%Y-%m-%d")
+            .to_string();
+        let covered = self
+            .store
+            .load_usage_cache()
+            .unwrap_or_default()
+            .days
+            .get(account_id)
+            .map(|m| m.contains_key(&yesterday_key))
+            .unwrap_or(false);
+        let span = if covered { 2 } else { days.clamp(1, 60) };
+        let from = today - chrono::Duration::days(span - 1);
+        self.refresh_usage_range(account_id, from, today).await
+    }
+
+    /// 拉取某账号 `[from, to]` 的官方明细，写成按天汇总缓存。
+    ///
+    /// 消耗流水与发放行（活动 / 礼包）一起并入：明细页看到的「获得」与统计页的
+    /// 「新增」必须同源，否则统计永远只有本机签到那一笔，图看起来毫无变化。
     /// 区间内**每一天都会写入**（没有消耗就是 0）：官方数据一旦覆盖某天，
     /// 统计就应相信它，而不是继续用余额反推。
-    async fn refresh_usage(&mut self, account_id: &str, days: i64) -> Result<()> {
+    async fn refresh_usage_range(
+        &mut self,
+        account_id: &str,
+        from: chrono::NaiveDate,
+        to: chrono::NaiveDate,
+    ) -> Result<()> {
+        if to < from {
+            return Ok(());
+        }
         let account = self
             .accounts
             .iter()
@@ -1514,24 +1607,11 @@ impl Engine {
             }
         }
 
-        let today = chrono::Local::now().date_naive();
-        let mut cache = self.store.load_usage_cache().unwrap_or_default();
-        // 已经覆盖到昨天 → 只补今天/昨天；否则回填整个窗口。
-        let yesterday_key = (today - chrono::Duration::days(1))
-            .format("%Y-%m-%d")
-            .to_string();
-        let covered = cache
-            .days
-            .get(account_id)
-            .map(|m| m.contains_key(&yesterday_key))
-            .unwrap_or(false);
-        let span = if covered { 2 } else { days.clamp(1, 60) };
-        let from = today - chrono::Duration::days(span - 1);
         let mut rows = Vec::new();
         let mut page = 1u32;
         loop {
             let p = provider
-                .usage_page(&account, &cred, from, today, page, 200)
+                .usage_page(&account, &cred, from, to, page, 200)
                 .await?;
             let more = p.has_more;
             rows.extend(p.items);
@@ -1540,40 +1620,20 @@ impl Engine {
             }
             page += 1;
         }
+        // 发放行与消耗走不同接口：发放失败不能连累已经拿到的消耗数据。
+        if let Ok(grants) = provider.usage_grants(&account, &cred, from, to).await {
+            rows.extend(grants);
+        }
 
         if cred.refresh_token != stored.refresh_token || cred.access_token != stored.access_token {
             self.vault.put(account_id, cred);
             self.vault.flush()?;
         }
 
-        let mut daily: std::collections::BTreeMap<String, UsageDay> =
-            std::collections::BTreeMap::new();
-        let mut d = from;
-        while d <= today {
-            daily.insert(d.format("%Y-%m-%d").to_string(), UsageDay::default());
-            d += chrono::Duration::days(1);
-        }
-        for item in &rows {
-            let Some(at) = item.at else { continue };
-            let Some(dt) = ph_core::schedule::local_from_epoch(at) else {
-                continue;
-            };
-            let date = dt.date();
-            if date < from || date > today {
-                continue;
-            }
-            if let Some(slot) = daily.get_mut(&date.format("%Y-%m-%d").to_string()) {
-                if item.delta < 0.0 {
-                    slot.spent += -item.delta;
-                } else {
-                    slot.gained += item.delta;
-                }
-            }
-        }
-
+        let daily = daily_usage_from_rows(&rows, from, to);
         let mut cache = self.store.load_usage_cache().unwrap_or_default();
         let from_key = from.format("%Y-%m-%d").to_string();
-        let to_key = today.format("%Y-%m-%d").to_string();
+        let to_key = to.format("%Y-%m-%d").to_string();
         let slot = cache.days.entry(account_id.to_string()).or_default();
         slot.retain(|k, _| k.as_str() < from_key.as_str() || k.as_str() > to_key.as_str());
         slot.extend(daily);
@@ -1582,6 +1642,99 @@ impl Engine {
             .insert(account_id.to_string(), chrono::Local::now().timestamp());
         self.store.save_usage_cache(&cache)?;
         Ok(())
+    }
+
+    /// 按需补齐统计页所需区间的官方日汇总。
+    ///
+    /// 只补缓存里缺的日期；已有的历史日不会再变，不必重复拉。
+    /// 按自然月切段：一次翻一整年的流水容易被分页上限截断，也会让单次请求过慢。
+    /// 返回 true 表示至少成功补了一段，界面据此重绘。
+    ///
+    /// 失败只记日志、不向上抛：统计页照旧用现有数据（缓存或本机签到）绘图。
+    pub async fn backfill_usage_range(
+        &mut self,
+        vendor: Option<Vendor>,
+        from: chrono::NaiveDate,
+        to: chrono::NaiveDate,
+    ) -> bool {
+        use chrono::Datelike;
+
+        let today = chrono::Local::now().date_naive();
+        let to = to.min(today);
+        if to < from {
+            return false;
+        }
+        // 候选账号：启用、本机执行、凭据具备官方明细能力（Trae 未登录网页时跳过）。
+        let ids: Vec<String> = self
+            .accounts
+            .iter()
+            .filter(|a| vendor.is_none_or(|v| a.vendor == v))
+            .filter(|a| a.enabled && self.is_local_executor(a))
+            .filter(|a| {
+                let p = provider_for(a.vendor);
+                p.capabilities().usage
+                    && self
+                        .vault
+                        .get(&a.id)
+                        .map(|c| p.usage_ready(c))
+                        .unwrap_or(false)
+            })
+            .map(|a| a.id.clone())
+            .collect();
+        if ids.is_empty() {
+            return false;
+        }
+
+        // 按自然月切段。
+        let mut chunks: Vec<(chrono::NaiveDate, chrono::NaiveDate)> = Vec::new();
+        let mut cursor = from;
+        while cursor <= to {
+            let (ny, nm) = if cursor.month() == 12 {
+                (cursor.year() + 1, 1)
+            } else {
+                (cursor.year(), cursor.month() + 1)
+            };
+            let month_end = chrono::NaiveDate::from_ymd_opt(ny, nm, 1)
+                .map(|d| d - chrono::Duration::days(1))
+                .unwrap_or(to);
+            let end = month_end.min(to);
+            chunks.push((cursor, end));
+            cursor = end + chrono::Duration::days(1);
+        }
+
+        let cache = self.store.load_usage_cache().unwrap_or_default();
+        let now = chrono::Local::now().timestamp();
+        let mut did = false;
+        for id in &ids {
+            for (start, end) in &chunks {
+                if usage_range_covered(&cache, id, *start, *end) {
+                    continue;
+                }
+                // 失败重试节流：同账号同区间 5 分钟内只试一次。
+                let key = format!("{id}|{start}|{end}");
+                if now - self.usage_backfill_at.get(&key).copied().unwrap_or(0)
+                    < USAGE_BACKFILL_TTL
+                {
+                    continue;
+                }
+                self.usage_backfill_at.insert(key, now);
+                if let Err(e) = self.refresh_usage_range(id, *start, *end).await {
+                    let label = self
+                        .find(id)
+                        .map(|a| a.label.clone())
+                        .unwrap_or_else(|| id.clone());
+                    self.store.log(&format!(
+                        "{label} 官方明细补拉失败（{} ~ {}）：{}",
+                        start.format("%Y-%m-%d"),
+                        end.format("%Y-%m-%d"),
+                        e.user_message()
+                    ));
+                    continue;
+                }
+                did = true;
+            }
+        }
+        did
     }
 
     // ------------------------------------------------------------ 签到
@@ -2857,6 +3010,71 @@ mod tests {
         let months = e.monthly_series_of_year(None, year);
         let m = months.iter().find(|x| x.month == key).expect("本月应存在");
         assert_eq!(m.up, 500.0, "月度新增也要用官方获得");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn usage_rows_split_spend_and_grant_by_day() {
+        // 消耗流水（负数）与发放行（正数）走同一套按天汇总，
+        // 这是「统计新增与明细页同源」的前提。
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 11, 20).unwrap();
+        let at = |h: u32| local_epoch(day.and_hms_opt(h, 0, 0).unwrap());
+        let item = |id: &str, at: i64, delta: f64| ph_core::UsageItem {
+            id: id.into(),
+            at: Some(at),
+            time_text: None,
+            delta,
+            kind: if delta > 0.0 { "grant".into() } else { "usage".into() },
+            title: "测试".into(),
+            detail: None,
+            source: "official".into(),
+        };
+        let rows = vec![
+            item("s1", at(10), -12.5),
+            item("g1", at(9), 500.0),
+            // 区间外的行不该被算进任何一天
+            item("g2", at(9) - 3 * 86400, 300.0),
+        ];
+        let daily = daily_usage_from_rows(&rows, day, day);
+        assert_eq!(daily.len(), 1, "区间内每天占位，区间外不出现");
+        let slot = daily.get("2026-11-20").expect("当天应有一格");
+        assert_eq!(slot.spent, 12.5);
+        assert_eq!(slot.gained, 500.0);
+    }
+
+    #[test]
+    fn usage_range_covered_requires_every_day() {
+        let from = chrono::NaiveDate::from_ymd_opt(2026, 11, 19).unwrap();
+        let to = chrono::NaiveDate::from_ymd_opt(2026, 11, 20).unwrap();
+        let mut cache = ph_core::UsageCache::default();
+        let days = cache.days.entry("a".into()).or_default();
+        days.insert("2026-11-19".into(), ph_core::UsageDay::default());
+        days.insert("2026-11-20".into(), ph_core::UsageDay::default());
+        assert!(usage_range_covered(&cache, "a", from, to));
+        assert!(
+            !usage_range_covered(&cache, "a", from, to + chrono::Duration::days(1)),
+            "缺一天也算没覆盖"
+        );
+        assert!(!usage_range_covered(&cache, "b", from, to), "没有该账号的缓存");
+    }
+
+    #[tokio::test]
+    async fn backfill_skips_account_without_web_login() {
+        // Trae 没登录网页时拿不到官方明细：补拉应安静跳过，不留空缓存。
+        let dir = tmpdir("usage-backfill-skip");
+        let mut e = Engine::open(Some(dir.clone())).unwrap();
+        e.add_account(
+            Vendor::TraeCn,
+            "Trae 主号",
+            Credential::from_refresh_token("tok-backfill-skip"),
+        )
+        .unwrap();
+        let today = chrono::Local::now().date_naive();
+        let did = e
+            .backfill_usage_range(None, today - chrono::Duration::days(1), today)
+            .await;
+        assert!(!did, "没有网页登录态时不该发起补拉");
+        assert!(e.store.load_usage_cache().unwrap().days.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

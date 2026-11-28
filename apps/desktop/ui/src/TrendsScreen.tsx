@@ -11,7 +11,7 @@
  * - 两张图各有一份图例 state，互不影响。
  * - 月份/年份切换都可能连点，旧响应不许覆盖新选择（见两个 seq 计数器）。
  */
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import {
   TrendChart,
@@ -62,6 +62,8 @@ export function TrendsScreen({
   // 两张图的错误各记一份：切月份成功不该顺手抹掉上一年的失败提示，反之亦然。
   const [dayError, setDayError] = useState<string | null>(null);
   const [monthError, setMonthError] = useState<string | null>(null);
+  // 后台补拉完成后提示一句；切换月份/年份时清掉，免得把旧提示当成新数据。
+  const [updated, setUpdated] = useState(false);
 
   // 两张图各一份图例 state。合并成一份正是本次返工要修的 bug（两张图连动）。
   const [monthVisible, toggleMonth] = useTrendVisible();
@@ -71,38 +73,86 @@ export function TrendsScreen({
   const daySeq = useRef(0);
   const monthSeq = useRef(0);
 
-  useEffect(() => {
-    const seq = ++daySeq.current;
-    const key = monthKey(cursor.year, cursor.month);
-    setDays(null);
-    setDayError(null);
-    api
-      .creditDays(scope, `${key}-01`, daysInMonth(cursor.year, cursor.month))
-      .then((rows) => {
-        if (seq !== daySeq.current) return;
-        setDays(rows);
+  /// `silent` = 后台补完官方明细后的重绘：保留旧图，不出现「正在读取」的空白。
+  const loadDays = useCallback(
+    (silent: boolean) => {
+      const seq = ++daySeq.current;
+      const key = monthKey(cursor.year, cursor.month);
+      if (!silent) {
+        setDays(null);
         setDayError(null);
-      })
-      .catch((e) => {
-        if (seq === daySeq.current) setDayError(String(e));
-      });
-  }, [scope, cursor.year, cursor.month]);
+        setUpdated(false);
+      }
+      api
+        .creditDays(scope, `${key}-01`, daysInMonth(cursor.year, cursor.month))
+        .then((rows) => {
+          if (seq !== daySeq.current) return;
+          setDays(rows);
+          setDayError(null);
+          if (silent) setUpdated(true);
+        })
+        .catch((e) => {
+          if (seq === daySeq.current) setDayError(String(e));
+        });
+    },
+    [scope, cursor.year, cursor.month],
+  );
+
+  const loadMonths = useCallback(
+    (silent: boolean) => {
+      const seq = ++monthSeq.current;
+      if (!silent) {
+        setMonths(null);
+        setMonthError(null);
+        setUpdated(false);
+      }
+      api
+        .creditYearMonths(scope, year)
+        .then((rows) => {
+          if (seq !== monthSeq.current) return;
+          setMonths(rows);
+          setMonthError(null);
+          if (silent) setUpdated(true);
+        })
+        .catch((e) => {
+          if (seq === monthSeq.current) setMonthError(String(e));
+        });
+    },
+    [scope, year],
+  );
 
   useEffect(() => {
-    const seq = ++monthSeq.current;
-    setMonths(null);
-    setMonthError(null);
-    api
-      .creditYearMonths(scope, year)
-      .then((rows) => {
-        if (seq !== monthSeq.current) return;
-        setMonths(rows);
-        setMonthError(null);
-      })
-      .catch((e) => {
-        if (seq === monthSeq.current) setMonthError(String(e));
-      });
-  }, [scope, year]);
+    loadDays(false);
+  }, [loadDays]);
+
+  useEffect(() => {
+    loadMonths(false);
+  }, [loadMonths]);
+
+  // 后端把缺失的官方明细补齐后会发这条事件：静默重绘，不重置图。
+  const reloadRef = useRef<() => void>(() => {});
+  reloadRef.current = () => {
+    loadDays(true);
+    loadMonths(true);
+  };
+  useEffect(() => {
+    let alive = true;
+    let unlisten: (() => void) | undefined;
+    (async () => {
+      try {
+        const { listen } = await import("@tauri-apps/api/event");
+        const off = await listen("ph://usage-backfill", () => reloadRef.current());
+        if (alive) unlisten = off;
+        else off();
+      } catch {
+        /* 纯浏览器预览时没有 tauri 事件，忽略 */
+      }
+    })();
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, []);
 
   const atCurMonth = cursor.year === curYear && cursor.month === curMonth;
   const canPrevMonth = !(cursor.year <= MIN_YEAR && cursor.month === 1);
@@ -146,6 +196,7 @@ export function TrendsScreen({
         <div>
           <h1>统计</h1>
           <p className="sub">本月每日与本年度每月的积分变化；切换平台只看该平台。</p>
+          {updated && <p className="sub">已按官方明细更新</p>}
         </div>
       </div>
 

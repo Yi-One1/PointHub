@@ -625,11 +625,20 @@ impl Store {
         if raw.trim().is_empty() {
             return Ok(ph_core::UsageCache::default());
         }
-        Ok(serde_json::from_str(&raw).unwrap_or_default())
+        let mut cache: ph_core::UsageCache = serde_json::from_str(&raw).unwrap_or_default();
+        // 老版本只汇总了消耗（`gained` 恒为 0）：丢掉逐日数据，等下次刷新按新口径重建。
+        if cache.version < ph_core::USAGE_CACHE_VERSION {
+            cache.days.clear();
+            cache.fetched_at.clear();
+            cache.version = ph_core::USAGE_CACHE_VERSION;
+        }
+        Ok(cache)
     }
 
     pub fn save_usage_cache(&self, cache: &ph_core::UsageCache) -> Result<()> {
-        let body = serde_json::to_vec_pretty(cache)
+        let mut stamped = cache.clone();
+        stamped.version = ph_core::USAGE_CACHE_VERSION;
+        let body = serde_json::to_vec_pretty(&stamped)
             .map_err(|e| Error::Format(format!("明细缓存序列化失败：{e}")))?;
         write_atomic(&self.path_of(files::USAGE_CACHE), &body)
     }
@@ -932,6 +941,41 @@ mod tests {
         assert_eq!(back.len(), 1);
         assert_eq!(back[0].label, "主号");
         assert_eq!(back[0].vendor, Vendor::WorkBuddy);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn usage_cache_from_old_version_is_rebuilt() {
+        // v1 只汇总了消耗（gained 恒为 0）：读到旧文件必须清空重建，
+        // 否则统计会一直沿用「没有获得」的旧值，看起来像修复没生效。
+        let dir = tmpdir("usage-cache-version");
+        let s = Store::open(&dir).unwrap();
+        let old = serde_json::json!({
+            "days": { "a": { "2026-11-20": { "spent": 12.0, "gained": 0.0 } } },
+            "fetched_at": { "a": 100 }
+        });
+        std::fs::write(
+            s.path_of(ph_core::files::USAGE_CACHE),
+            serde_json::to_vec(&old).unwrap(),
+        )
+        .unwrap();
+        let cache = s.load_usage_cache().unwrap();
+        assert_eq!(cache.version, ph_core::USAGE_CACHE_VERSION);
+        assert!(cache.days.is_empty(), "旧口径必须丢弃重建");
+        assert!(cache.fetched_at.is_empty());
+
+        // 按新口径保存后能原样读回（发放行不再丢失）
+        let mut cache = ph_core::UsageCache::default();
+        cache.days.entry("a".into()).or_default().insert(
+            "2026-11-20".into(),
+            ph_core::UsageDay {
+                spent: 1.0,
+                gained: 500.0,
+            },
+        );
+        s.save_usage_cache(&cache).unwrap();
+        let back = s.load_usage_cache().unwrap();
+        assert_eq!(back.days["a"]["2026-11-20"].gained, 500.0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

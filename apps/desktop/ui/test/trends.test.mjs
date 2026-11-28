@@ -235,6 +235,24 @@ test("统计页右上角不再有「返回总览」按钮", () => {
   assert.ok(!head.includes('className="acts"'), "head 里不该再有按钮区");
 });
 
+test("统计页按需补拉官方明细：先秒开，补完静默重绘", () => {
+  // 命令层：立刻返回现有序列，缺失日期在后台补
+  assert.match(COMMANDS, /fn spawn_usage_backfill\(/);
+  assert.match(COMMANDS, /app\.emit\("ph:\/\/usage-backfill", \(\)\)/);
+  assert.ok(COMMANDS.includes(".backfill_usage_range(vendor, from, to)"));
+  // 引擎：按自然月切段、已覆盖的区间跳过
+  assert.ok(ENGINE.includes("pub async fn backfill_usage_range("));
+  assert.ok(ENGINE.includes("usage_range_covered(&cache, id, *start, *end)"));
+  // 发放行必须并入按天汇总，否则统计的「新增」永远只有本机签到
+  assert.ok(ENGINE.includes("provider.usage_grants(&account, &cred, from, to).await"));
+  assert.ok(ENGINE.includes("fn daily_usage_from_rows("));
+  // 界面：静默重绘（不清空旧图），并给出「已按官方明细更新」提示
+  assert.match(TRENDS, /listen\("ph:\/\/usage-backfill"/);
+  assert.ok(TRENDS.includes("loadDays(true)"));
+  assert.ok(TRENDS.includes("loadMonths(true)"));
+  assert.ok(TRENDS.includes("已按官方明细更新"));
+});
+
 test("统计页字号与图高放大，且不波及总览卡片与平台弹窗", () => {
   // 放大挂在页面容器下
   assert.match(CSS, /\.trends-page \.tsec-head h4\s*\{\s*font-size: 15px/);

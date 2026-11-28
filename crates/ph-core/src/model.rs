@@ -458,17 +458,37 @@ pub struct UsageDay {
     pub gained: f64,
 }
 
+/// 每日汇总缓存的格式版本。
+///
+/// v1 只汇总消耗流水，`gained` 恒为 0；v2 起并入官方发放行（活动/礼包）。
+/// 版本不一致时读取会把逐日数据清空，让下一次刷新按新口径重建，
+/// 否则统计会一直沿用「没有获得」的旧值，看起来像没生效。
+pub const USAGE_CACHE_VERSION: u32 = 2;
+
 /// 官方明细的每日汇总缓存。
 ///
 /// 存在明文数据目录里：只有金额与日期，没有令牌、模型输入或请求 id。
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UsageCache {
+    /// 写入时的格式版本；老文件没有这个字段，按 0 处理并触发重建。
+    #[serde(default)]
+    pub version: u32,
     /// 账号 id -> 本地日期（`YYYY-MM-DD`）-> 当天汇总。
     #[serde(default)]
     pub days: std::collections::BTreeMap<String, std::collections::BTreeMap<String, UsageDay>>,
     /// 账号 id -> 最近一次成功抓取时间（epoch 秒）。
     #[serde(default)]
     pub fetched_at: std::collections::BTreeMap<String, i64>,
+}
+
+impl Default for UsageCache {
+    fn default() -> Self {
+        Self {
+            version: USAGE_CACHE_VERSION,
+            days: Default::default(),
+            fetched_at: Default::default(),
+        }
+    }
 }
 
 impl UsageCache {

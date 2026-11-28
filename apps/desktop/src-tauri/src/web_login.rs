@@ -17,7 +17,8 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 /// 登录窗口的固定 id：同一时间只允许一个，避免多个窗口互相覆盖 Cookie。
 const WINDOW: &str = "web-login";
-const LOGIN_URL: &str = "https://www.trae.cn";
+/// 直接打开登录页，避免用户还要在官网右上角找一次「登录」。
+const LOGIN_URL: &str = "https://www.trae.cn/login";
 const POLL_EVERY: Duration = Duration::from_millis(1500);
 const DEADLINE: Duration = Duration::from_secs(300);
 

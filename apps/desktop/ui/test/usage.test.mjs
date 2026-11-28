@@ -193,9 +193,10 @@ test("G2 Trae：用网页登录态读官方明细，缺 Cookie 时明确退回�
   assert.ok(TRAE.includes("cred.cookie"));
   assert.ok(TRAE.includes("fn parse_usage_page(body: &Value, page: u32, page_size: u32)"));
   assert.ok(TRAE.includes("delta: -credit.abs()"));
-  // 时间单位不确定：先按秒，被参数错误拒绝后再按毫秒重试
+  // 实测：秒级时间戳、不能带 usage_type、page_size 最大 50
   assert.ok(TRAE.includes("fn usage_body("));
-  assert.ok(TRAE.includes("looks_like_time_reject"));
+  assert.ok(TRAE.includes("const USAGE_MAX_PAGE: u32 = 50;"));
+  assert.ok(TRAE.includes("user_usage_group_by_sessions"));
   assert.ok(ENGINE.includes("provider.usage_ready(&stored)"));
   assert.ok(ENGINE.includes("pub fn set_web_cookie("));
   assert.ok(ENGINE.includes("官方明细需要先登录网页"));
@@ -205,6 +206,7 @@ test("G2 网页登录：软件内开窗、只存 Cookie、成功后通知明细�
   assert.ok(LIB.includes("pub mod web_login;"));
   assert.ok(LIB.includes("web_login::web_login"));
   assert.ok(WEB_LOGIN.includes('const WINDOW: &str = "web-login";'));
+  assert.ok(WEB_LOGIN.includes('const LOGIN_URL: &str = "https://www.trae.cn/login";'));
   assert.ok(WEB_LOGIN.includes("WebviewUrl::External"));
   assert.ok(WEB_LOGIN.includes("window.cookies()"));
   assert.ok(WEB_LOGIN.includes("sessionid"));

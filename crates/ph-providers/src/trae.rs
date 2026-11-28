@@ -30,6 +30,8 @@ const EXCHANGE_PATH: &str = "/trae/api/v3/oauth/ExchangeToken";
 /// 网页端「积分明细」接口：必须用网页登录态（sessionid）调用，IDE 令牌不行。
 const WEB_BASE: &str = "https://www.trae.cn";
 const USAGE_PATH: &str = "/trae/api/v1/pay/query_user_usage_group_by_session";
+/// 实测：`page_size` 超过 50 会直接返回 9004「订单参数不正确」。
+const USAGE_MAX_PAGE: u32 = 50;
 /// 网页会话对 UA 敏感，用一个常见的桌面浏览器 UA，避免被网关当成脚本。
 const WEB_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -421,8 +423,10 @@ impl Provider for TraeCnProvider {
     /// 官方积分明细（网页端「按会话分组的用量」）。
     ///
     /// 接口要求网页登录态；网页把会话放在 HttpOnly 的 `sessionid` Cookie 里，
-    /// 所以凭据必须由「登录网页读取官方明细」写入。时间单位官方前端没有明确文档，
-    /// 先按秒传，若平台以参数错误拒绝再自动按毫秒重试一次。
+    /// 所以凭据必须由「登录网页读取官方明细」写入。
+    ///
+    /// 实测约定：时间用**秒**；不能带 `usage_type`；`page_size` 最大 50。
+    /// 超过 50 会返回 9004「订单参数不正确」，看起来像登录问题，其实是分页参数。
     async fn usage_page(
         &self,
         _account: &Account,
@@ -433,30 +437,19 @@ impl Provider for TraeCnProvider {
         page_size: u32,
     ) -> Result<UsagePage> {
         let page = page.max(1);
-        let page_size = page_size.clamp(1, 200);
+        let page_size = page_size.clamp(1, USAGE_MAX_PAGE);
 
-        let first = usage_body(from, to, page, page_size, false);
-        let mut result = self.post_web_json(cred, USAGE_PATH, &first).await?;
-        if matches!(result.0, 401 | 403) {
+        let body = usage_body(from, to, page, page_size);
+        let (status, body) = self.post_web_json(cred, USAGE_PATH, &body).await?;
+        if matches!(status, 401 | 403) {
             return Err(Error::Auth(
                 "Trae 网页登录态已失效，请重新点「登录网页读取官方明细」".into(),
             ));
         }
-        if let Some(e) = http::map_status(result.0, &result.1) {
-            if looks_like_time_reject(result.0, &e.user_message()) {
-                let second = usage_body(from, to, page, page_size, true);
-                result = self.post_web_json(cred, USAGE_PATH, &second).await?;
-                if matches!(result.0, 401 | 403) {
-                    return Err(Error::Auth(
-                        "Trae 网页登录态已失效，请重新点「登录网页读取官方明细」".into(),
-                    ));
-                }
-            }
-        }
-        if let Some(e) = Self::surface(result.0, &result.1) {
+        if let Some(e) = Self::surface(status, &body) {
             return Err(e);
         }
-        parse_usage_page(&result.1, page, page_size)
+        parse_usage_page(&body, page, page_size)
     }
 
     async fn identity(&self, cred: &Credential) -> Result<Option<String>> {
@@ -651,21 +644,11 @@ impl Provider for TraeCnProvider {
 
 // ---------------------------------------------------------------- 网页明细
 
-/// 构造网页明细请求体。
-///
-/// `millis` 只用于兜底重试：网页前端没有文档说明时间单位，
-/// 平台若以「参数不合法」拒绝秒级时间戳，就再按毫秒试一次。
-fn usage_body(
-    from: chrono::NaiveDate,
-    to: chrono::NaiveDate,
-    page: u32,
-    page_size: u32,
-    millis: bool,
-) -> Value {
-    let factor = if millis { 1000 } else { 1 };
+/// 构造网页明细请求体。实测只接受秒级时间戳，且不能带 `usage_type`。
+fn usage_body(from: chrono::NaiveDate, to: chrono::NaiveDate, page: u32, page_size: u32) -> Value {
     json!({
-        "start_time": day_epoch(from, false) * factor,
-        "end_time": day_epoch(to, true) * factor,
+        "start_time": day_epoch(from, false),
+        "end_time": day_epoch(to, true),
         "page_size": page_size,
         "page_num": page,
         "Request": {},
@@ -683,16 +666,6 @@ fn day_epoch(date: chrono::NaiveDate, end_of_day: bool) -> i64 {
     time.and_then(|t| chrono::Local.from_local_datetime(&t).single())
         .map(|d| d.timestamp())
         .unwrap_or_else(|| chrono::Local::now().timestamp())
-}
-
-/// 参数错误且看起来是时间格式问题时，值得换一种单位重试。
-/// 其他 400 不重试，避免把「登录态不完整」当成时间问题反复打接口。
-fn looks_like_time_reject(status: u16, message: &str) -> bool {
-    if status != 400 && status != 422 {
-        return false;
-    }
-    let msg = message.to_lowercase();
-    msg.contains("time") || msg.contains("参数") || msg.contains("invalid") || msg.contains("范围")
 }
 
 fn usage_total(body: &Value) -> Option<usize> {
@@ -718,6 +691,9 @@ fn rows_of(body: &Value) -> Option<Vec<Value>> {
         "sessions",
         "usage_list",
         "usageList",
+        // 实测无登录态时的响应字段名：行数组直接挂在顶层
+        "user_usage_group_by_sessions",
+        "userUsageGroupBySessions",
         "rows",
         "result",
         "Result",
@@ -1217,10 +1193,36 @@ mod tests {
     }
 
     #[test]
-    fn web_usage_page_accepts_empty_total_zero() {
-        let page = parse_usage_page(&json!({"code": 0, "data": {"total": 0}}), 1, 10).unwrap();
+    fn web_usage_page_accepts_real_empty_shape() {
+        // 真实响应（无记录时）：列表字段在顶层，且没有 code 字段。
+        let page = parse_usage_page(
+            &json!({"total": 0, "user_usage_group_by_sessions": []}),
+            1,
+            10,
+        )
+        .unwrap();
         assert!(page.items.is_empty());
         assert_eq!(page.total, 0);
+        assert!(!page.has_more);
+        assert!(page.official);
+    }
+
+    #[test]
+    fn web_usage_page_parses_real_rows() {
+        let body = json!({
+            "total": "1",
+            "user_usage_group_by_sessions": [{
+                "session_id": "real-1",
+                "request_time": 1764300000,
+                "credits": 3,
+                "model": "trae-fast"
+            }]
+        });
+        let page = parse_usage_page(&body, 1, 50).unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.total, 1);
+        assert_eq!(page.items[0].delta, -3.0);
+        assert_eq!(page.items[0].title, "trae-fast");
         assert!(!page.has_more);
     }
 
@@ -1242,18 +1244,19 @@ mod tests {
     }
 
     #[test]
-    fn web_usage_body_switches_seconds_and_millis() {
+    fn web_usage_body_uses_seconds_without_usage_type() {
         let from = chrono::NaiveDate::from_ymd_opt(2026, 11, 21).unwrap();
         let to = chrono::NaiveDate::from_ymd_opt(2026, 11, 28).unwrap();
-        let seconds = usage_body(from, to, 2, 50, false);
-        let millis = usage_body(from, to, 2, 50, true);
-        assert_eq!(seconds["page_num"], 2);
-        assert_eq!(seconds["end_time"].as_i64().unwrap(),
-            seconds["start_time"].as_i64().unwrap() + 7 * 86_400 + 86_399);
-        assert_eq!(millis["start_time"].as_i64().unwrap(),
-            seconds["start_time"].as_i64().unwrap() * 1000);
-        assert!(looks_like_time_reject(400, "invalid start_time"));
-        assert!(!looks_like_time_reject(401, "unauthorized"));
+        let body = usage_body(from, to, 2, 50);
+        assert_eq!(body["page_num"], 2);
+        assert_eq!(body["page_size"], 50);
+        assert!(body.get("usage_type").is_none(), "不能带 usage_type");
+        assert_eq!(
+            body["end_time"].as_i64().unwrap(),
+            body["start_time"].as_i64().unwrap() + 7 * 86_400 + 86_399
+        );
+        // 秒级时间戳（约 1.7e9），不是毫秒
+        assert!(body["start_time"].as_i64().unwrap() < 10_000_000_000);
     }
 
     #[test]

@@ -152,22 +152,43 @@ fn start(app: AppHandle, account: Account) -> Result<(), String> {
                 continue;
             }
 
+            // 仪表盘 SSR 里有网页账号昵称，用它和导入账号的昵称比对；
+            // 拿不到就退回 uid 比对，不阻塞保存登录态。
+            let web_user = ph_providers::trae::web_user_info(&cookie)
+                .await
+                .ok()
+                .flatten();
+            let (web_name, web_uid) = match web_user {
+                Some(u) => (u.name, u.uid),
+                None => (None, None),
+            };
+            let shown_name = web_name.clone();
+
             let saved = {
                 let state = handle.state::<SharedState>();
                 let mut engine = state.engine.lock().await;
-                engine.set_web_cookie(&account_id, cookie)
+                engine.set_web_cookie(&account_id, cookie, web_name, web_uid)
             };
             match saved {
                 Ok(matches) => {
                     crate::login::logln(&handle, "已保存 Trae 网页登录态");
                     let message = match matches {
-                        Some(true) => "网页登录成功，网页账号与导入账号一致",
-                        Some(false) => {
-                            "网页登录成功，但网页账号与导入账号不一致，请确认是否登错号"
-                        }
-                        None => "网页登录成功，已开始读取官方明细",
+                        Some(true) => match shown_name {
+                            Some(name) => format!("网页登录成功，网页账号「{name}」与导入账号一致"),
+                            None => "网页登录成功，网页账号与导入账号一致".into(),
+                        },
+                        Some(false) => match shown_name {
+                            Some(name) => format!(
+                                "网页登录成功，但网页账号「{name}」与导入账号不一致，请确认是否登错号"
+                            ),
+                            None => {
+                                "网页登录成功，但网页账号与导入账号不一致，请确认是否登错号"
+                                    .into()
+                            }
+                        },
+                        None => "网页登录成功，已开始读取官方明细".into(),
                     };
-                    announce(&handle, &account_id, true, message);
+                    announce(&handle, &account_id, true, &message);
                 }
                 Err(e) => {
                     crate::login::logln(

@@ -644,6 +644,65 @@ impl Provider for TraeCnProvider {
 
 // ---------------------------------------------------------------- 网页明细
 
+/// 网页登录账号信息，用于和导入账号比对。
+#[derive(Debug, Clone, Default)]
+pub struct WebUser {
+    pub name: Option<String>,
+    pub email: Option<String>,
+    pub uid: Option<String>,
+}
+
+/// 用网页登录态读仪表盘 SSR 里的 `userInfo`。
+///
+/// 该页面把用户信息直接写进 `_ROUTER_DATA`，不需要额外的用户接口；
+/// 拿不到就返回 None，调用方退回 uid 比对或「无法确认」。
+pub async fn web_user_info(cookie: &str) -> Result<Option<WebUser>> {
+    let client = http::build_client(Some(WEB_UA))?;
+    let resp = client
+        .get(format!("{WEB_BASE}/dashboard"))
+        .header("Accept", "text/html,application/xhtml+xml")
+        .header("Cookie", cookie)
+        .send()
+        .await?;
+    if !resp.status().is_success() {
+        return Ok(None);
+    }
+    let html = resp.text().await.unwrap_or_default();
+    Ok(parse_web_user(&html))
+}
+
+fn parse_web_user(html: &str) -> Option<WebUser> {
+    let marker = "_ROUTER_DATA = ";
+    let start = html.find(marker)? + marker.len();
+    let end = html[start..].find("};")? + start;
+    let data: Value = serde_json::from_str(&html[start..=end]).ok()?;
+    let info = data
+        .get("loaderData")?
+        .get("layout")?
+        .get("userInfo")?;
+    if info.as_object().map_or(true, |o| o.is_empty()) {
+        return None;
+    }
+    let name = http::pick_str(
+        info,
+        &[
+            "ScreenName",
+            "screenName",
+            "username",
+            "userName",
+            "NickName",
+            "nickname",
+            "name",
+        ],
+    );
+    let email = http::pick_str(info, &["Email", "email"]);
+    let uid = http::pick_str(info, &["UserId", "userId", "UID", "uid", "id"]);
+    if name.is_none() && email.is_none() && uid.is_none() {
+        return None;
+    }
+    Some(WebUser { name, email, uid })
+}
+
 /// 构造网页明细请求体。实测只接受秒级时间戳，且不能带 `usage_type`。
 fn usage_body(from: chrono::NaiveDate, to: chrono::NaiveDate, page: u32, page_size: u32) -> Value {
     json!({
@@ -1219,6 +1278,21 @@ mod tests {
         assert_eq!(page.items[0].time_text.as_deref(), Some("2026-11-28 10:20:30"));
         assert_eq!(page.items[1].title, "glm-5 / kimi-k2");
         assert!(page.items[1].at.unwrap() > 1_700_000_000);
+    }
+
+    #[test]
+    fn web_user_info_parses_dashboard_ssr() {
+        let html = r#"<script>_ROUTER_DATA = {"loaderData":{"layout":{"userInfo":{"ScreenName":"Alice","Email":"a@b.c","UserId":"123"}}},"errors":null};</script>"#;
+        let user = parse_web_user(html).unwrap();
+        assert_eq!(user.name.as_deref(), Some("Alice"));
+        assert_eq!(user.email.as_deref(), Some("a@b.c"));
+        assert_eq!(user.uid.as_deref(), Some("123"));
+    }
+
+    #[test]
+    fn web_user_info_ignores_guest() {
+        let html = r#"<script>_ROUTER_DATA = {"loaderData":{"layout":{"userInfo":{}}}};</script>"#;
+        assert!(parse_web_user(html).is_none());
     }
 
     #[test]

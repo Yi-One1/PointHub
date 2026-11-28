@@ -202,6 +202,9 @@ test("G2 Trae：用网页登录态读官方明细，缺 Cookie 时明确退回�
   assert.ok(TRAE.includes("usage_group_details"));
   assert.ok(ENGINE.includes("provider.usage_ready(&stored)"));
   assert.ok(ENGINE.includes("pub fn set_web_cookie("));
+  assert.ok(ENGINE.includes("web_name"));
+  assert.ok(TRAE.includes("pub async fn web_user_info"));
+  assert.ok(TRAE.includes("ScreenName"));
   assert.ok(ENGINE.includes("官方明细需要先登录网页"));
 });
 
@@ -213,7 +216,10 @@ test("G2 网页登录：软件内开窗、只存 Cookie、成功后通知明细�
   assert.ok(WEB_LOGIN.includes("WebviewUrl::External"));
   assert.ok(WEB_LOGIN.includes("window.cookies()"));
   assert.ok(WEB_LOGIN.includes("sessionid"));
-  assert.ok(WEB_LOGIN.includes("engine.set_web_cookie(&account_id, cookie)"));
+  assert.ok(WEB_LOGIN.includes("web_user_info(&cookie)"));
+  assert.ok(
+    WEB_LOGIN.includes("engine.set_web_cookie(&account_id, cookie, web_name, web_uid)"),
+  );
   // 每次打开先清掉旧网页登录态，保证登错号后能换号
   assert.ok(WEB_LOGIN.includes("clear_all_browsing_data"));
   // 只看到 sessionid 不能算登录完成：登录页的匿名会话也会带 sessionid

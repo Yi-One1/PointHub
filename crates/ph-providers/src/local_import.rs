@@ -316,10 +316,17 @@ fn read_trae_storage(path: &Path) -> Result<LocalCredential> {
     credential.platform_uid = pick_uid(&auth, &["userId", "user_id", "uid"]);
 
     Ok(LocalCredential {
-        nickname: crate::http::pick_str(
-            &auth,
-            &["nickname", "nickName", "userName", "user_name", "name"],
-        ),
+        nickname: auth
+            .get("account")
+            .and_then(|a| {
+                crate::http::pick_str(a, &["username", "userName", "nickname", "email"])
+            })
+            .or_else(|| {
+                crate::http::pick_str(
+                    &auth,
+                    &["nickname", "nickName", "userName", "user_name", "name"],
+                )
+            }),
         detail: match expires_at {
             Some(exp) => format!(
                 "已找到 Trae CN 客户端登录态（令牌有效期至 {}）",
@@ -563,6 +570,8 @@ fn home_dir() -> Option<PathBuf> {
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    /// 临时诊断：只打印本机 Trae 登录态里可用的字段名，不输出值。
 
     fn temp_home(tag: &str) -> PathBuf {
         let n = SystemTime::now()

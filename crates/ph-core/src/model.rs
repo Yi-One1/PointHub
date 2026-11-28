@@ -198,6 +198,12 @@ pub struct Credential {
     /// Qoder 设备续期的 refresh_token_id（部分响应会下发）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refresh_token_id: Option<String>,
+    /// Trae 网页登录账号的昵称，仅用于和导入账号比对，不参与鉴权。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_name: Option<String>,
+    /// Trae 网页登录账号的用户 id，昵称拿不到时用它兜底比对。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_uid: Option<String>,
 }
 
 impl fmt::Debug for Credential {

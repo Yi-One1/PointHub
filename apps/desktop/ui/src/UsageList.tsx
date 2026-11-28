@@ -270,12 +270,15 @@ export function UsageLoginHint({
   accountId,
   vendor,
   official,
+  hasOfficialRows,
   onReload,
 }: {
   accountId: string;
   vendor: string;
-  /** false 才显示；undefined 表示还在加载，不闪按钮 */
+  /** undefined 表示还在加载，不闪按钮 */
   official: boolean | undefined;
+  /** 当前范围是否有官方记录；官方已连接但 0 条时仍要允许重新登录换账号 */
+  hasOfficialRows: boolean;
   onReload: () => void;
 }) {
   const [busy, setBusy] = useState(false);
@@ -311,7 +314,11 @@ export function UsageLoginHint({
     };
   }, [accountId]);
 
-  if (official !== false || !isTraeVendor(vendor)) return null;
+  if (official === undefined || !isTraeVendor(vendor)) return null;
+  // 官方明细有数据时不需要登录入口；没有数据（含已连接但 0 条）时保留，
+  // 否则登错网页账号后用户没有任何办法换号。
+  if (official && hasOfficialRows) return null;
+  const connectedButEmpty = official && !hasOfficialRows;
 
   const start = async () => {
     setBusy(true);
@@ -328,8 +335,13 @@ export function UsageLoginHint({
   return (
     <div className="usage-login">
       <button className="btn" onClick={start} disabled={busy} title="打开 Trae 官网登录">
-        {busy ? "等待网页登录…" : "登录网页读取官方明细"}
+        {busy ? "等待网页登录…" : official ? "重新登录网页账号" : "登录网页读取官方明细"}
       </button>
+      {connectedButEmpty && !message && (
+        <span className="usage-login-msg">
+          官方明细已连接，但当前范围没有记录；如果登录的不是这个账号，可重新登录网页账号。
+        </span>
+      )}
       {message && <span className="usage-login-msg">{message}</span>}
     </div>
   );

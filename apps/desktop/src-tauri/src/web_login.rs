@@ -82,16 +82,25 @@ fn start(app: AppHandle, account_id: String, label: String) -> Result<(), String
     if let Some(old) = app.get_webview_window(WINDOW) {
         let _ = old.close();
     }
-    let url = LOGIN_URL
+    let url: tauri::Url = LOGIN_URL
         .parse()
         .map_err(|e| format!("登录地址不合法：{e}"))?;
-    let window = WebviewWindowBuilder::new(&app, WINDOW, WebviewUrl::External(url))
+    let window = WebviewWindowBuilder::new(&app, WINDOW, WebviewUrl::External(url.clone()))
         .title(format!("登录 Trae · {label}"))
         .inner_size(1120.0, 780.0)
         .min_inner_size(860.0, 600.0)
         .center()
         .build()
         .map_err(|e| format!("登录窗口打开失败：{e}"))?;
+
+    // 窗口可能还留着上一次的网页登录态：登错账号时用户点「重新登录」必须能换号，
+    // 所以每次打开都先清掉这个窗口的浏览数据，再回到登录页。
+    if let Err(e) = window.clear_all_browsing_data() {
+        crate::login::logln(&app, &format!("清理网页登录窗口数据失败：{e}"));
+    }
+    if let Err(e) = window.navigate(url) {
+        crate::login::logln(&app, &format!("打开登录页失败：{e}"));
+    }
 
     crate::login::logln(&app, "已打开 Trae 网页登录窗口，等待登录完成");
 

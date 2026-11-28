@@ -211,6 +211,8 @@ test("G2 网页登录：软件内开窗、只存 Cookie、成功后通知明细�
   assert.ok(WEB_LOGIN.includes("window.cookies()"));
   assert.ok(WEB_LOGIN.includes("sessionid"));
   assert.ok(WEB_LOGIN.includes("engine.set_web_cookie(&account_id, cookie)"));
+  // 每次打开先清掉旧网页登录态，保证登错号后能换号
+  assert.ok(WEB_LOGIN.includes("clear_all_browsing_data"));
   assert.ok(WEB_LOGIN.includes('"ph://web-login"'));
   assert.ok(!WEB_LOGIN.includes("cookie={cookie}"), "Cookie 不能写日志");
   assert.ok(API.includes('invoke<void>("web_login"'));
@@ -218,6 +220,11 @@ test("G2 网页登录：软件内开窗、只存 Cookie、成功后通知明细�
   assert.ok(USAGE_LIST.includes('"ph://web-login"'));
   assert.ok(USAGE_SCREEN.includes("<UsageLoginHint"));
   assert.ok(USAGE_MODAL.includes("<UsageLoginHint"));
+  // 官方已连接但 0 条时也要保留入口，允许换号
+  assert.ok(USAGE_LIST.includes("official && hasOfficialRows"));
+  assert.ok(USAGE_LIST.includes("重新登录网页账号"));
+  assert.ok(USAGE_SCREEN.includes('hasOfficialRows={items.some((i) => i.source === "official")}'));
+  assert.ok(USAGE_MODAL.includes('hasOfficialRows={items.some((i) => i.source === "official")}'));
   // 平台标识必须认后端序列化的 trae-cn，否则入口永远不显示
   assert.ok(USAGE_LIST.includes('vendor === "trae-cn"'));
   assert.ok(!USAGE_LIST.includes('vendor !== "trae"'));

@@ -136,6 +136,7 @@ export function UsageScreen({
               accountId={account.id}
               vendor={account.vendor}
               official={data?.official}
+              hasOfficialRows={items.some((i) => i.source === "official")}
               onReload={reload}
             />
           )}

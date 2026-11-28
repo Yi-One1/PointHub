@@ -53,6 +53,9 @@ const WEB_USAGE_PATH: &str = "/api/v1/me/usages/big_model_credits/histories";
 const WEB_GRANTS_PATH: &str = "/api/v1/me/quotas/big_model_credits/histories";
 /// 网页端当前用户信息（身份比对用）。
 const WEB_ME_PATH: &str = "/api/v1/me";
+/// 网页端余额接口；它的 `qoderUsage.userId` 与导入令牌里的 `user_id` 同源，
+/// 比 `/api/v1/me` 的 `id` 更适合做身份比对。
+const WEB_BALANCE_PATH: &str = "/api/v2/me/usages/big_model_credits";
 /// 网页 CSRF 令牌所在的页面。
 const WEB_CSRF_PAGE: &str = "/account/usage";
 /// 网页会话对 UA 敏感，用常见桌面浏览器 UA。
@@ -1151,34 +1154,38 @@ pub async fn web_csrf(cookie: &str) -> Result<String> {
 
 /// 网页当前登录账号的信息，用于身份比对与提示。
 ///
+/// 唯一 id 优先从余额接口的 `qoderUsage.userId` 取：它与导入令牌里的
+/// `user_id` 同源；`/api/v1/me` 只用来补昵称，字段口径不一致时不至于误判。
+///
 /// 网页登录态失效时返回 `Error::Auth`；其他异常返回 `Ok(None)`，不阻断保存。
 pub async fn web_user_info(cookie: &str, csrf: Option<&str>) -> Result<Option<WebUser>> {
     let client = http::build_client(None)?;
-    let mut rb = client
-        .get(format!("{WEB_BASE}{WEB_ME_PATH}"))
-        .header("Cookie", cookie)
-        .header("Accept", "application/json")
-        .header("X-Requested-With", "XMLHttpRequest")
-        .header("User-Agent", WEB_UA);
-    if let Some(csrf) = csrf.map(str::trim).filter(|s| !s.is_empty()) {
-        rb = rb.header("X-CSRF-TOKEN", csrf);
-    }
-    let resp = rb.send().await?;
+    let web_get = |path: &str| -> reqwest::RequestBuilder {
+        let mut rb = client
+            .get(format!("{WEB_BASE}{path}"))
+            .header("Cookie", cookie)
+            .header("Accept", "application/json")
+            .header("X-Requested-With", "XMLHttpRequest")
+            .header("User-Agent", WEB_UA);
+        if let Some(csrf) = csrf.map(str::trim).filter(|s| !s.is_empty()) {
+            rb = rb.header("X-CSRF-TOKEN", csrf);
+        }
+        rb
+    };
+
+    let resp = web_get(WEB_ME_PATH).send().await?;
     let status = resp.status().as_u16();
     if status == 401 || status == 403 {
         return Err(Error::Auth(
             "Qoder 网页登录态已失效，请重新登录网页账号".into(),
         ));
     }
-    if !resp.status().is_success() {
-        return Ok(None);
-    }
-    let body: Value = resp.json().await.unwrap_or_else(|_| json!({}));
-    let data = body
-        .get("data")
-        .filter(|d| d.is_object())
-        .unwrap_or(&body);
-    let keys_uid = ["id", "user_id", "userId", "uid", "sub"];
+    let body: Value = if resp.status().is_success() {
+        resp.json().await.unwrap_or_else(|_| json!({}))
+    } else {
+        json!({})
+    };
+    let data = body.get("data").filter(|d| d.is_object()).unwrap_or(&body);
     let keys_name = [
         "name",
         "nickname",
@@ -1187,8 +1194,29 @@ pub async fn web_user_info(cookie: &str, csrf: Option<&str>) -> Result<Option<We
         "username",
         "email",
     ];
-    let uid = http::pick_str(data, &keys_uid).or_else(|| http::pick_str(&body, &keys_uid));
     let name = http::pick_str(data, &keys_name).or_else(|| http::pick_str(&body, &keys_name));
+
+    // 余额接口拿唯一 id；失败就退回 `/api/v1/me` 的 id 字段。
+    let mut uid = None;
+    if let Ok(resp) = web_get(WEB_BALANCE_PATH).send().await {
+        if resp.status().is_success() {
+            let body: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+            let keys_uid = ["userId", "user_id", "uid", "id"];
+            uid = body
+                .get("qoderUsage")
+                .and_then(|u| http::pick_str(u, &keys_uid))
+                .or_else(|| {
+                    body.get("data")
+                        .and_then(|d| d.get("qoderUsage"))
+                        .and_then(|u| http::pick_str(u, &keys_uid))
+                })
+                .or_else(|| http::pick_str(&body, &keys_uid));
+        }
+    }
+    if uid.is_none() {
+        let keys_uid = ["id", "user_id", "userId", "uid", "sub"];
+        uid = http::pick_str(data, &keys_uid).or_else(|| http::pick_str(&body, &keys_uid));
+    }
     if uid.is_none() && name.is_none() {
         return Ok(None);
     }

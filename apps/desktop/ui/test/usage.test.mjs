@@ -204,6 +204,7 @@ test("G2 Trae：用网页登录态读官方明细，缺 Cookie 时明确退回�
   assert.ok(ENGINE.includes("pub fn set_web_cookie("));
   assert.ok(ENGINE.includes("web_name"));
   assert.ok(TRAE.includes("pub async fn web_user_info"));
+  assert.ok(TRAE.includes("GetUserInfo"));
   assert.ok(TRAE.includes("ScreenName"));
   assert.ok(ENGINE.includes("官方明细需要先登录网页"));
 });

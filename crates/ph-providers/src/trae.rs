@@ -658,6 +658,29 @@ pub struct WebUser {
 /// 拿不到就返回 None，调用方退回 uid 比对或「无法确认」。
 pub async fn web_user_info(cookie: &str) -> Result<Option<WebUser>> {
     let client = http::build_client(Some(WEB_UA))?;
+    // 网页端自己的用户信息接口，和 Cookie 同域名，能直接读到昵称 / 用户 id。
+    let resp = client
+        .post(format!("{WEB_BASE}/cloudide/api/v3/trae/GetUserInfo"))
+        .header("Accept", "application/json, text/plain, */*")
+        .header("Content-Type", "application/json")
+        .header("Origin", WEB_BASE)
+        .header("Referer", format!("{WEB_BASE}/dashboard"))
+        .header("Cookie", cookie)
+        .json(&json!({
+            "IfWebPage": true,
+            "GetDetailProfile": true,
+            "GetUIDFusionInfo": true,
+            "ReqSource": "web"
+        }))
+        .send()
+        .await?;
+    if resp.status().is_success() {
+        let body: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+        if let Some(user) = parse_web_user_api(&body) {
+            return Ok(Some(user));
+        }
+    }
+    // 接口异常时退回仪表盘 SSR，不影响保存登录态。
     let resp = client
         .get(format!("{WEB_BASE}/dashboard"))
         .header("Accept", "text/html,application/xhtml+xml")
@@ -669,6 +692,46 @@ pub async fn web_user_info(cookie: &str) -> Result<Option<WebUser>> {
     }
     let html = resp.text().await.unwrap_or_default();
     Ok(parse_web_user(&html))
+}
+
+fn parse_web_user_api(body: &Value) -> Option<WebUser> {
+    let result = body
+        .get("Result")
+        .or_else(|| body.get("result"))
+        .or_else(|| body.get("data").and_then(|d| d.get("Result")))
+        .or_else(|| body.get("data"))?;
+    if result.as_object().map_or(true, |o| o.is_empty()) {
+        return None;
+    }
+    let info = result
+        .get("UserInfo")
+        .or_else(|| result.get("userInfo"))
+        .unwrap_or(result);
+    let name = http::pick_str(
+        info,
+        &[
+            "ScreenName",
+            "NickName",
+            "Nickname",
+            "nickname",
+            "UserName",
+            "userName",
+            "username",
+            "name",
+        ],
+    )
+    .or_else(|| {
+        http::pick_str(result, &["ScreenName", "NickName", "UserName", "name"])
+    });
+    let email =
+        http::pick_str(info, &["Email", "email"]).or_else(|| {
+            http::pick_str(result, &["Email", "email"])
+        });
+    let uid = http::pick_str(result, &["UserID", "UserId", "UID", "uid"]);
+    if name.is_none() && email.is_none() && uid.is_none() {
+        return None;
+    }
+    Some(WebUser { name, email, uid })
 }
 
 fn parse_web_user(html: &str) -> Option<WebUser> {
@@ -1278,6 +1341,26 @@ mod tests {
         assert_eq!(page.items[0].time_text.as_deref(), Some("2026-11-28 10:20:30"));
         assert_eq!(page.items[1].title, "glm-5 / kimi-k2");
         assert!(page.items[1].at.unwrap() > 1_700_000_000);
+    }
+
+    #[test]
+    fn web_user_info_parses_api_result() {
+        let body = json!({
+            "Result": {
+                "UserID": "123",
+                "UserInfo": {"ScreenName": "Alice", "Email": "a@b.c"}
+            }
+        });
+        let user = parse_web_user_api(&body).unwrap();
+        assert_eq!(user.name.as_deref(), Some("Alice"));
+        assert_eq!(user.email.as_deref(), Some("a@b.c"));
+        assert_eq!(user.uid.as_deref(), Some("123"));
+    }
+
+    #[test]
+    fn web_user_info_ignores_api_error() {
+        let body = json!({"Result": {"Error": {"Code": "1001"}}});
+        assert!(parse_web_user_api(&body).is_none());
     }
 
     #[test]

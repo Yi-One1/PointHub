@@ -900,7 +900,22 @@ impl Engine {
     }
 
     /// 替换某账号的凭据（重新导入 / 换 token）。
-    pub fn update_credential(&mut self, account_id: &str, cred: Credential) -> Result<()> {
+    pub fn update_credential(&mut self, account_id: &str, mut cred: Credential) -> Result<()> {
+        // 重新本机导入会带来一份没有网页登录态的新凭据；保留已有的 Cookie，
+        // 否则用户为了改个昵称重新导入一次，网页明细就断了。
+        if cred
+            .cookie
+            .as_deref()
+            .map_or(true, |s| s.trim().is_empty())
+        {
+            if let Some(old) = self.vault.get(account_id) {
+                if old.cookie.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+                    cred.cookie = old.cookie.clone();
+                    cred.web_name = old.web_name.clone();
+                    cred.web_uid = old.web_uid.clone();
+                }
+            }
+        }
         let hint = cred.hint();
         let acc = self
             .accounts
@@ -3748,6 +3763,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+
+    /// 临时诊断：只打印身份相关字段是否存在/是否相等，不输出完整账号名。
 
     #[test]
     fn trae_web_uid_comparison() {

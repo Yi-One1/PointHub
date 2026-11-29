@@ -24,6 +24,7 @@ import {
   fillTrend,
   maskTrend,
   monthTrendPoints,
+  startIndex,
   useTrendVisible,
 } from "./TrendChart";
 import { VendorIcon } from "./VendorIcon";
@@ -307,17 +308,26 @@ export function TrendsScreen({
     if (d <= monthStart) dayStart = 0;
     else if (d <= monthEnd) dayStart = diffDays(monthStart, d);
   }
+  // 余额可能早于第一笔官方流水（由次日流水反推出来）：有余额的日子不能被
+  // 「首次变化」这条起点一起抹掉，否则整月都会显示成「还没有官方数据」。
+  dayStart = startIndex(dayStart, (days ?? []).map((d) => d.known > 0));
   const dayEnd =
     cursor.year === curYear && cursor.month === curMonth
       ? new Date().getDate()
       : monthDays;
-  const monthStartIdx = (() => {
+  const monthStartIdxBase = (() => {
     if (!firstChange) return 12;
     const [fy, fm] = firstChange.split("-").map(Number);
     if (fy > year) return 12;
     if (fy < year) return 0;
     return fm - 1;
   })();
+  // 与月度图同理：某月有余额采样（`days > 0`）时，它不能被「首次变化」的
+  // 月份边界挡在画布外。
+  const monthStartIdx = startIndex(
+    monthStartIdxBase,
+    (months ?? []).map((m) => m.days > 0),
+  );
   const monthEndIdx = year === curYear ? curMonth : 12;
 
   const dPoints =

@@ -387,3 +387,28 @@ test("网页登录成功后统计页立即重载，并作废旧每日汇总缓�
     /listen\("ph:\/\/web-login"[\s\S]{0,120}loadDays\(false\)[\s\S]{0,80}loadMonths\(false\)/,
   );
 });
+
+test("曲线起点不能晚于第一个有数据的点（上个月的总额不再整条消失）", () => {
+  // 安装版实测：账号 11-01 才有官方流水，10-30 / 10-31 的余额由次日流水反推。
+  // 旧逻辑把起点定在「首次变化」（11-01），整月都排在起点之前，maskTrend
+  // 连那两天有余额的点一起抹掉 —— 切到上一个月时「积分总额」整条消失。
+  const at = CHART.indexOf("export function startIndex");
+  assert.ok(at >= 0, "startIndex 必须存在");
+  const bodyStart = CHART.indexOf("{", at);
+  const bodyEnd = CHART.indexOf("\n}", bodyStart);
+  assert.ok(bodyStart > 0 && bodyEnd > bodyStart, "取不到 startIndex 函数体");
+  const startIndex = new Function("fallback", "hasData", CHART.slice(bodyStart + 1, bodyEnd));
+
+  const october = Array.from({ length: 31 }, (_, i) => i >= 29);
+  assert.equal(startIndex(31, october), 29, "十月 30/31 有余额，起点要提前到 30 号");
+  assert.equal(startIndex(31, Array(31).fill(false)), 31, "整月没数据才保持原起点");
+  assert.equal(startIndex(5, Array(31).fill(true)), 0, "数据比首次变化更早时以数据为准");
+  assert.equal(startIndex(0, october), 0, "起点已经是 1 号时不能再往前走");
+
+  // 月度、年度两张图都必须按这个口径取起点。
+  assert.match(TRENDS, /dayStart = startIndex\(dayStart, \(days \?\? \[\]\)\.map\(\(d\) => d\.known > 0\)\)/);
+  assert.match(
+    TRENDS,
+    /startIndex\(\s*monthStartIdxBase,\s*\(months \?\? \[\]\)\.map\(\(m\) => m\.days > 0\)/,
+  );
+});

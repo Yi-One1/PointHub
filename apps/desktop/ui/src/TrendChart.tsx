@@ -98,6 +98,24 @@ export function maskTrend(points: TrendPoint[], from: number, to: number): Trend
   );
 }
 
+/**
+ * 曲线起点下标：`fallback`（按首次官方积分变化算出的位置）不能晚于
+ * **第一个真正有数据的位置**。
+ *
+ * 余额可以比第一笔流水更早存在：账号 11-01 才有官方流水时，10-30 / 10-31
+ * 的余额仍能由次日流水反推出来。这两天有数据，却因为整月都排在
+ * 「首次变化」之前，被 `maskTrend` 连数据一起抹掉——表现就是切到上一个月
+ * 时「积分总额」整条曲线消失。起点取两者较早的那个即可，既不会凭空补出
+ * 没有采样的日子，也不会把已有数据裁掉。
+ *
+ * `hasData` 全为 false（该月确实没有任何余额）时返回 `fallback`，
+ * 由调用方照旧渲染空状态。
+ */
+export function startIndex(fallback: number, hasData: boolean[]): number {
+  const first = hasData.findIndex(Boolean);
+  return first < 0 ? fallback : Math.min(fallback, first);
+}
+
 /** 月度序列 → 曲线点（`days` 为 0 表示整月没有余额数据；标签 `1月`…`12月`）。 */
 export function monthTrendPoints(rows: MonthPoint[]): TrendPoint[] {
   const points = toTrendPoints(

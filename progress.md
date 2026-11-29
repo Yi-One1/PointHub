@@ -1,9 +1,9 @@
 # 项目进展交接（progress）
 
 > 给新对话看的**当前快照**：只写结论与可验证事实，过程细节见 `CHANGELOG.md`、
-> `docs/SPEC.md`、`DECISIONS.md`。最后更新：2026-11-29，当前版本 **v0.17.0**。
-> 测试基线：Rust workspace **181** / 前端 **143**（桌面端 23 项）。
-> 本轮实现提交：`5ec5b48`（性能与刷新口径修复）。
+> `docs/SPEC.md`、`DECISIONS.md`。最后更新：2026-11-29，当前版本 **v0.17.0**（未发布修复在 `changelog` 顶部）。
+> 测试基线：Rust workspace **189** / 前端 **147**（桌面端 23 项）。
+> 本轮实现提交：`7796a45`（历史月份总额反推 + 今日已签优先）。
 
 仓库：`https://github.com/Yi-One1/PointHub`（`master`）
 最新发布：<https://github.com/Yi-One1/PointHub/releases/tag/v0.17.0>
@@ -11,6 +11,14 @@
 ---
 
 ## 已完成的事项
+
+### 未发布修复
+
+- **历史月份总额曲线**：余额反推以每个账号最近一次采样为锚点，官方流水覆盖到
+  锚点日再逐日回推；所有平台与年度统计共用 `series_dated`，一并修复。
+  缺锚点或流水中断的日期保持未知，不伪造。
+- **今日已签优先**：签到前先认「今天的官方快照已确认签过」，命中则跳过重复请求并
+  清掉旧报错；前端只认当天的 `captured_at`，昨天的快照不能冒充今天。
 
 ### 0.17.0（本轮收尾）
 
@@ -93,7 +101,7 @@
 
 ### 当前 Git 与改动范围
 
-- 本轮实现：`5ec5b48`（明细/补拉锁外执行 + 并发翻页 + 刷新统一 + 套餐补发 + 中间月桥接）。
+- 本轮实现：`7796a45`（历史月份总额反推 + 今日已签优先）；前一提交 `5ec5b48`（明细/补拉锁外执行 + 并发翻页 + 刷新统一 + 套餐补发 + 中间月桥接）。
 - 上一轮：`91bf237`（WorkBuddy 发放来源补齐）。
 - 0.16.0 收尾 `e8d91e6`，tag `v0.16.0`；0.15.0 收尾 `878082e`；0.14.0 收尾 `8314dd8`。
 - 网络备注：`github.com` 偶发解析到不可达 IP；`api.github.com` 通常仍可用。
@@ -109,8 +117,8 @@
 | 局域网地址 | `http://<PC 内网 IP>:47821`，配对码见设置页 |
 | 预览启动 | 双击 `1. 一键启动预览.bat` |
 | Windows 打包 | `scripts\build-windows.ps1`；`-Installer` 同时出安装包 |
-| 前端测试 | `cd apps\desktop\ui; npm test`（143 项） |
-| Rust 测试 | `cargo test --workspace`（181 项） |
+| 前端测试 | `cd apps\desktop\ui; npm test`（147 项） |
+| Rust 测试 | `cargo test --workspace`（189 项） |
 | 桌面端测试 | `cargo test -p pointhub --manifest-path apps\desktop\src-tauri\Cargo.toml`（23 项） |
 | 前端构建 | `cd apps\desktop\ui; npm run build` |
 | 单实例验证 | `powershell -File scripts\test-single-instance.ps1` |
@@ -118,10 +126,10 @@
 
 ### 验证过的证据
 
-- 当前基线：`cargo test --workspace` **181 项全绿**；前端 **143/143**；桌面端 **23 项**；
+- 当前基线：`cargo test --workspace` **189 项全绿**；前端 **147/147**；桌面端 **23 项**；
   `tsc --noEmit` 与 `vite build` 通过。
-- 本轮新增测试：补拉跳过无数据月份、WorkBuddy 套餐 500/2000/4000/20000 适配、
-  过期未用尽补实际使用量、年度图中间月桥接、刷新事件与按钮文案。
+- 本轮新增测试：历史月份用最新快照 + 官方流水回推总额、今日已签跳过重复签到并清掉旧报错、
+  总览状态判定中「今日已签」优先于历史失败。
 - 0.16.0：Windows exe FileVersion 0.16.0（5.5 MB / 安装包 2.3 MB / APK 8.6 MB）；
   APK `versionCode=16000`、arm64-v8a、debug 签名。
 - 0.17.0：Windows 便携 5.67 MB / 安装包 2.37 MB；Android APK 8.81 MB

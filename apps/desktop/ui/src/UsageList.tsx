@@ -1,8 +1,9 @@
 /**
  * 积分明细的共用数据、时间范围、列表与分页。
  *
- * 明细按需从后端取，不进 bootstrap；后端把所选区间内的官方消耗与本机签到
- * 合并后统一分页，所以这里只负责「第几页、每页多少条」。
+ * 明细按需从后端取，不进 bootstrap；后端只返回官方数据并统一分页，
+ * 所以这里只负责「第几页、每页多少条」。官方接口失败时展示上次缓存，
+ * 由 `stale` 标记提醒用户。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
@@ -39,11 +40,11 @@ export function supportsWebLogin(vendor: string): boolean {
 
 /** 明细为空时给用户一句能行动的话，而不是只报「没有记录」。 */
 export function usageEmptyText(official: boolean | undefined, vendor: string): string {
-  if (official) return "这个时间范围内没有消耗记录";
+  if (official) return "这个时间范围内没有官方记录";
   if (supportsWebLogin(vendor)) {
     return "还没有官方明细：点上方的「网页登录」，登录后即可查看";
   }
-  return "这个时间范围内还没有本机签到记录";
+  return "暂时没有官方明细：请点「刷新」重试";
 }
 
 /** 本地日期 → `YYYY-MM-DD`（后端只认这个格式）。 */
@@ -421,7 +422,7 @@ export function UsageLoginHint({
         <span className="usage-login-note">{note}</span>
       ) : dailyAggregate ? (
         <span className="usage-login-msg">
-          当前为官方每日合计，无积分增加相关数据，官方明细需要先登录网页
+          当前为官方每日合计；登录网页后可查看按对话明细
         </span>
       ) : (
         message && <span className="usage-login-msg">{message}</span>
@@ -431,7 +432,16 @@ export function UsageLoginHint({
 }
 
 /** 所选区间的合计：获得在左、消耗在右，数值后带积分符号。 */
-export function UsageSummary({ spent, gained }: { spent: number; gained: number }) {
+export function UsageSummary({
+  spent,
+  gained,
+  stale,
+}: {
+  spent: number;
+  gained: number;
+  /** 官方接口暂时不可用，当前显示的是上次缓存 */
+  stale?: boolean;
+}) {
   return (
     <div className="usage-summary">
       <span>
@@ -448,7 +458,12 @@ export function UsageSummary({ spent, gained }: { spent: number; gained: number 
           <PointsIcon tone="ruby" size={10} />
         </b>
       </span>
-      <small>获得含本机签到记录</small>
+      <small
+        className={stale ? "usage-summary-src stale" : "usage-summary-src"}
+        title={stale ? "官方接口暂时不可用，显示上次读取的缓存" : "数据来自官方接口"}
+      >
+        {stale ? "缓存 · 官方数据" : "官方数据"}
+      </small>
     </div>
   );
 }

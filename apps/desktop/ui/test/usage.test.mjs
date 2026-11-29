@@ -62,7 +62,7 @@ test("后端命令：明细按日期区间与分页读取，远程模式拒绝",
   assert.ok(COMMANDS.includes("单次最多查看 30 天"));
 });
 
-test("刷新积分时顺带刷新官方明细缓存，统计消耗优先采信官方", () => {
+test("统计与明细同源：只认官方每日汇总，缺数据留空", () => {
   assert.match(
     COMMANDS,
     /refresh_usage_all\(30, if force_usage \{ 0 \} else \{ 600 \}\)/,
@@ -77,16 +77,18 @@ test("刷新积分时顺带刷新官方明细缓存，统计消耗优先采信�
   assert.ok(ENGINE.includes("provider.usage_page_size().max(1)"));
   assert.ok(ENGINE.includes("join_all("));
   assert.match(ENGINE, /let usage = self\.store\.load_usage_cache\(\)\.unwrap_or_default\(\);/);
+  // 获得/消耗都只取官方缓存；官方没有覆盖就返回 None
   assert.match(
     ENGINE,
-    /let down = match usage\.spent_on\(id, &key\) \{[\s\S]{0,120}Some\(spent\) => Some\(spent\.max\(0\.0\)\)/,
+    /let up = usage\.gained_on\(id, &key\)\.map\(\|g\| g\.max\(0\.0\)\);[\s\S]{0,160}let down = usage\.spent_on\(id, &key\)\.map\(\|s\| s\.max\(0\.0\)\);/,
   );
-  // 官方缺失才退回原来的余额反推公式
-  assert.match(ENGINE, /\(claim - \(tb - pb\)\)\.max\(0\.0\)/);
-  // 明细页一次取全官方行，再和本机签到合并后统一分页
+  // 本机签到兜底已删除，明细也只保留官方行
+  assert.ok(!ENGINE.includes("local_grant_items"));
+  assert.ok(ENGINE.includes('official_rows.retain(|i| i.source == "official")'));
+  assert.ok(ENGINE.includes('all.retain(|i| i.source == "official")'));
+  assert.ok(ENGINE.includes("官方明细读取失败："));
+  // 明细页一次取全官方行，再统一分页
   assert.ok(ENGINE.includes("async fn fetch_usage_rows("));
-  assert.ok(ENGINE.includes("local_grant_items(account_id, from, to)"));
-  assert.ok(ENGINE.includes("official_days"));
   assert.ok(ENGINE.includes("let start = ((page as usize - 1) * page_size as usize).min(total);"));
 });
 
@@ -150,6 +152,20 @@ test("总结行：获得在左、消耗在右，数值后带积分符号，并�
   assert.match(CSS, /\.usage-summary \{[\s\S]*margin-bottom: 10px;/);
 });
 
+test("官方唯一：合计只标官方数据，缓存时明示「缓存」", () => {
+  // 不再宣称获得含本机签到；数据来源只有官方。
+  assert.ok(!USAGE_LIST.includes("获得含本机签到记录"));
+  assert.ok(USAGE_LIST.includes('stale ? "缓存 · 官方数据" : "官方数据"'));
+  assert.ok(USAGE_LIST.includes("官方接口暂时不可用"));
+  assert.ok(CSS.includes(".usage-summary small.stale"));
+  // 两个入口都把后端的 stale 传进合计行
+  assert.ok(USAGE_SCREEN.includes("stale={data?.stale}"));
+  assert.ok(USAGE_MODAL.includes("stale={data?.stale}"));
+  // 空列表提示不再提本机签到
+  assert.ok(!USAGE_LIST.includes("本机签到记录"));
+  assert.ok(USAGE_LIST.includes("还没有官方明细"));
+});
+
 test("自定义时间范围：点击日期文本弹出两个日期框，最多 30 天", () => {
   assert.ok(USAGE_LIST.includes('type="date"'));
   assert.ok(USAGE_LIST.includes("最多可选 30 天"));
@@ -202,7 +218,7 @@ test("独立明细页：列表随窗口高度伸缩，内部滚动，页脚留�
   assert.ok(USAGE_SCREEN.includes('className="usage-screen"'));
 });
 
-test("G2 Trae：用网页登录态读官方明细，缺 Cookie 时明确退回本机", () => {
+test("G2 Trae：用网页登录态读官方明细，缺 Cookie 时提示登录网页", () => {
   assert.ok(TRAE.includes(
     'const USAGE_PATH: &str = "/trae/api/v1/pay/query_user_usage_group_by_session";',
   ));
@@ -324,7 +340,7 @@ test("G3 Qoder：导入即看每日合计，网页登录后按对话", () => {
   // 前端：Qoder 也显示登录入口，按钮文案区分「查看对话明细」
   assert.ok(USAGE_LIST.includes("supportsWebLogin"));
   assert.ok(USAGE_LIST.includes('vendor === "qoder-cn"'));
-  assert.ok(USAGE_LIST.includes("当前为官方每日合计，无积分增加相关数据，官方明细需要先登录网页"));
+  assert.ok(USAGE_LIST.includes("当前为官方每日合计；登录网页后可查看按对话明细"));
   assert.ok(USAGE_SCREEN.includes("daily_aggregate"));
   assert.ok(USAGE_MODAL.includes("daily_aggregate"));
   // 网页登录窗口支持 Qoder 并保存 CSRF

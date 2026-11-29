@@ -247,7 +247,7 @@ test("统计页按需补拉官方明细：先秒开，补完静默重绘", () =>
   // 引擎：按自然月切段、已覆盖的区间跳过
   assert.ok(ENGINE.includes("pub async fn backfill_usage_range("));
   assert.ok(ENGINE.includes("usage_range_covered(&cache, id, *start, *end)"));
-  // 发放行必须并入按天汇总，否则统计的「新增」永远只有本机签到
+  // 发放行必须并入按天汇总，统计的「新增」才有官方数据可画
   assert.ok(ENGINE.includes("provider.usage_grants(account, cred, from, to).await"));
   assert.ok(ENGINE.includes("fn daily_usage_from_rows("));
   // 界面：静默重绘（不清空旧图），并给出「已按官方明细更新」提示

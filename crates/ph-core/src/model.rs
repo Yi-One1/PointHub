@@ -496,7 +496,7 @@ impl Default for UsageCache {
 }
 
 impl UsageCache {
-    /// 某账号某天的官方汇总；`None` 表示这一天没有官方数据，应退回本地推算。
+    /// 某账号某天的官方汇总；`None` 表示这一天没有官方数据，统计留空。
     pub fn day(&self, account_id: &str, date: &str) -> Option<UsageDay> {
         self.days.get(account_id)?.get(date).copied()
     }

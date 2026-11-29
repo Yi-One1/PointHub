@@ -604,9 +604,10 @@ fn spawn_usage_backfill(
     });
 }
 
-/// 某账号的积分明细：官方优先，平台未接入时返回本机签到记录。
+/// 某账号的积分明细：只返回官方数据。
 ///
-/// `page` / `page_size` 只翻官方消耗流水；本机签到获得固定合并在第一页。
+/// 未登录网页或接口失败时返回空列表并带 `note`；不再用本机签到兜底。
+/// `page` / `page_size` 只翻官方流水（消耗 + 官方发放）。
 #[tauri::command]
 pub async fn usage_detail(
     state: State<'_, SharedState>,

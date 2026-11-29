@@ -113,7 +113,7 @@ export function UsageScreen({
         <div>
           <h1>积分明细</h1>
           <p className="sub">
-            官方消耗优先；平台未接入时展示本机签到记录，来源逐条标注
+            数据来自官方；未登录网页或接口失败时显示上次缓存，并标注「缓存」
           </p>
         </div>
         <div className="acts">
@@ -132,7 +132,7 @@ export function UsageScreen({
         <div className="empty">
           <div className="empty-title">还没有可查明细的账号</div>
           <p className="empty-text">
-            先在「账号」页导入一个账号；导入后这里会显示它的积分消耗与签到记录。
+            先在「账号」页导入一个账号；导入后这里会显示它的官方积分明细。
           </p>
         </div>
       ) : (
@@ -180,7 +180,11 @@ export function UsageScreen({
             <p className="hint warn usage-note">{data.note}</p>
           )}
 
-          <UsageSummary spent={data?.spent ?? 0} gained={data?.gained ?? 0} />
+          <UsageSummary
+            spent={data?.spent ?? 0}
+            gained={data?.gained ?? 0}
+            stale={data?.stale}
+          />
 
           <section className="panel usage-page">
             {firstLoad ? (

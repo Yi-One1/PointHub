@@ -166,17 +166,17 @@ export interface UsageItem {
   /** 模型名或奖励来源 */
   title: string;
   detail: string | null;
-  /** official | local */
+  /** official；local 仅用于兼容旧缓存，新数据不会再返回 */
   source: string;
 }
 
 /** 一页积分明细 */
 export interface UsagePage {
   items: UsageItem[];
-  /** 所选时间范围内的总条数（官方消耗 + 本机签到） */
+  /** 所选时间范围内的总条数（只含官方数据） */
   total: number;
   has_more: boolean;
-  /** false 表示该平台官方明细未接入，整页都是本机签到记录 */
+  /** false 表示这次没有拿到官方明细（未登录网页 / 接口失败），列表为空 */
   official: boolean;
   /** 网页登录账号与导入账号不一致；有官方记录时也要保留「重新登录」入口 */
   identity_mismatch?: boolean;
@@ -186,7 +186,7 @@ export interface UsagePage {
   stale?: boolean;
   /** 所选时间范围内的消耗合计（正数） */
   spent: number;
-  /** 所选时间范围内的获得合计（正数，通常来自本机签到） */
+  /** 所选时间范围内的获得合计（正数，只含官方发放） */
   gained: number;
   note: string | null;
 }

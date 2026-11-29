@@ -112,7 +112,11 @@ export function UsageModal({
           <p className="hint warn usage-note">{data.note}</p>
         )}
 
-        <UsageSummary spent={data?.spent ?? 0} gained={data?.gained ?? 0} />
+        <UsageSummary
+          spent={data?.spent ?? 0}
+          gained={data?.gained ?? 0}
+          stale={data?.stale}
+        />
 
         <div className="usage-body">
           {firstLoad ? (

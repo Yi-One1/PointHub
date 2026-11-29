@@ -60,18 +60,17 @@ pub struct DayPoint {
     pub gain: Option<f64>,
     /// 当天获得的总积分（口径与明细页一致）。
     ///
-    /// 官方明细当天有获得（活动积分、礼包奖励、每日签到等）就以官方为准；
-    /// 官方当天获得为 0 或没有官方数据时，退回本机签到流水
-    /// （`checkin` 且 `delta > 0`）。
+    /// 只采信官方每日汇总里的 `gained`（活动积分、礼包奖励、每日签到等）。
+    /// 没有官方数据时为 None，界面留空；不再用本机签到流水兜底，
+    /// 避免本机记录与官方记录混在一起导致统计和明细对不上。
     ///
     /// 这是「今日新增」的唯一来源——不看余额差，不然签到 +100 但当天有消耗时，
     /// 新增会被抵小。
     pub up: Option<f64>,
     /// 当天消耗的总积分（正数）。
     ///
-    /// 按「昨日余额 + 今日领取 − 今日余额」反推：签到 +300、余额从 100 掉到 50 时，
-    /// 消耗是 350 而不是 50——消耗掉的 300 也要算进去。
-    /// 无法与前一天比较时为 None；反推成负数时取 0（说明还有别的加分来源）。
+    /// 只采信官方每日汇总里的 `spent`。没有官方数据时为 None，界面留空；
+    /// 不再按余额差反推，否则「缺数据」会被画成一条假的零消耗线。
     pub down: Option<f64>,
 }
 
@@ -247,18 +246,6 @@ fn local_epoch(now: chrono::NaiveDateTime) -> i64 {
         .single()
         .map(|d| d.timestamp())
         .unwrap_or_else(|| chrono::Local::now().timestamp())
-}
-
-/// 把 epoch 秒转成本地日期键，用于官方/本机获得行去重。
-fn usage_day_key(at: i64) -> String {
-    let secs = if at > 1_000_000_000_000 {
-        at / 1000
-    } else {
-        at
-    };
-    chrono::DateTime::from_timestamp(secs, 0)
-        .map(|d| d.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string())
-        .unwrap_or_default()
 }
 
 /// 官方明细行 → 按天汇总（消耗记正数，获得累加）。
@@ -480,13 +467,21 @@ impl Engine {
             usage_backfill_at: HashMap::new(),
         };
         // 明细行缓存落盘：下次打开明细页/弹窗先用上次结果秒开，再按新鲜度后台刷新。
+        // 旧版本曾把本机签到行混进这份缓存；官方唯一之后读入时统一剔掉。
         engine.usage_rows = engine
             .store
             .load_usage_rows()
             .unwrap_or_default()
             .entries
             .into_iter()
-            .map(|(k, e)| (k, (e.fetched_at, e.rows, e.daily_aggregate)))
+            .map(|(k, e)| {
+                let rows = e
+                    .rows
+                    .into_iter()
+                    .filter(|r| r.source == "official")
+                    .collect();
+                (k, (e.fetched_at, rows, e.daily_aggregate))
+            })
             .collect();
         // 老数据迁移：账号上带的是「按账号 id + 日期」的旧抖动，
         // 统一收敛到「平台基准 + 同平台序号错峰」，同一平台多账号才真正错开。
@@ -1385,7 +1380,7 @@ impl Engine {
         }
     }
 
-    /// 持锁阶段：写回令牌/身份、更新行缓存，合并本机签到并分页。
+    /// 持锁阶段：写回令牌/身份、更新行缓存并分页。
     pub fn apply_usage_detail(
         &mut self,
         plan: UsageDetailPlan,
@@ -1425,10 +1420,7 @@ impl Engine {
                     if matches!(e, Error::Auth(_)) {
                         self.note_error(&account_id, &e.user_message());
                     }
-                    note = Some(format!(
-                        "官方明细读取失败，以下为本机签到记录：{}",
-                        e.user_message()
-                    ));
+                    note = Some(format!("官方明细读取失败：{}", e.user_message()));
                 }
             } else if let Some((rows, daily)) = fetched.rows.clone() {
                 official_ok = true;
@@ -1489,9 +1481,9 @@ impl Engine {
         }
 
         if cap_usage {
-            note = Some("当前为本机签到记录，官方明细需要先登录网页".into());
+            note = Some("官方明细需要先登录网页".into());
         } else {
-            note = Some("该平台官方明细尚未接入，以下为本机签到记录".into());
+            note = Some("该平台官方明细尚未接入".into());
         }
         let identity_mismatch =
             matches!(plan.account.vendor, Vendor::TraeCn | Vendor::QoderCn)
@@ -1507,7 +1499,7 @@ impl Engine {
         )
     }
 
-    /// 合并本机签到、排序并切出当前页。
+    /// 排序并切出当前页。
     fn usage_page_from_rows(
         &self,
         plan: UsageDetailPlan,
@@ -1518,19 +1510,8 @@ impl Engine {
         note: Option<String>,
         identity_mismatch: bool,
     ) -> Result<UsagePage> {
-        let account_id = plan.account.id.as_str();
-        let official_days: std::collections::HashSet<String> = official_rows
-            .iter()
-            .filter(|i| i.delta > 0.0)
-            .filter_map(|i| i.at)
-            .map(usage_day_key)
-            .collect();
-        let local = self.local_grant_items(account_id, plan.from, plan.to);
-        official_rows.extend(
-            local
-                .into_iter()
-                .filter(|i| i.at.map(|at| !official_days.contains(&usage_day_key(at))).unwrap_or(true)),
-        );
+        // 旧版本缓存里可能混过本机签到行；官方唯一之后统一剔掉。
+        official_rows.retain(|i| i.source == "official");
         official_rows.sort_by(|a, b| b.at.unwrap_or(0).cmp(&a.at.unwrap_or(0)));
         let total = official_rows.len();
         let spent = official_rows
@@ -1561,8 +1542,9 @@ impl Engine {
 
     /// 读取某账号的积分明细。
     ///
-    /// 官方明细优先；平台没接入或本次读取失败时退回本机签到记录，
-    /// 并在 `note` 里说清楚原因——界面必须能区分「官方数据」和「本机兜底」。
+    /// 只返回官方数据；没有网页登录态或接口失败时返回空列表并在 `note`
+    /// 里说清原因，界面据此提示用户登录网页或稍后重试。
+    /// 不再混合本机签到记录，保证「统计」与「明细」看到的是同一份官方口径。
     pub async fn usage_detail(
         &mut self,
         account_id: &str,
@@ -1648,8 +1630,8 @@ impl Engine {
                 }
             }
             if !auth_failed {
-                // 一次把区间内的官方行取全，再和本机签到合并后统一分页；
-                // 否则「每页 10 条」会被额外插入的签到行撑破。
+                // 一次把区间内的官方行取全，再统一分页；
+                // 否则「每页 10 条」会被额外的行撑破。
                 let key = format!("{account_id}|{from}|{to}");
                 let now = chrono::Local::now().timestamp();
                 // 缓存优先：有就直接返回，翻页不再打官方接口；只在过期时打 stale 标记。
@@ -1696,10 +1678,7 @@ impl Engine {
                                     if matches!(e, Error::Auth(_)) {
                                         self.note_error(account_id, &e.user_message());
                                     }
-                                    note = Some(format!(
-                                        "官方明细读取失败，以下为本机签到记录：{}",
-                                        e.user_message()
-                                    ));
+                                    note = Some(format!("官方明细读取失败：{}", e.user_message()));
                                 }
                             }
                         }
@@ -1714,11 +1693,11 @@ impl Engine {
                 self.vault.flush()?;
             }
         } else if cap.usage {
-            // 平台支持官方明细，但这份凭据还缺网页登录态（目前是 Trae）。
+            // 平台支持官方明细，但这份凭据还缺网页登录态（目前是 Trae / Qoder）。
             // 界面会据此显示「登录网页读取官方明细」入口。
-            note = Some("当前为本机签到记录，官方明细需要先登录网页".into());
+            note = Some("官方明细需要先登录网页".into());
         } else {
-            note = Some("该平台官方明细尚未接入，以下为本机签到记录".into());
+            note = Some("该平台官方明细尚未接入".into());
         }
 
         // 网页登录态可能属于另一个账号：登错号时接口返回的是别人的数据。
@@ -1734,23 +1713,9 @@ impl Engine {
             }
         }
 
-        // 官方明细（WorkBuddy / Trae）只有模型调用的消耗流水，没有签到或奖励的
-        // 获得流水；获得行只能由本机签到记录补齐，并逐条标注 source=local。
-        // 合并后按时间倒序，再切出当前页。
+        // 只保留官方行；旧版本缓存里混过的本机签到行在这里统一剔掉。
         let mut all = official_rows;
-        // 官方发放记录已经覆盖的日期，不再重复插入本机签到，避免同一天出现两笔。
-        let official_days: std::collections::HashSet<String> = all
-            .iter()
-            .filter(|i| i.delta > 0.0)
-            .filter_map(|i| i.at)
-            .map(usage_day_key)
-            .collect();
-        let local = self.local_grant_items(account_id, from, to);
-        all.extend(
-            local
-                .into_iter()
-                .filter(|i| i.at.map(|at| !official_days.contains(&usage_day_key(at))).unwrap_or(true)),
-        );
+        all.retain(|i| i.source == "official");
         all.sort_by(|a, b| b.at.unwrap_or(0).cmp(&a.at.unwrap_or(0)));
         let total = all.len();
         let spent = all
@@ -1934,38 +1899,6 @@ impl Engine {
         Ok((rows, daily_aggregate))
     }
 
-    /// 本机签到流水转成「获得」明细行，用于官方明细缺失时的兜底。
-    fn local_grant_items(
-        &self,
-        account_id: &str,
-        from: chrono::NaiveDate,
-        to: chrono::NaiveDate,
-    ) -> Vec<UsageItem> {
-        self.store
-            .load_all_events()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|e| e.account_id == account_id && e.kind == "checkin")
-            .filter_map(|e| {
-                let delta = e.delta.filter(|d| *d > 0)?;
-                let d = ph_core::schedule::local_from_epoch(e.at)?.date();
-                if d < from || d > to {
-                    return None;
-                }
-                Some(UsageItem {
-                    id: format!("ev-{}-{}", e.account_id, e.at),
-                    at: Some(e.at),
-                    time_text: None,
-                    delta: delta as f64,
-                    kind: "grant".into(),
-                    title: "每日签到".into(),
-                    detail: Some(e.text),
-                    source: "local".into(),
-                })
-            })
-            .collect()
-    }
-
     /// 批量刷新官方明细的每日汇总缓存。
     ///
     /// `ttl_secs` 内刚抓过的账号直接跳过：自动刷新没必要每隔几分钟就把
@@ -2027,7 +1960,7 @@ impl Engine {
     /// 拉取某账号 `[from, to]` 的官方明细，写成按天汇总缓存。
     ///
     /// 消耗流水与发放行（活动 / 礼包）一起并入：明细页看到的「获得」与统计页的
-    /// 「新增」必须同源，否则统计永远只有本机签到那一笔，图看起来毫无变化。
+    /// 「新增」必须同源，都只认官方数据。
     /// 区间内**每一天都会写入**（没有消耗就是 0）：官方数据一旦覆盖某天，
     /// 统计就应相信它，而不是继续用余额反推。
     async fn refresh_usage_range(
@@ -2071,8 +2004,16 @@ impl Engine {
         let mut rows = Self::fetch_usage_rows(&account, &cred, from, to)
             .await?
             .0;
-        // 发放行与消耗走不同接口：发放失败不能连累已经拿到的消耗数据。
-        if let Ok(grants) = provider.usage_grants(&account, &cred, from, to).await {
+        // 发放行与消耗走不同接口：发放失败不能连累已经拿到的消耗数据；
+        // 但发放拿不到时也不能把之前缓存的官方获得抹成 0。
+        let grants_ready = provider.usage_grants_ready(&cred);
+        let grants = if grants_ready {
+            provider.usage_grants(&account, &cred, from, to).await.ok()
+        } else {
+            None
+        };
+        let gains_authoritative = grants.is_some();
+        if let Some(grants) = grants {
             rows.extend(grants);
         }
 
@@ -2087,7 +2028,16 @@ impl Engine {
         let to_key = to.format("%Y-%m-%d").to_string();
         let slot = cache.days.entry(account_id.to_string()).or_default();
         slot.retain(|k, _| k.as_str() < from_key.as_str() || k.as_str() > to_key.as_str());
-        slot.extend(daily);
+        for (day, incoming) in daily {
+            let had = slot.contains_key(&day);
+            let entry = slot.entry(day).or_default();
+            entry.spent = incoming.spent;
+            // 发放接口没跑成（缺网页登录态或上游失败）时保留旧值；
+            // 新的一天没有旧值，只能先记 0。
+            if gains_authoritative || !had {
+                entry.gained = incoming.gained;
+            }
+        }
         cache
             .fetched_at
             .insert(account_id.to_string(), chrono::Local::now().timestamp());
@@ -2101,7 +2051,7 @@ impl Engine {
     /// 按自然月切段：一次翻一整年的流水容易被分页上限截断，也会让单次请求过慢。
     /// 返回 true 表示至少成功补了一段，界面据此重绘。
     ///
-    /// 失败只记日志、不向上抛：统计页照旧用现有数据（缓存或本机签到）绘图。
+    /// 失败只记日志、不向上抛：统计页照旧用已有的官方缓存绘图。
     pub async fn backfill_usage_range(
         &mut self,
         vendor: Option<Vendor>,
@@ -2792,73 +2742,15 @@ impl Engine {
             }
         }
 
-        // 每天签到实际领取：只认 checkin 且 delta>0，按账号分开记——
-        // 「消耗」要一个账号一个账号地决定用官方数据还是余额反推。
-        let mut claimed: BTreeMap<chrono::NaiveDate, BTreeMap<String, f64>> = BTreeMap::new();
-        if let Ok(events) = self.store.load_all_events() {
-            for e in events {
-                if e.kind != "checkin" {
-                    continue;
-                }
-                if vendor.is_some_and(|v| e.vendor != v) {
-                    continue;
-                }
-                if !ids.iter().any(|id| *id == e.account_id) {
-                    continue;
-                }
-                let Some(delta) = e.delta.filter(|d| *d > 0) else {
-                    continue;
-                };
-                let Some(dt) = ph_core::schedule::local_from_epoch(e.at) else {
-                    continue;
-                };
-                let d = dt.date();
-                if d < from || d > to {
-                    continue;
-                }
-                *claimed
-                    .entry(d)
-                    .or_default()
-                    .entry(e.account_id.clone())
-                    .or_default() += delta as f64;
-            }
-        }
-
-        // 官方明细的每日汇总：有就在那一天优先用它，没有才退回余额反推。
+        // 官方明细的每日汇总：统计的「获得 / 消耗」只认它，缺失就留空。
         let usage = self.store.load_usage_cache().unwrap_or_default();
 
-        // 每个账号每天的「获得 / 消耗」先算好：
-        // 1. 口径与明细页一致（官方获得优先，缺失用本机签到；消耗官方优先，缺失按余额反推）；
-        // 2. 余额采样缺失的日子要靠它反推总额。
+        // 每个账号每天先向官方缓存要「获得 / 消耗」。
+        // 官方没有覆盖这一天时返回 None，由前端断线，不再退回本机签到或余额反推。
         let flow_of = |id: &str, d: chrono::NaiveDate| -> (Option<f64>, Option<f64>) {
             let key = d.format("%Y-%m-%d").to_string();
-            let claim = claimed
-                .get(&d)
-                .and_then(|m| m.get(id))
-                .copied()
-                .unwrap_or(0.0);
-            let up = match usage.gained_on(id, &key) {
-                // 官方有获得就以官方为准，不再叠加本机签到。
-                Some(g) if g > 0.0 => Some(g),
-                _ if claim > 0.0 => Some(claim),
-                // 官方覆盖了当天但没有获得：0 是事实，不是缺失。
-                Some(_) => Some(0.0),
-                None => None,
-            };
-            let down = match usage.spent_on(id, &key) {
-                Some(spent) => Some(spent.max(0.0)),
-                None => {
-                    let today = per_day.get(&d).and_then(|m| m.get(id)).copied();
-                    let prev = per_day
-                        .get(&(d - chrono::Duration::days(1)))
-                        .and_then(|m| m.get(id))
-                        .copied();
-                    match (today, prev) {
-                        (Some(tb), Some(pb)) => Some((claim - (tb - pb)).max(0.0)),
-                        _ => None,
-                    }
-                }
-            };
+            let up = usage.gained_on(id, &key).map(|g| g.max(0.0));
+            let down = usage.spent_on(id, &key).map(|s| s.max(0.0));
             (up, down)
         };
 
@@ -2942,14 +2834,8 @@ impl Engine {
                 Some(pt) if known > 0 => Some(total - pt),
                 _ => None,
             };
-            // 有余额采样却没有获得证据：新增就是 0，不能让线断掉。
-            let up = if up_known {
-                Some(up_sum)
-            } else if known > 0 {
-                Some(0.0)
-            } else {
-                None
-            };
+            // 只画官方有数据的日子；没有官方获得时保持 None，让曲线断开。
+            let up = up_known.then_some(up_sum);
             if known > 0 {
                 prev = Some(total);
             }
@@ -3552,9 +3438,9 @@ mod tests {
     }
 
     #[test]
-    fn daily_series_takes_new_from_claims_and_derives_spend() {
-        // 用户例子：昨日 100，今日签到领 300，用掉一部分后余额剩 50。
-        // 新增应为 300（领取），消耗应为 100 + 300 − 50 = 350，净值 −50。
+    fn daily_series_ignores_local_claims_without_official_data() {
+        // 只有本机签到、没有官方每日汇总时，新增与消耗都留空；
+        // 净值仍然来自余额差，用来画总额曲线。
         let dir = tmpdir("trend-claim");
         let mut e = Engine::open(Some(dir.clone())).unwrap();
         let acc = e
@@ -3584,7 +3470,7 @@ mod tests {
                 Some(300),
             ))
             .unwrap();
-        // 重复签到记的是 None，不该被算成领取
+        // 重复签到记的是 None，更不该被算成领取
         e.store
             .append_event(&ph_core::ActivityEvent::checkin(
                 &acc,
@@ -3596,15 +3482,15 @@ mod tests {
 
         let series = e.daily_series(2);
         let last = series.last().unwrap();
-        assert_eq!(last.up, Some(300.0), "新增只看签到领取流水");
-        assert_eq!(last.down, Some(350.0), "消耗 = 昨日余额 + 今日领取 − 今日余额");
+        assert_eq!(last.up, None, "没有官方获得时不使用本机签到");
+        assert_eq!(last.down, None, "没有官方消耗时不再按余额反推");
         assert_eq!(last.gain, Some(-50.0), "净值仍是余额差");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn official_usage_overrides_derived_spend() {
-        // 同样的余额与签到，只要官方明细覆盖了今天，就采信官方消耗。
+    fn official_usage_is_authoritative_even_when_gain_is_zero() {
+        // 官方明细覆盖了今天：消耗采信官方；获得为 0 也是事实，不再叠加本机 300。
         let dir = tmpdir("trend-official");
         let mut e = Engine::open(Some(dir.clone())).unwrap();
         let acc = e
@@ -3645,7 +3531,7 @@ mod tests {
         e.store.save_usage_cache(&cache).unwrap();
 
         let last = e.daily_series(2).pop().unwrap();
-        assert_eq!(last.up, Some(300.0));
+        assert_eq!(last.up, Some(0.0), "官方获得为 0 时不再退回本机签到");
         assert_eq!(last.down, Some(320.0), "官方明细优先于余额反推");
         assert_eq!(last.gain, Some(-50.0));
         let _ = std::fs::remove_dir_all(&dir);
@@ -3684,9 +3570,9 @@ mod tests {
     }
 
     #[test]
-    fn daily_series_prefers_official_gain_over_local_claim() {
+    fn daily_series_uses_official_gain_only() {
         // 官方明细当天记了 500（活动积分/礼包奖励等），本机签到流水也有 300：
-        // 同一天只算一次，且以官方为准，不叠加。
+        // 只采信官方，不叠加本机。
         let dir = tmpdir("trend-official-gain");
         let mut e = Engine::open(Some(dir.clone())).unwrap();
         let acc = e
@@ -3727,9 +3613,8 @@ mod tests {
     }
 
     #[test]
-    fn daily_series_falls_back_to_local_claim_when_official_gain_is_zero() {
-        // 官方抓取会把窗口内每一天都写一行（当天没获得记 0），
-        // 判断必须看「> 0」，否则本机签到会被抹成 0。
+    fn daily_series_reports_official_zero_gain_without_local_fallback() {
+        // 官方覆盖了当天但获得为 0：0 是事实，不再拿本机签到补成 300。
         let dir = tmpdir("trend-official-gain-zero");
         let mut e = Engine::open(Some(dir.clone())).unwrap();
         let acc = e
@@ -3765,7 +3650,7 @@ mod tests {
         e.store.save_usage_cache(&cache).unwrap();
 
         let last = e.daily_series(1).pop().unwrap();
-        assert_eq!(last.up, Some(300.0), "官方获得为 0 时退回本机签到");
+        assert_eq!(last.up, Some(0.0), "官方获得为 0 时不再退回本机签到");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3971,7 +3856,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn usage_detail_falls_back_to_local_grants() {
+    async fn usage_detail_without_web_login_has_no_local_rows() {
         let dir = tmpdir("usage-local");
         let mut e = Engine::open(Some(dir.clone())).unwrap();
         let acc = e
@@ -3996,41 +3881,51 @@ mod tests {
             .usage_detail(&acc.id, today, today, 1, 50, false)
             .await
             .unwrap();
-        assert!(!page.official, "没有网页登录态时退回本机记录");
+        assert!(!page.official, "没有网页登录态时没有官方明细");
         assert!(page.note.unwrap().contains("登录网页"));
-        assert_eq!(page.items.len(), 1);
-        let item = &page.items[0];
-        assert_eq!(item.kind, "grant");
-        assert_eq!(item.source, "local");
-        assert_eq!(item.delta, 100.0);
-        assert_eq!(page.gained, 100.0);
+        assert_eq!(page.total, 0, "本机签到不再补进明细");
+        assert!(page.items.is_empty());
+        assert_eq!(page.gained, 0.0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
-    async fn usage_detail_pages_local_grants_exactly() {
-        // 没有官方明细时，本机签到也要严格按每页条数分页。
+    async fn usage_detail_pages_official_rows_only() {
+        // 明细分页只切官方行：本机签到即使有 25 条，也不能混进来。
         let dir = tmpdir("usage-local-pages");
         let mut e = Engine::open(Some(dir.clone())).unwrap();
-        let acc = e
-            .add_account(
-                Vendor::TraeCn,
-                "Trae 主号",
-                Credential::from_refresh_token("tok-usage-pages"),
-            )
-            .unwrap();
+        let mut cred = Credential::from_refresh_token("tok-usage-pages");
+        cred.access_token = Some("at".into());
+        cred.expires_at = Some(chrono::Local::now().timestamp() + 86_400);
+        cred.refresh_token = None;
+        let acc = e.add_account(Vendor::WorkBuddy, "缓存号", cred).unwrap();
         let today = chrono::Local::now().date_naive();
+        let at0 = local_epoch(today.and_hms_opt(0, 0, 0).unwrap());
         for i in 0..25 {
-            let at = local_epoch(today.and_hms_opt(0, 0, 0).unwrap()) + i * 60;
             e.store
                 .append_event(&ph_core::ActivityEvent::checkin(
                     &acc,
-                    at,
+                    at0 + i * 60,
                     "已领取",
                     Some(100),
                 ))
                 .unwrap();
         }
+        let key = format!("{}|{}|{}", acc.id, today, today);
+        let rows: Vec<UsageItem> = (0..25)
+            .map(|i| UsageItem {
+                id: format!("row-{i}"),
+                at: Some(at0 + i * 60),
+                time_text: None,
+                delta: -100.0,
+                kind: "usage".into(),
+                title: "模型".into(),
+                detail: None,
+                source: "official".into(),
+            })
+            .collect();
+        e.usage_rows
+            .insert(key, (chrono::Local::now().timestamp(), rows, false));
 
         let first = e
             .usage_detail(&acc.id, today, today, 1, 10, false)
@@ -4039,7 +3934,8 @@ mod tests {
         assert_eq!(first.total, 25);
         assert_eq!(first.items.len(), 10);
         assert!(first.has_more);
-        assert_eq!(first.gained, 2500.0);
+        assert_eq!(first.gained, 0.0);
+        assert_eq!(first.spent, 2500.0);
 
         let last = e
             .usage_detail(&acc.id, today, today, 3, 10, false)
@@ -4049,6 +3945,7 @@ mod tests {
         assert!(!last.has_more);
         // 倒序：第一页最新，最后一页最早。
         assert!(first.items[0].at > last.items[0].at);
+        assert!(first.items.iter().all(|i| i.source == "official"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4365,6 +4262,16 @@ mod tests {
                 Some(100),
             ))
             .unwrap();
+        // 统计只认官方每日汇总：今天 WB 领了 100，Trae 没有官方数据。
+        let mut cache = ph_core::UsageCache::default();
+        cache.days.entry(wb.id.clone()).or_default().insert(
+            today.format("%Y-%m-%d").to_string(),
+            ph_core::UsageDay {
+                spent: 0.0,
+                gained: 100.0,
+            },
+        );
+        e.store.save_usage_cache(&cache).unwrap();
 
         // 全平台：总额 700，新增 100
         let all = e.daily_series(2);
@@ -4377,10 +4284,10 @@ mod tests {
         assert_eq!(only.last().unwrap().total, 200.0);
         assert_eq!(only.last().unwrap().up, Some(100.0));
 
-        // 只算 Trae：没有领取流水，新增为 0
+        // 只算 Trae：没有官方汇总，新增留空而不是拿本机签到补 0
         let trae_only = e.series(Some(Vendor::TraeCn), yesterday, today);
         assert_eq!(trae_only.last().unwrap().total, 500.0);
-        assert_eq!(trae_only.last().unwrap().up, Some(0.0));
+        assert_eq!(trae_only.last().unwrap().up, None);
 
         // 年度视图：固定 12 条，有数据的月填数、没采样的月占位
         let months = e.monthly_series_of_year(None, today.year());
@@ -4459,6 +4366,16 @@ mod tests {
                 Some(100),
             ))
             .unwrap();
+        // 统计只认官方汇总：1-1 官方记了 100 获得。
+        let mut cache = ph_core::UsageCache::default();
+        cache.days.entry(acc.id.clone()).or_default().insert(
+            jan1.format("%Y-%m-%d").to_string(),
+            ph_core::UsageDay {
+                spent: 0.0,
+                gained: 100.0,
+            },
+        );
+        e.store.save_usage_cache(&cache).unwrap();
 
         // 去年：只有 12 月有数据，且不能把今年 1 月的数算进来
         let last = e.monthly_series_of_year(None, prev_year);

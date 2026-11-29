@@ -39,7 +39,7 @@ export const api = {
   /** 某一年 1~12 月的三项汇总，固定 12 条（没采样的月 days 为 0） */
   creditYearMonths: (vendor: string | null, year: number) =>
     invoke<MonthPoint[]>("credit_year_months", { vendor, year }),
-  /** 某账号的积分明细；官方优先，未接入时后端返回本机签到记录 */
+  /** 某账号的积分明细；只返回官方数据，未登录网页或接口失败时为空并带提示 */
   usageDetail: (
     accountId: string,
     from: string,

@@ -2508,6 +2508,11 @@ html[data-window="ball"] body {
   color: var(--faint);
 }
 
+/* 官方接口暂时不可用、正在显示上次缓存时，用警示色提醒 */
+.usage-summary small.stale {
+  color: var(--warn);
+}
+
 .usage-spend {
   color: var(--danger);
 }

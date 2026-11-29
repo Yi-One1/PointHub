@@ -1,11 +1,11 @@
 # 项目进展交接（progress）
 
 > 给新对话看的**当前快照**：只写结论与可验证事实，过程细节见 `CHANGELOG.md`、
-> `docs/SPEC.md`、`DECISIONS.md`。最后更新：2026-11-29，当前版本 **v0.18.0**。
-> 测试基线：Rust workspace **194** / 前端 **149**（桌面端 23 项）。
+> `docs/SPEC.md`、`DECISIONS.md`。最后更新：2026-11-29，当前版本 **v0.18.1**。
+> 测试基线：Rust workspace **194** / 前端 **150**（147 通过 + 3 项需 Pillow；桌面端 23 项）。
 
 仓库：`https://github.com/Yi-One1/PointHub`（`main`，2026-11-29 由 `master` 改名）
-最新发布：<https://github.com/Yi-One1/PointHub/releases/tag/v0.18.0>
+最新发布：<https://github.com/Yi-One1/PointHub/releases/tag/v0.18.1>
 
 ---
 
@@ -33,6 +33,17 @@
 ---
 
 ## 已完成的事项
+
+### 0.18.1（2026-11-29 当晚，仅修统计页）
+
+- **历史月份总额仍消失**：0.18.0 只改了后端反推，前端曲线起点没跟上。起点原来只取
+  「首次官方积分变化」，首次变化落在下个月时整月被判为「起点之前」而抹空。
+  现取「首次变化」与「第一个真正有余额的位置」中较早者，月度 / 年度共用
+  `startIndex(fallback, hasData)`。
+- 触发条件很窄：账号流水起点晚于所选月份（安装版 6 个账号 11-01 才起流水，而
+  10-30/10-31 的余额已可由次日流水反推）。预览版旧数据 10-19 就有流水，所以验不出来。
+- 验收方式改为**装一次**：静默装 0.18.1 → 看 FileVersion、账号数 6 未变 →
+  打开统计页切到 2026-10，全部平台与 WorkBuddy 的月度、年度曲线都在。
 
 ### 0.18.0
 
@@ -149,8 +160,8 @@
 
 | 项 | 值 |
 |---|---|
-| Windows 正式包 | `dist/积分枢纽PointHub_v0.18.0.exe`（便携）+ `_Setup.exe`（安装版）；历史版本均在 `dist/`。GitHub Release 另用同内容 ASCII 副本 `PointHub_v0.18.0.exe`（MD5 与中文名一致，只为避开 URL 编码） |
-| Android 正式包 | `dist/积分枢纽PointHub_v0.18.0.apk`（arm64，8.8 MB，versionCode 18000） |
+| Windows 正式包 | `dist/积分枢纽PointHub_v0.18.1.exe`（便携）+ `_Setup.exe`（安装版）；历史版本均在 `dist/`。GitHub Release 另用同内容 ASCII 副本 `PointHub_v0.18.1.exe`（MD5 与中文名一致，只为避开 URL 编码） |
+| Android 正式包 | `dist/积分枢纽PointHub_v0.18.0.apk`（arm64，8.8 MB，versionCode 18000）；**仍含 0.18.0 的统计页缺陷**，未随 0.18.1 重打 |
 | 数据目录 | 发行版 `<exe 所在目录>\data`；预览 `dist\data`（D20） |
 | 用户真机安装 | `D:\APP\积分枢纽PointHub\PointHub`，数据在 `D:\...\PointHub\data`——**不要动** |
 | 局域网地址 | `http://<PC 内网 IP>:47821`，配对码见设置页 |
@@ -170,12 +181,16 @@
   `tsc --noEmit` 与 `vite build` 通过。
 - 0.18.0 新增测试：签到自动旅行的触发条件、文案拼接、活动去重与失败抑制；
   历史月份总额反推；今日已签跳过重复签到；Trae 授权昵称替换默认名。
+- 0.18.1 产物：Windows 便携 5,982,208 字节 / 安装包 2,489,973 字节，FileVersion 0.18.1；
+  `verify-release.ps1` 三项全 PASS（版本四处一致、产物晚于源码、ASCII 副本同哈希）。
 - 0.18.0 产物：Windows 便携 5.71 MB / 安装包 2.38 MB，FileVersion 0.18.0；
   Android arm64 8.8 MB（versionName 0.18.0 / versionCode 18000 / targetSdk 36 /
   debug 签名，`aapt` 与 `apksigner` 校验通过）。
 - 真实账号：Trae 网页 `GetUserInfo.UserID` 与导入账号 `platform_uid` 一致；
   WorkBuddy 网页「套餐与积分」与软件数据一致。
 - **未验证**：局域网端到端、跨设备 `sync_merge` 实测、0.18.0 安卓包真机安装与运行。
+- 0.18.1 已验证：静默安装后 FileVersion 0.18.1、账号 6 个未丢、统计页 2026-10 与
+  2026 年度曲线齐全（全部平台 + WorkBuddy 两处截图核对）。
 - **环境依赖**：前端 3 条图标断言会调 `scripts/gen-app-icons.py`，需要 Python 3 + Pillow；
   缺 Pillow 时是 146/149（报 `No module named 'PIL'`），不是代码回归。
 

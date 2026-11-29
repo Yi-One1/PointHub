@@ -180,6 +180,14 @@ PointHub/
 > 预览版是调试构建，数据与正式版（安装目录的 `data`）相互隔离：预览里看不到
 > 正式版的账号是正常的，反之亦然。
 
+**要用正式版的数据验收，双击 `2. 一键启动预览(真实数据副本).bat`**：它先把已安装版本的
+`data` 复制到 `%TEMP%\pointhub-preview\data`，再让预览指向这份副本——安装目录只读不写，
+你看到的账号、历史、稀疏程度与正式版完全一致。
+
+为什么需要这一步：历史数据和打包是两个独立的坑。0.18.0 的统计页缺陷只在「账号流水
+起点晚于所选月份」时触发，预览那份旧数据天天有流水，所以预览一路正常、安装版整月空白。
+**只跑预览不跑安装版，验不出数据相关的缺陷**；只跑安装版不跑预览，又太慢。两个都跑。
+
 ### 想自己敲命令
 
 ```bash
@@ -206,6 +214,16 @@ powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1 -Installer
 
 上传 GitHub Release 时另存一份 ASCII 名副本（`PointHub_v<版本>.exe` / `.apk`），
 与中文名文件**逐字节相同**，只为避开下载链接的 URL 编码问题；两套并存不是命名漂移。
+
+打包后先自检，再上传：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/verify-release.ps1
+```
+
+它核对三件事：版本在 Cargo / package.json / tauri.conf / 产物 FileVersion 四处一致；
+**产物比最新源码新**（这一条专门抓「拿昨天的包当今天的发」）；加 `-Remote` 时还比对
+GitHub Release 资产与本地的 SHA-256。任何一项不通过就以非 0 退出。
 
 ### 图标
 

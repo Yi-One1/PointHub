@@ -9,11 +9,37 @@
 # corrupt parsing.
 
 param(
+    # Run the preview against a copy of the installed app's data instead of
+    # dist\data. The copy is what keeps the real account data untouched while
+    # the preview sees the same history the installed build sees -- a bug that
+    # only appears on real, sparse data then shows up in the preview too.
+    [switch]$CloneData,
+    # Explicit source folder for -CloneData (defaults to the installed app).
+    [string]$DataDir,
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$AppArgs
 )
 
 $ErrorActionPreference = "Stop"
+
+function Resolve-InstalledData {
+    $hives = @(
+        "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall",
+        "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall",
+        "HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"
+    )
+    $hits = @()
+    foreach ($hive in $hives) {
+        if (-not (Test-Path $hive)) { continue }
+        Get-ChildItem $hive -ErrorAction SilentlyContinue | ForEach-Object {
+            $p = Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue
+            if ($p.DisplayName -like "*PointHub*" -and $p.InstallLocation) {
+                $hits += (Join-Path $p.InstallLocation.Trim('"') "data")
+            }
+        }
+    }
+    $hits | Where-Object { Test-Path $_ } | Select-Object -First 1
+}
 
 # scripts\ -> project root
 $root = Split-Path -Parent $PSScriptRoot
@@ -25,7 +51,7 @@ $exe = Join-Path $crate "target\debug\pointhub.exe"
 # would show stale UI. Close it first so this launch always shows the new build.
 $running = Get-Process pointhub -ErrorAction SilentlyContinue
 if ($running) {
-    Write-Host "[0/2] closing running PointHub..." -ForegroundColor DarkGray
+    Write-Host "[0/3] closing running PointHub..." -ForegroundColor DarkGray
     $running | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 400
 }
@@ -51,7 +77,7 @@ $distNewest = Newest (Get-ChildItem $distDir -Recurse -File -ErrorAction Silentl
 
 $needUi = (-not $distNewest) -or ($uiNewest -and $uiNewest.LastWriteTime -gt $distNewest.LastWriteTime)
 if ($needUi) {
-    Write-Host "[1/2] frontend changed, building..." -ForegroundColor Cyan
+    Write-Host "[1/3] frontend changed, building..." -ForegroundColor Cyan
     Push-Location $ui
     if (-not (Test-Path "node_modules")) {
         Write-Host "      installing npm packages (first run only)..." -ForegroundColor DarkGray
@@ -62,7 +88,7 @@ if ($needUi) {
     Pop-Location
     $distNewest = Newest (Get-ChildItem $distDir -Recurse -File)
 } else {
-    Write-Host "[1/2] frontend unchanged" -ForegroundColor DarkGray
+    Write-Host "[1/3] frontend unchanged" -ForegroundColor DarkGray
 }
 
 # --- 2. rust: rebuild only if a source file is newer than the exe -----------
@@ -82,13 +108,13 @@ $exeFile = Get-Item $exe -ErrorAction SilentlyContinue
 
 $needRs = (-not $exeFile) -or ($rsNewest -and $rsNewest.LastWriteTime -gt $exeFile.LastWriteTime)
 if ($needRs) {
-    Write-Host "[2/2] rust changed, compiling (about 25s)..." -ForegroundColor Cyan
+    Write-Host "[2/3] rust changed, compiling (about 25s)..." -ForegroundColor Cyan
     Push-Location $crate
     cargo build
     if ($LASTEXITCODE -ne 0) { Pop-Location; throw "rust build failed" }
     Pop-Location
 } else {
-    Write-Host "[2/2] binary up to date" -ForegroundColor DarkGray
+    Write-Host "[2/3] binary up to date" -ForegroundColor DarkGray
 }
 
 Write-Host ""
@@ -101,6 +127,35 @@ Write-Host "Starting PointHub (close this window to quit)..." -ForegroundColor G
 # installed app's record. Callers can still override with --data-dir.
 # Do not create the data folder here: after the user moves the data directory away,
 # recreating it would make the old location look like it was not cleaned up.
-$env:POINTHUB_POINTER_DIR = Join-Path $root "dist"
-$env:POINTHUB_DEFAULT_DATA_DIR = Join-Path $root "dist\data"
+if ($CloneData -or $DataDir) {
+    $source = $DataDir
+    if (-not $source) { $source = Resolve-InstalledData }
+    if (-not $source) {
+        throw "No installed copy found in the registry. Pass -DataDir <installed data folder>."
+    }
+    if (-not (Test-Path $source)) { throw "Data folder does not exist: $source" }
+    $source = (Resolve-Path $source).Path
+
+    # Clone root lives under %TEMP%, so neither dist\data (preview history) nor
+    # the installed folder is written to. Re-cloning drops user edits on purpose:
+    # the point is to reproduce what the installed build sees right now.
+    $cloneRoot = Join-Path $env:TEMP "pointhub-preview"
+    $cloneDataDir = Join-Path $cloneRoot "data"
+    $pointerDir = Join-Path $cloneRoot "pointer"
+    Write-Host ""
+    Write-Host "[3/3] cloning data from $source" -ForegroundColor Cyan
+    if (Test-Path $cloneRoot) { Remove-Item $cloneRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    New-Item -ItemType Directory -Force -Path $cloneDataDir | Out-Null
+    New-Item -ItemType Directory -Force -Path $pointerDir | Out-Null
+    Copy-Item (Join-Path $source "*") $cloneDataDir -Recurse -Force -ErrorAction SilentlyContinue
+    if (-not (Test-Path (Join-Path $cloneDataDir "accounts.json"))) {
+        throw "Clone incomplete: accounts.json missing under $cloneDataDir"
+    }
+    $env:POINTHUB_POINTER_DIR = $pointerDir
+    $env:POINTHUB_DEFAULT_DATA_DIR = $cloneDataDir
+    Write-Host "      clone at $cloneDataDir (source left untouched)" -ForegroundColor DarkGray
+} else {
+    $env:POINTHUB_POINTER_DIR = Join-Path $root "dist"
+    $env:POINTHUB_DEFAULT_DATA_DIR = Join-Path $root "dist\data"
+}
 & $exe @AppArgs

@@ -148,6 +148,21 @@ fn with_ua(rb: reqwest::RequestBuilder, cred: &Credential) -> reqwest::RequestBu
     }
 }
 
+/// 成长中心常见的英文拒绝文案转成中文，保留原文便于排查。
+///
+/// 能量不足是业务常态（按钮本就按 10 能量置灰），界面不该只给一句
+/// `insufficient energy`；其他未知消息原样返回，不猜测含义。
+fn localize_growth_error(err: Error) -> Error {
+    let text = match &err {
+        Error::Upstream(m) | Error::NotEligible(m) | Error::Auth(m) => m.clone(),
+        _ => return err,
+    };
+    if text.to_ascii_lowercase().contains("insufficient energy") {
+        return Error::Upstream("能量不足（insufficient energy）".into());
+    }
+    err
+}
+
 /// 解析「查 Buddy 能量」响应。
 ///
 /// 关键字段都在 `data` 下：`balance`（能量）、`cost_per_open`（单次成本）、
@@ -1276,8 +1291,11 @@ impl Provider for WorkBuddyProvider {
     async fn buddy_quota(&self, _account: &Account, cred: &Credential) -> Result<BuddyQuota> {
         let mut cred = cred.clone();
         self.ensure_token(&mut cred).await?;
-        let body = self.growth_get("/buddy/quota", &cred).await?;
-        parse_buddy_quota(&body)
+        let body = self
+            .growth_get("/buddy/quota", &cred)
+            .await
+            .map_err(localize_growth_error)?;
+        parse_buddy_quota(&body).map_err(localize_growth_error)
     }
 
     /// 开启盲盒。`client_token` 是活动接口要求的幂等 token，缺了会被 400。
@@ -1294,8 +1312,11 @@ impl Provider for WorkBuddyProvider {
             "count": count,
             "client_token": format!("u-{:032x}", rand::random::<u128>()),
         });
-        let body = self.growth_post("/buddy/open", &cred, &payload).await?;
-        parse_blindbox_open(&body, count)
+        let body = self
+            .growth_post("/buddy/open", &cred, &payload)
+            .await
+            .map_err(localize_growth_error)?;
+        parse_blindbox_open(&body, count).map_err(localize_growth_error)
     }
 }
 
@@ -1898,5 +1919,24 @@ mod tests {
 
         let err = parse_blindbox_open(&json!({"code": 0, "msg": "能量不足"}), 1).unwrap();
         assert_eq!(err.note.as_deref(), Some("能量不足"));
+    }
+
+    #[test]
+    fn growth_energy_error_is_localized() {
+        // 平台在 4xx 时只回英文；界面要能直接看懂，同时保留原文。
+        let err = localize_growth_error(Error::Upstream("insufficient energy".into()));
+        assert!(err.user_message().contains("能量不足"));
+        assert!(err.user_message().contains("insufficient energy"));
+
+        // 解析层的拒绝（code != 0）也走同一映射
+        let err = localize_growth_error(
+            parse_blindbox_open(&json!({"code": 400, "msg": "insufficient energy"}), 1)
+                .unwrap_err(),
+        );
+        assert!(err.user_message().contains("能量不足"));
+
+        // 未知消息原样保留，不猜测
+        let err = localize_growth_error(Error::Upstream("活动已结束".into()));
+        assert!(err.user_message().contains("活动已结束"));
     }
 }

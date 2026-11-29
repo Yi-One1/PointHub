@@ -278,13 +278,25 @@ test("年度图逐月标注（日线仍按 6 档抽稀）", () => {
   assert.match(CHART, /const step = labelStep\(points\.length, labelAll\);/);
 });
 
-test("统计页右上角不再有「返回总览」按钮", () => {
+test("统计页右上角只有刷新入口，不再有「返回总览」按钮", () => {
   assert.ok(!TRENDS.includes("返回总览"), "按钮文案应已删除");
   assert.ok(!TRENDS.includes("onBack"), "TrendsScreen 不该再收 onBack");
   assert.ok(!APP.includes("onBack="), "App 也不该再传 onBack");
-  // 顶部只剩标题与说明，不再有独立的按钮容器
+  // 顶部按钮区只放「刷新」：余额与明细一起刷新，与总览 / 明细页同一条路径。
   const head = TRENDS.slice(TRENDS.indexOf('<div className="head">'), TRENDS.indexOf('<div className="field">'));
-  assert.ok(!head.includes('className="acts"'), "head 里不该再有按钮区");
+  assert.ok(head.includes('className="acts"'), "head 需要按钮区放刷新");
+  assert.match(head, /title="刷新积分余额与明细"/);
+  assert.ok(head.includes('{refreshingAll ? "刷新中…" : "刷新"}'), "刷新按钮要显示进行中");
+});
+
+test("统计页「刷新」调用总览同一条刷新路径，完成后重读起点并静默重绘两张图", () => {
+  // App 把 total refresh 传进来，避免统计页另造一套刷新口径。
+  assert.match(APP, /<TrendsScreen[\s\S]{0,160}?onRefresh=\{refresh\}/);
+  assert.match(TRENDS, /onRefresh: \(\) => void \| Promise<void>;/);
+  assert.match(TRENDS, /await onRefresh\(\)/);
+  assert.match(TRENDS, /loadFirstChange\(\);\s*loadDays\(true\);\s*loadMonths\(true\);/);
+  // 刷新期间禁用按钮，防连点叠请求。
+  assert.match(TRENDS, /disabled=\{refreshingAll\}/);
 });
 
 test("统计页按需补拉官方明细：先秒开，补完静默重绘", () => {

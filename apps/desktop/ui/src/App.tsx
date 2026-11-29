@@ -352,7 +352,12 @@ export default function App() {
         )}
 
         {tab === "trends" && view.mode !== "remote" && (
-          <TrendsScreen view={view} scope={trendScope} onScope={setTrendScope} />
+          <TrendsScreen
+            view={view}
+            scope={trendScope}
+            onScope={setTrendScope}
+            onRefresh={refresh}
+          />
         )}
 
         {tab === "usage" && view.mode !== "remote" && (

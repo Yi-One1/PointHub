@@ -70,11 +70,14 @@ export function TrendsScreen({
   view,
   scope,
   onScope,
+  onRefresh,
 }: {
   view: StateView;
   /** null = 全部平台 */
   scope: string | null;
   onScope: (v: string | null) => void;
+  /** 与总览「刷新」等价：同时刷新积分余额与明细，再重绘两张图 */
+  onRefresh: () => void | Promise<void>;
 }) {
   // 每次渲染重算「今天」：跨零点后切换器的禁用态与上界会自动跟着变。
   const today = new Date();
@@ -199,6 +202,21 @@ export function TrendsScreen({
   useEffect(() => {
     loadMonths(false);
   }, [loadMonths]);
+
+  // 与总览 / 明细页共用同一条刷新路径：余额与明细一起更新，再重绘两张图。
+  const [refreshingAll, setRefreshingAll] = useState(false);
+  const refreshAll = async () => {
+    setRefreshingAll(true);
+    try {
+      await onRefresh();
+    } finally {
+      setRefreshingAll(false);
+    }
+    // 刷新可能补到更早的官方数据，起点要重读；两张图静默重绘，不闪空白。
+    loadFirstChange();
+    loadDays(true);
+    loadMonths(true);
+  };
 
   // 后端把缺失的官方明细补齐后会发这条事件：只重绘被它影响到的图。
   // 事件带平台与区间，避免「补某个平台某一年」时把所有图都重画一遍。
@@ -341,6 +359,16 @@ export function TrendsScreen({
             每月固定 1 号到月末、每年固定 1–12 月；曲线从首次积分变化开始。
           </p>
           {updated && <p className="sub">已按官方明细更新</p>}
+        </div>
+        <div className="acts">
+          <button
+            className="btn"
+            onClick={() => void refreshAll()}
+            disabled={refreshingAll}
+            title="刷新积分余额与明细"
+          >
+            {refreshingAll ? "刷新中…" : "刷新"}
+          </button>
         </div>
       </div>
 

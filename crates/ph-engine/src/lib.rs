@@ -3654,6 +3654,47 @@ mod tests {
     }
 
     #[test]
+    fn browser_nickname_replaces_default_label_once() {
+        // Trae 浏览器授权导入：昵称到了就用它改名；用户手动改过名后不再覆盖。
+        let dir = tmpdir("nickname");
+        let mut e = Engine::open(Some(dir.clone())).unwrap();
+        let acc = e
+            .add_account(
+                Vendor::TraeCn,
+                "Trae CN 网页",
+                Credential::from_refresh_token("tok-nickname"),
+            )
+            .unwrap();
+        e.apply_identity_meta(&acc.id, Some("毅One".into()), "browser")
+            .unwrap();
+        let saved = e.find(&acc.id).unwrap().clone();
+        assert_eq!(saved.label, "毅One");
+        assert_eq!(saved.nickname.as_deref(), Some("毅One"));
+        assert_eq!(saved.source.as_deref(), Some("browser"));
+
+        // 用户改名后，再导入拿到的昵称只更新字段，不动显示名。
+        e.rename_account(&acc.id, "我的 Trae").unwrap();
+        e.apply_identity_meta(&acc.id, Some("毅One".into()), "browser")
+            .unwrap();
+        let saved = e.find(&acc.id).unwrap().clone();
+        assert_eq!(saved.label, "我的 Trae");
+        assert_eq!(saved.nickname.as_deref(), Some("毅One"));
+
+        // 空白昵称不覆盖默认名。
+        let acc2 = e
+            .add_account(
+                Vendor::TraeCn,
+                "Trae CN 网页",
+                Credential::from_refresh_token("tok-blank"),
+            )
+            .unwrap();
+        e.apply_identity_meta(&acc2.id, Some("  ".into()), "browser")
+            .unwrap();
+        assert_eq!(e.find(&acc2.id).unwrap().label, "Trae CN 网页");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn repeated_checkin_is_not_recorded_or_shown() {
         assert!(!should_record_event(CheckinStatus::AlreadyDone));
         assert!(should_record_event(CheckinStatus::Claimed));

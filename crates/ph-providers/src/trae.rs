@@ -168,6 +168,21 @@ impl TraeCnProvider {
             .user_id
             .or_else(|| pick_user_field(user_info, &["UserID", "userId", "uid"]))
             .ok_or_else(|| Error::Upstream("Trae 授权响应里没有 user_id".into()))?;
+        // 回调里的 ScreenName 就是平台昵称：浏览器授权导入时用它给账号起名，
+        // 否则新建的账号只能叫「Trae CN 网页」。
+        let nickname = pick_user_field(
+            user_info,
+            &[
+                "ScreenName",
+                "screenName",
+                "NickName",
+                "nickName",
+                "UserName",
+                "userName",
+                "username",
+                "name",
+            ],
+        );
 
         Ok(Credential {
             access_token: Some(tokens.access_token),
@@ -177,6 +192,7 @@ impl TraeCnProvider {
             device_id: Some(session.device_id.clone()),
             machine_id: Some(session.machine_id.clone()),
             device_key: Some(session.private_pem.clone()),
+            nickname,
             ..Default::default()
         })
     }
@@ -550,8 +566,11 @@ impl Provider for TraeCnProvider {
     }
 
     /// Trae 的登录态 JWT 里带昵称；取不到就交给界面兜底。
+    ///
+    /// 浏览器授权回调拿到的 `ScreenName` 存在凭据里，优先于 JWT 解析；
+    /// 两者都没有时返回 None，账号名保持导入时的默认值。
     async fn nickname(&self, cred: &Credential) -> Result<Option<String>> {
-        Ok(crate::identity::jwt_nickname(cred))
+        Ok(nickname_of(cred))
     }
 
     async fn snapshot(&self, account: &Account, cred: &Credential) -> Result<VendorSnapshot> {
@@ -1247,6 +1266,16 @@ fn pick_user_field(user_info: &Value, keys: &[&str]) -> Option<String> {
     None
 }
 
+/// 账号昵称：浏览器授权回调里的 `ScreenName` 优先，其次 JWT 声明。
+fn nickname_of(cred: &Credential) -> Option<String> {
+    cred.nickname
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| crate::identity::jwt_nickname(cred))
+}
+
 fn hostname() -> String {
     std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".to_string())
 }
@@ -1468,6 +1497,26 @@ mod tests {
                 .encode(br#"{"sub":"sub-user"}"#)
         );
         assert_eq!(uid_from_jwt(&sub_token).as_deref(), Some("sub-user"));
+    }
+
+    #[test]
+    fn oauth_callback_screen_name_becomes_nickname() {
+        // 回调解码后的 userInfo 实测字段：UserID + ScreenName（参考项目同款结构）
+        let user_info = json!({"UserID": "u-1", "ScreenName": "毅One"});
+        let nick = pick_user_field(
+            &user_info,
+            &["ScreenName", "screenName", "NickName", "nickName", "name"],
+        );
+        assert_eq!(nick.as_deref(), Some("毅One"));
+
+        // 凭据里存了昵称：昵称优先于 JWT（JWT 没有昵称时不至于退回空）
+        let mut cred = Credential::default();
+        cred.nickname = Some(" 毅One ".into());
+        assert_eq!(nickname_of(&cred).as_deref(), Some("毅One"));
+
+        // 空白昵称视为没有，不覆盖默认账号名
+        cred.nickname = Some("   ".into());
+        assert_eq!(nickname_of(&cred), None);
     }
 
     #[test]

@@ -209,6 +209,11 @@ pub struct Credential {
     /// Qoder 网页接口要求 Cookie 与 CSRF 同时带上；只存 Cookie 会被网关拒绝。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web_csrf: Option<String>,
+    /// 平台下发的账号昵称（目前来自 Trae 浏览器授权回调的 `ScreenName`）。
+    ///
+    /// 只用于给账号起默认名，不参与鉴权；用户手动改过名后不会再覆盖。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nickname: Option<String>,
 }
 
 impl fmt::Debug for Credential {

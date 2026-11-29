@@ -661,6 +661,11 @@ impl Provider for QoderCnProvider {
             .await
     }
 
+    /// 官方获得记录只有网页接口提供；没有网页登录态时不能把空结果当「获得 0」。
+    fn usage_grants_ready(&self, cred: &Credential) -> bool {
+        Self::has_web_session(cred)
+    }
+
     /// 官方获得记录只有网页接口提供；没有网页登录态时由本机签到补齐。
     async fn usage_grants(
         &self,

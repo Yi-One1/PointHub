@@ -291,3 +291,19 @@ test("统计页字号与图高放大，且不波及总览卡片与平台弹窗",
   assert.match(CSS, /^\.taxis \{\s*font-size: 9\.5px/m, "全局坐标轴保持 9.5px");
   assert.match(CSS, /\.tlegend-item \{\s*display: inline-flex;[\s\S]{0,200}?font-size: 11px/, "全局图例保持 11px");
 });
+
+test("网页登录成功后统计页立即重载，并作废旧每日汇总缓存", () => {
+  // 后端：Qoder 网页登录补上官方发放能力后，必须作废该账号的每日汇总，
+  // 否则整月「获得 0」会被 usage_range_covered 当成已覆盖，永远不重拉。
+  assert.match(ENGINE, /cache\.days\.remove\(account_id\)/);
+  assert.match(
+    ENGINE,
+    /usage_backfill_at[\s\S]{0,120}retain\(\|k, _\| !k\.starts_with\(&prefix\)\)/,
+  );
+  assert.ok(ENGINE.includes("sync_usage_cache_from_official"));
+  // 前端：统计页监听网页登录事件，立即重载本月每日与本年度两张图。
+  assert.match(
+    TRENDS,
+    /listen\("ph:\/\/web-login"[\s\S]{0,120}loadDays\(false\)[\s\S]{0,80}loadMonths\(false\)/,
+  );
+});

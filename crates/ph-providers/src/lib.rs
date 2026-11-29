@@ -90,6 +90,15 @@ pub trait Provider: Send + Sync {
         self.capabilities().usage
     }
 
+    /// 官方「获得」流水是否可信地覆盖当前区间。
+    ///
+    /// Qoder 的消耗接口只需令牌，但官方发放要网页登录态；未登录时
+    /// `usage_grants` 只能返回空，这个空结果不能拿去覆盖已有的官方获得。
+    /// 默认 true：WorkBuddy 的积分包、Trae 的网页发放都随明细能力一起可用。
+    fn usage_grants_ready(&self, _cred: &Credential) -> bool {
+        true
+    }
+
     /// 平台单页最多返回多少条官方明细。
     ///
     /// 引擎按这个值请求首页并估算总页数，避免给 Trae 传 200（会被平台改成 50，

@@ -137,6 +137,13 @@ pub struct UsageDetailFetched {
     error: Option<Error>,
     note: Option<String>,
     auth_failed: bool,
+    /// 当前凭据是否具备读取官方「获得」的条件。
+    ///
+    /// Qoder 的消耗接口只需令牌，但官方发放要网页登录态；未登录时
+    /// `usage_grants` 只能返回空，这个空结果不能拿去覆盖已有的官方获得。
+    grants_ready: bool,
+    /// 本次官方「获得」是否真的取成功；失败时同样不能覆盖旧缓存。
+    grants_ok: bool,
 }
 
 pub struct BackfillAccountPlan {
@@ -1267,9 +1274,12 @@ impl Engine {
         let mut rows = None;
         let mut error = None;
         let mut auth_failed = false;
+        let mut grants_ready = false;
+        let mut grants_ok = false;
         if plan.official && plan.cached.is_none() {
             let provider = provider_for(plan.account.vendor);
             let cap = provider.capabilities();
+            grants_ready = provider.usage_grants_ready(&cred);
             if plan.need_web_identity {
                 if let Some(cookie) = cred
                     .cookie
@@ -1310,11 +1320,20 @@ impl Engine {
             if !auth_failed {
                 match Self::fetch_usage_rows(&plan.account, &cred, plan.from, plan.to).await {
                     Ok((mut r, daily)) => {
-                        if let Ok(grants) = provider
-                            .usage_grants(&plan.account, &cred, plan.from, plan.to)
-                            .await
-                        {
-                            r.extend(grants);
+                        if grants_ready {
+                            match provider
+                                .usage_grants(&plan.account, &cred, plan.from, plan.to)
+                                .await
+                            {
+                                Ok(grants) => {
+                                    r.extend(grants);
+                                    grants_ok = true;
+                                }
+                                Err(_) => {
+                                    // 发放接口失败不能连累已经拿到的消耗数据；
+                                    // 回写缓存时保留旧的获得，不能把官方发放抹成 0。
+                                }
+                            }
                         }
                         rows = Some((r, daily));
                     }
@@ -1329,6 +1348,40 @@ impl Engine {
             error,
             note,
             auth_failed,
+            grants_ready,
+            grants_ok,
+        }
+    }
+
+    /// 把明细页这次拿到的官方行同步进统计用的每日汇总缓存。
+    ///
+    /// 统计页只认 `UsageCache`；明细页如果只更新自己的行缓存，两边就是两套数据。
+    /// 消耗一定以官方为准；获得只在「网页发放接口可用且本次成功」时才覆盖，
+    /// 否则保留旧值——一次发放接口失败不能把历史官方获得抹成 0。
+    fn sync_usage_cache_from_official(
+        &mut self,
+        account_id: &str,
+        from: chrono::NaiveDate,
+        to: chrono::NaiveDate,
+        rows: &[UsageItem],
+        gains_authoritative: bool,
+    ) {
+        let daily = daily_usage_from_rows(rows, from, to);
+        let mut cache = self.store.load_usage_cache().unwrap_or_default();
+        let slot = cache.days.entry(account_id.to_string()).or_default();
+        for (day, incoming) in daily {
+            let entry = slot.entry(day).or_default();
+            entry.spent = incoming.spent;
+            if gains_authoritative {
+                entry.gained = incoming.gained;
+            }
+        }
+        cache
+            .fetched_at
+            .insert(account_id.to_string(), chrono::Local::now().timestamp());
+        if let Err(e) = self.store.save_usage_cache(&cache) {
+            self.store
+                .log(&format!("官方明细缓存写入失败：{}", e.user_message()));
         }
     }
 
@@ -1382,6 +1435,13 @@ impl Engine {
                 official_rows = rows.clone();
                 daily_aggregate = daily;
                 self.remember_usage_rows(plan.key.clone(), plan.now, rows, daily);
+                self.sync_usage_cache_from_official(
+                    &account_id,
+                    plan.from,
+                    plan.to,
+                    &official_rows,
+                    fetched.grants_ready && fetched.grants_ok,
+                );
             }
 
             // 令牌可能被轮换、网页身份可能刚补全，必须回写；期间重新登录过就不覆盖新 Cookie。
@@ -1809,6 +1869,21 @@ impl Engine {
         let prefix = format!("{account_id}|");
         self.usage_rows.retain(|k, _| !k.starts_with(&prefix));
         self.persist_usage_rows();
+        // 网页登录补上了官方「获得」能力：登录前统计缓存可能把整个区间
+        // 记成「获得 0」，只清明细行缓存不够，每日汇总也必须作废，
+        // 下一次统计加载才会重新拉取官方发放（例如 Qoder 11/20 的 100+300）。
+        if let Ok(mut cache) = self.store.load_usage_cache() {
+            let had_days = cache.days.remove(account_id).is_some();
+            let had_at = cache.fetched_at.remove(account_id).is_some();
+            if had_days || had_at {
+                if let Err(e) = self.store.save_usage_cache(&cache) {
+                    self.store
+                        .log(&format!("官方明细缓存清理失败：{}", e.user_message()));
+                }
+            }
+        }
+        self.usage_backfill_at
+            .retain(|k, _| !k.starts_with(&prefix));
         Ok(matches)
     }
 
@@ -4059,6 +4134,189 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].title, "活动积分");
         assert!(!daily);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn web_login_invalidates_daily_usage_cache() {
+        // 登录前统计缓存可能是整月「获得 0」；只清明细行缓存不够，
+        // 每日汇总与补拉节流也必须清掉，否则统计页永远不会重拉官方发放。
+        let dir = tmpdir("web-login-invalidates-usage");
+        let mut e = Engine::open(Some(dir.clone())).unwrap();
+        let acc = e
+            .add_account(
+                Vendor::QoderCn,
+                "Qoder",
+                Credential::from_refresh_token("tok-qoder-web-login"),
+            )
+            .unwrap();
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 11, 20).unwrap();
+        let mut cache = ph_core::UsageCache::default();
+        cache.days.entry(acc.id.clone()).or_default().insert(
+            "2026-11-20".into(),
+            ph_core::UsageDay {
+                spent: 0.0,
+                gained: 0.0,
+            },
+        );
+        cache.fetched_at.insert(acc.id.clone(), 1);
+        e.store.save_usage_cache(&cache).unwrap();
+        let rows_key = format!("{}|2026-11-20|2026-11-20", acc.id);
+        e.usage_rows.insert(rows_key.clone(), (1, vec![], false));
+        let backfill_key = format!("{}|2026-11-01|2026-11-30", acc.id);
+        e.usage_backfill_at.insert(backfill_key.clone(), 1);
+
+        e.set_web_cookie(
+            &acc.id,
+            "session=abc".into(),
+            None,
+            None,
+            Some("csrf".into()),
+        )
+        .unwrap();
+
+        let cache = e.store.load_usage_cache().unwrap();
+        assert!(
+            !cache.days.contains_key(&acc.id),
+            "登录后该账号的每日汇总必须作废"
+        );
+        assert!(!cache.fetched_at.contains_key(&acc.id));
+        assert!(!usage_range_covered(&cache, &acc.id, day, day));
+        assert!(!e.usage_rows.contains_key(&rows_key));
+        assert!(!e.usage_backfill_at.contains_key(&backfill_key));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn usage_detail_syncs_official_grants_into_series() {
+        // 明细页同一天两笔官方发放 100 + 300；统计页的「新增」必须是 400，
+        // 不能因为每日汇总没回写而显示 0。
+        let dir = tmpdir("usage-detail-sync-grants");
+        let mut e = Engine::open(Some(dir.clone())).unwrap();
+        let mut cred = Credential::from_refresh_token("tok-qoder-sync-grants");
+        cred.cookie = Some("session=abc".into());
+        cred.web_csrf = Some("csrf".into());
+        let acc = e
+            .add_account(Vendor::QoderCn, "Qoder", cred.clone())
+            .unwrap();
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 11, 20).unwrap();
+        let at = local_epoch(day.and_hms_opt(10, 0, 0).unwrap());
+        let grant = |id: &str, amount: f64| UsageItem {
+            id: id.into(),
+            at: Some(at),
+            time_text: None,
+            delta: amount,
+            kind: "grant".into(),
+            title: "每日登录".into(),
+            detail: None,
+            source: "official".into(),
+        };
+        let plan = UsageDetailPlan {
+            account: acc.clone(),
+            stored: cred.clone(),
+            from: day,
+            to: day,
+            key: format!("{}|{}|{}", acc.id, day, day),
+            page: 1,
+            page_size: 10,
+            official: true,
+            cached: None,
+            previous: None,
+            need_web_identity: false,
+            now: chrono::Local::now().timestamp(),
+        };
+        let fetched = UsageDetailFetched {
+            cred,
+            identity: None,
+            rows: Some((vec![grant("g1", 100.0), grant("g2", 300.0)], false)),
+            error: None,
+            note: None,
+            auth_failed: false,
+            grants_ready: true,
+            grants_ok: true,
+        };
+
+        let page = e.apply_usage_detail(plan, fetched).unwrap();
+        assert_eq!(page.gained, 400.0, "明细页两笔发放合计应为 400");
+        let cache = e.store.load_usage_cache().unwrap();
+        assert_eq!(cache.gained_on(&acc.id, "2026-11-20"), Some(400.0));
+        let series = e.series(Some(Vendor::QoderCn), day, day);
+        assert_eq!(
+            series[0].up,
+            Some(400.0),
+            "统计页新增必须与明细页的获得合计一致"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn usage_detail_heatmap_without_web_session_keeps_cached_grants() {
+        // 没有网页登录态时，官方发放接口只能返回空；这个空不能覆盖
+        // 之前已经缓存的官方获得，否则统计页会把真实发放抹成 0。
+        let dir = tmpdir("usage-detail-keeps-cached-grants");
+        let mut e = Engine::open(Some(dir.clone())).unwrap();
+        let mut cred = Credential::from_refresh_token("tok-qoder-heatmap-only");
+        cred.access_token = Some("at".into());
+        cred.expires_at = Some(chrono::Local::now().timestamp() + 86_400);
+        cred.refresh_token = None;
+        let acc = e
+            .add_account(Vendor::QoderCn, "Qoder", cred.clone())
+            .unwrap();
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 11, 20).unwrap();
+        let mut cache = ph_core::UsageCache::default();
+        cache.days.entry(acc.id.clone()).or_default().insert(
+            "2026-11-20".into(),
+            ph_core::UsageDay {
+                spent: 0.0,
+                gained: 400.0,
+            },
+        );
+        e.store.save_usage_cache(&cache).unwrap();
+        let at = local_epoch(day.and_hms_opt(10, 0, 0).unwrap());
+        let spend = UsageItem {
+            id: "s1".into(),
+            at: Some(at),
+            time_text: None,
+            delta: -12.0,
+            kind: "usage".into(),
+            title: "模型".into(),
+            detail: None,
+            source: "official".into(),
+        };
+        let plan = UsageDetailPlan {
+            account: acc.clone(),
+            stored: cred.clone(),
+            from: day,
+            to: day,
+            key: format!("{}|{}|{}", acc.id, day, day),
+            page: 1,
+            page_size: 10,
+            official: true,
+            cached: None,
+            previous: None,
+            need_web_identity: false,
+            now: chrono::Local::now().timestamp(),
+        };
+        let fetched = UsageDetailFetched {
+            cred,
+            identity: None,
+            rows: Some((vec![spend], true)),
+            error: None,
+            note: None,
+            auth_failed: false,
+            grants_ready: false,
+            grants_ok: false,
+        };
+
+        let page = e.apply_usage_detail(plan, fetched).unwrap();
+        assert_eq!(page.gained, 0.0, "没有网页登录态时明细页只有消耗");
+        let cache = e.store.load_usage_cache().unwrap();
+        assert_eq!(
+            cache.gained_on(&acc.id, "2026-11-20"),
+            Some(400.0),
+            "不能把已缓存的官方获得抹成 0"
+        );
+        assert_eq!(cache.spent_on(&acc.id, "2026-11-20"), Some(12.0));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -164,6 +164,30 @@ export function TrendsScreen({
     };
   }, []);
 
+  // 网页登录补上官方发放后，后端会作废该账号的每日汇总缓存；
+  // 这里立即重载两张图，不能等用户切页才看到补回来的「新增」。
+  useEffect(() => {
+    let alive = true;
+    let unlisten: (() => void) | undefined;
+    (async () => {
+      try {
+        const { listen } = await import("@tauri-apps/api/event");
+        const off = await listen("ph://web-login", () => {
+          loadDays(false);
+          loadMonths(false);
+        });
+        if (alive) unlisten = off;
+        else off();
+      } catch {
+        /* 纯浏览器预览时没有 tauri 事件，忽略 */
+      }
+    })();
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, [loadDays, loadMonths]);
+
   const atCurMonth = cursor.year === curYear && cursor.month === curMonth;
   const canPrevMonth = !(cursor.year <= MIN_YEAR && cursor.month === 1);
   const canNextMonth = !atCurMonth;

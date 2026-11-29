@@ -1,5 +1,5 @@
 /**
- * 平台面板的「趋势」弹窗：只显示近 7 日。
+ * 平台面板的「曲线」弹窗：只显示近 7 日。
  *
  * 整月每日、年度 12 个月已经搬到左侧「统计」页（那是两个完整坐标系，
  * 弹窗里塞不下），这里只保留一眼能读的 7 个点，并把用户带到统计页。
@@ -85,7 +85,7 @@ export function TrendModal({
 
           <section className="tsec">
             <div className="tsec-head">
-              <h4>近 7 日</h4>
+              <h4>曲线</h4>
               <TrendLegend visible={visible} onToggle={toggle} />
             </div>
             {days === null ? (
@@ -100,7 +100,7 @@ export function TrendModal({
 
         <div className="modal-actions" style={{ marginTop: 14 }}>
           <button className="btn" onClick={onOpenTrends}>
-            查看月度统计与年度统计 →
+            更多
           </button>
         </div>
       </div>

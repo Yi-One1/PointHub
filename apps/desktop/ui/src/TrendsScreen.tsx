@@ -6,7 +6,7 @@
  * 起点之后总额、新增、消耗三条线必须同时存在。
  *
  * 为什么单独一页而不塞进总览：整月 31 天 + 整年 12 个月是两个完整坐标系，
- * 挤在卡片里只能缩成装饰。总览卡片继续承担「近 7 日一眼看变化」，要看细的
+ * 挤在卡片里只能缩成装饰。总览卡片继续承担「曲线一眼看变化」，要看细的
  * 走这里。这一页是专门读数的，字号与图高整体比卡片大一档（见 `.trends-page`）。
  *
  * 三条约束：
@@ -22,6 +22,7 @@ import {
   TrendLegend,
   dayTrendPoints,
   fillTrend,
+  maskTrend,
   monthTrendPoints,
   useTrendVisible,
 } from "./TrendChart";
@@ -134,15 +135,9 @@ export function TrendsScreen({
         return;
       }
       const seq = ++daySeq.current;
-      const now = new Date();
-      const isCurrent = cursor.year === curYear && cursor.month === curMonth;
       const monthStart = new Date(cursor.year, cursor.month - 1, 1);
-      // 当前月看「首次变化 → 今天」的连续曲线；切到历史月份只看该月。
-      const start = isCurrent && firstChange ? parseYmd(firstChange) : monthStart;
-      const end = isCurrent ? now : new Date(cursor.year, cursor.month, 0);
-      const from = ymd(start);
-      const span = Math.max(1, diffDays(start, end) + 1);
-      const cut = firstChange ? Math.max(0, diffDays(start, parseYmd(firstChange))) : 0;
+      const from = ymd(monthStart);
+      const span = daysInMonth(cursor.year, cursor.month);
       if (!silent) {
         setDays(null);
         setDayError(null);
@@ -152,7 +147,8 @@ export function TrendsScreen({
         .creditDays(scope, from, span)
         .then((rows) => {
           if (seq !== daySeq.current) return;
-          setDays(rows.slice(Math.min(cut, rows.length)));
+          // 坐标系固定为整月；首次变化之前、今天之后的点由 maskTrend 置空。
+          setDays(rows.slice(0, span));
           setDayError(null);
           if (silent) setUpdated(true);
         })
@@ -160,7 +156,7 @@ export function TrendsScreen({
           if (seq === daySeq.current) setDayError(String(e));
         });
     },
-    [scope, cursor.year, cursor.month, curYear, curMonth, firstChange],
+    [scope, cursor.year, cursor.month, firstChange],
   );
 
   const loadMonths = useCallback(
@@ -175,13 +171,6 @@ export function TrendsScreen({
         return;
       }
       const seq = ++monthSeq.current;
-      // 首次变化的年份/月份决定从哪一格起画；更早的年份整年为空。
-      let cut = 0;
-      if (firstChange) {
-        const [fy, fm] = firstChange.split("-").map(Number);
-        if (fy > year) cut = 12;
-        else if (fy === year) cut = fm - 1;
-      }
       if (!silent) {
         setMonths(null);
         setMonthError(null);
@@ -191,7 +180,8 @@ export function TrendsScreen({
         .creditYearMonths(scope, year)
         .then((rows) => {
           if (seq !== monthSeq.current) return;
-          setMonths(rows.slice(Math.min(cut, rows.length)));
+          // 坐标系固定 1–12 月；首次变化之前的月份由 maskTrend 置空。
+          setMonths(rows);
           setMonthError(null);
           if (silent) setUpdated(true);
         })
@@ -298,10 +288,44 @@ export function TrendsScreen({
     });
   };
 
-  const dPoints = days === null ? [] : fillTrend(dayTrendPoints(days));
-  const mPoints = months === null ? [] : fillTrend(monthTrendPoints(months));
-  const dHasAny = (days ?? []).some((d) => d.known > 0 || d.up !== null || d.down !== null);
-  const mHasAny = (months ?? []).some((m) => m.days > 0 || m.has_flow);
+  // 坐标系固定完整：月看 1 号到月末，年看 1–12 月。
+  // 曲线只在「首次变化之后、今天之前」绘制；区间外置空，坐标轴仍保留。
+  const monthDays = daysInMonth(cursor.year, cursor.month);
+  const monthStart = new Date(cursor.year, cursor.month - 1, 1);
+  const monthEnd = new Date(cursor.year, cursor.month, 0);
+  let dayStart = monthDays;
+  if (firstChange) {
+    const d = parseYmd(firstChange);
+    if (d <= monthStart) dayStart = 0;
+    else if (d <= monthEnd) dayStart = diffDays(monthStart, d);
+  }
+  const dayEnd =
+    cursor.year === curYear && cursor.month === curMonth
+      ? new Date().getDate()
+      : monthDays;
+  const monthStartIdx = (() => {
+    if (!firstChange) return 12;
+    const [fy, fm] = firstChange.split("-").map(Number);
+    if (fy > year) return 12;
+    if (fy < year) return 0;
+    return fm - 1;
+  })();
+  const monthEndIdx = year === curYear ? curMonth : 12;
+
+  const dPoints =
+    days === null
+      ? []
+      : maskTrend(fillTrend(dayTrendPoints(days)), dayStart, dayEnd);
+  const mPoints =
+    months === null
+      ? []
+      : maskTrend(fillTrend(monthTrendPoints(months)), monthStartIdx, monthEndIdx);
+  const dHasAny = dPoints.some(
+    (p) => p.total !== null || p.up !== null || p.down !== null,
+  );
+  const mHasAny = mPoints.some(
+    (p) => p.total !== null || p.up !== null || p.down !== null,
+  );
 
   const scopeDisplay =
     scope === null
@@ -314,7 +338,7 @@ export function TrendsScreen({
         <div>
           <h1>统计</h1>
           <p className="sub">
-            从首次积分变化开始；切换月份/年份只看该时段，切换平台只看该平台。
+            每月固定 1 号到月末、每年固定 1–12 月；曲线从首次积分变化开始。
           </p>
           {updated && <p className="sub">已按官方明细更新</p>}
         </div>

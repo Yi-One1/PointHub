@@ -86,6 +86,18 @@ export function fillTrend(points: TrendPoint[]): TrendPoint[] {
   return out;
 }
 
+/**
+ * 只保留 `[from, to)` 区间的曲线值，区间外三项全部置空。
+ *
+ * 月度/年度坐标系始终完整（1 号到月末、1 月到 12 月），但首次变化之前
+ * 和今天之后都不画线；置空后由 `segmentsOf` 自然断开。
+ */
+export function maskTrend(points: TrendPoint[], from: number, to: number): TrendPoint[] {
+  return points.map((p, i) =>
+    i >= from && i < to ? p : { ...p, total: null, up: null, down: null },
+  );
+}
+
 /** 月度序列 → 曲线点（`days` 为 0 表示整月没有余额数据；标签 `1月`…`12月`）。 */
 export function monthTrendPoints(rows: MonthPoint[]): TrendPoint[] {
   const points = toTrendPoints(

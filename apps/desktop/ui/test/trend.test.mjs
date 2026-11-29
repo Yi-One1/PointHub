@@ -1,11 +1,11 @@
 /**
- * G5：近 7 日积分变化曲线 + 平台趋势弹窗。
+ * G5：积分曲线 + 平台曲线弹窗。
  *
  * 守的是四件事：
  * - 三条曲线（总额/新增/消耗）都在，且各有独立取值域（总额与增减量纲差 10 倍以上）；
  * - 图例是按钮，能逐条隐藏/显示，且不允许把三条全关掉；
  * - 缺数据的点断线，不补 0；
- * - 平台弹窗只保留近 7 日——月度统计与年度统计归左侧「统计」页
+ * - 平台弹窗只保留最近 7 天——月度统计与年度统计归左侧「统计」页
  *   （趋势页自身的断言见 trends.test.mjs）。
  */
 import assert from "node:assert/strict";
@@ -24,9 +24,9 @@ const API = readFileSync(path.join(UI_DIR, "src", "api.ts"), "utf8");
 const CSS = readFileSync(path.join(UI_DIR, "src", "styles.css"), "utf8");
 const TAURI = readFileSync(path.join(UI_DIR, "..", "src-tauri", "src", "lib.rs"), "utf8");
 
-test("卡片改名为「近 7 日积分变化」，旧的柱状图退场", () => {
-  assert.ok(APP.includes("近 7 日积分变化"));
-  assert.ok(!APP.includes("近 7 日每日新增"), "旧标题应已替换");
+test("卡片改名为「曲线」，旧的柱状图退场", () => {
+  assert.ok(APP.includes("<span>曲线</span>"));
+  assert.ok(!APP.includes("近 7 日积分变化"), "旧标题应已替换");
   assert.ok(!APP.includes('className="bars"'), "旧的柱状图结构应已删除");
 });
 
@@ -58,8 +58,8 @@ test("缺数据断线，不补 0", () => {
   assert.ok(TRENDS.includes("dayTrendPoints(days)"), "统计页月度走共用映射");
 });
 
-test("平台弹窗只保留近 7 日，月度/年度下钻已迁到趋势页", () => {
-  assert.ok(MODAL.includes("近 7 日"));
+test("平台弹窗只保留最近 7 天，月度/年度下钻已迁到统计页", () => {
+  assert.ok(MODAL.includes("<h4>曲线</h4>"));
   assert.ok(MODAL.includes("api.creditDays(vendor, ymd(from), 7)"));
   // 两级下钻（月汇总 → 月内每日）整体搬走，弹窗里不该再出现
   assert.ok(!MODAL.includes("creditYearMonths"), "弹窗不再取月度");
@@ -68,7 +68,7 @@ test("平台弹窗只保留近 7 日，月度/年度下钻已迁到趋势页", (
   assert.ok(!MODAL.includes("mlist"), "月度列表已删除");
   // 底部保留去趋势页的入口
   assert.ok(MODAL.includes("onOpenTrends"));
-  assert.ok(MODAL.includes("查看月度统计与年度统计"));
+  assert.ok(MODAL.includes("更多"));
 });
 
 test("每个平台面板都能打开自己的趋势，总览卡片跳到趋势页", () => {

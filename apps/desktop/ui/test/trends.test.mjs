@@ -53,11 +53,11 @@ test("「趋势」这个说法在两处用户可见位置都换掉（菜单 / �
   assert.ok(TRENDS.includes("<h1>统计</h1>"));
   assert.ok(!APP.includes('label="趋势"'), "菜单不该再出现「趋势」");
   assert.ok(!TRENDS.includes("<h1>趋势</h1>"));
-  // 平台卡片右上角的按钮直接说明弹窗内容（近 7 日），与菜单名刻意不同
+  // 平台卡片右上角的按钮直接说明弹窗内容（曲线），与菜单名刻意不同
   assert.match(
     APP,
-    /title=\{`查看 \$\{g\.display\} 的近 7 日积分变化`\}\s*>\s*近 7 日\s*<\/button>/,
-    "平台按钮文案应为「近 7 日」"
+    /title=\{`查看 \$\{g\.display\} 的积分曲线`\}\s*>\s*曲线\s*<\/button>/,
+    "平台按钮文案应为「曲线」"
   );
   assert.ok(!/>\s*趋势\s*</.test(APP), "总览里不该再有「趋势」按钮字样");
 });
@@ -133,9 +133,9 @@ test("平台弹窗里不再有月度/年度两级的任何残留", () => {
   assert.ok(!MODAL.includes("返回月度"), "弹窗不该再有二级返回");
   assert.ok(!MODAL.includes("monthDays"));
   assert.ok(!MODAL.includes("mlist"));
-  // 只保留近 7 日 + 去趋势页的入口
-  assert.ok(MODAL.includes("近 7 日"));
-  assert.ok(MODAL.includes("查看月度统计与年度统计"));
+  // 只保留曲线 + 去统计页的入口
+  assert.ok(MODAL.includes("<h4>曲线</h4>"));
+  assert.ok(MODAL.includes("更多"));
 });
 
 test("总览卡片按钮触发切页，而不是开弹窗", () => {
@@ -180,12 +180,16 @@ test("统计起点：首次官方积分变化；起点后三条线同时存在",
   );
   assert.ok(LIB.includes("commands::credit_first_change"));
 
-  // 当前月看「首次变化 → 今天」；切到历史月份只看该月，并按首次变化裁掉前面的空白。
-  assert.ok(TRENDS.includes("isCurrent && firstChange ? parseYmd(firstChange) : monthStart"));
-  assert.ok(TRENDS.includes("rows.slice(Math.min(cut, rows.length))"));
-  assert.ok(TRENDS.includes("rows.slice(Math.min(cut, rows.length))"));
-  assert.ok(TRENDS.includes("fillTrend(dayTrendPoints(days))"));
-  assert.ok(TRENDS.includes("fillTrend(monthTrendPoints(months))"));
+  // 坐标系固定完整：月 1 号到月末、年 1–12 月；区间外由 maskTrend 置空。
+  assert.ok(TRENDS.includes("span = daysInMonth(cursor.year, cursor.month)"));
+  assert.ok(TRENDS.includes("setDays(rows.slice(0, span))"), "月度取整月数据");
+  assert.ok(TRENDS.includes("setMonths(rows)"), "年度取完整 12 个月，不裁剪");
+  assert.ok(TRENDS.includes("monthEndIdx = year === curYear ? curMonth : 12"));
+  assert.ok(TRENDS.includes("maskTrend(fillTrend(dayTrendPoints(days)), dayStart, dayEnd)"));
+  assert.ok(
+    TRENDS.includes("maskTrend(fillTrend(monthTrendPoints(months)), monthStartIdx, monthEndIdx)"),
+  );
+  assert.ok(CHART.includes("i >= from && i < to"));
 
   // fillTrend 的数值口径：新增/消耗补 0，总额向前沿用/回填。
   const start = CHART.indexOf("export function fillTrend");
@@ -226,7 +230,7 @@ test("缺数据的口径只有一处：三张图共用 toTrendPoints", () => {
   for (const [name, src] of [
     ["App.tsx 总览卡片", APP],
     ["TrendsScreen 月度统计", TRENDS],
-    ["TrendModal 近 7 日", MODAL],
+    ["TrendModal 曲线", MODAL],
   ]) {
     assert.ok(
       src.includes("dayTrendPoints("),
@@ -318,9 +322,8 @@ test("有明细但当天没有余额采样：总额反推，新增/消耗照画"
   // 后端：以采样为锚点，用「次日余额 − 次日净变化」向前补齐
   assert.ok(ENGINE.includes("let mut balance = per_day.clone();"));
   assert.ok(ENGINE.includes("insert((*id).to_string(), cur - (up - down))"));
-  // 空状态不能只看余额采样，否则只有明细的月份会被判成「没有数据」
-  assert.ok(TRENDS.includes("d.known > 0 || d.up !== null || d.down !== null"));
-  assert.ok(TRENDS.includes("m.days > 0 || m.has_flow"));
+  // 空状态按实际曲线点判断：只有明细、没有余额采样的时段也要画。
+  assert.ok(TRENDS.includes("p.total !== null || p.up !== null || p.down !== null"));
   assert.ok(APP.includes("d.known > 0 || d.up !== null || d.down !== null"));
 });
 

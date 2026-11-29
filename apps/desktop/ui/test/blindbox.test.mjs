@@ -63,8 +63,10 @@ test("能量不足或还没查到时按钮置灰，标题说明原因", () => {
   assert.ok(APP.includes("`能量 ${quota.energy} / 每次 ${cost} · 可开 ${quota.affordable} 次`"));
   // 查询失败不能伪装成「0 能量」：保留 unknown 并提示重试。
   assert.ok(APP.includes("energy: null, cost: 10, affordable: 0, max_open: 1"));
-  // 能量在账号副标题里直接可见，用户不用悬停也知道为什么置灰。
-  assert.ok(APP.includes("quota?.energy != null ? ` · 能量 ${quota.energy}` : \"\""));
+  // 能量与阈值在账号副标题里直接可见（如「能量 0/10」），不用悬停也知道为什么置灰。
+  assert.ok(
+    APP.includes("` · 能量 ${quota.energy}${quota.cost != null ? `/${quota.cost}` : \"\"}`"),
+  );
 });
 
 test("点击开盲盒走独立忙碌键，成功后刷新视图与能量", () => {

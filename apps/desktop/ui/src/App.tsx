@@ -732,7 +732,9 @@ function Overview({
                           .filter(Boolean)
                           .join(" · ")}
                         {a.streak_days !== null && a.streak_days > 0 ? ` · 连签 ${a.streak_days} 天` : ""}
-                        {quota?.energy != null ? ` · 能量 ${quota.energy}` : ""}
+                        {quota?.energy != null
+                          ? ` · 能量 ${quota.energy}${quota.cost != null ? `/${quota.cost}` : ""}`
+                          : ""}
                       </div>
                     </button>
 

@@ -347,6 +347,62 @@ fn should_record_event(status: CheckinStatus) -> bool {
     status != CheckinStatus::AlreadyDone
 }
 
+/// 签到成功后是否顺带派猫猫。
+///
+/// 只对「本机执行、已启用、已开启旅行」的 WorkBuddy 账号生效；
+/// 签到失败或凭据失效时不动旅行，避免一次失败触发第二串网络请求。
+fn auto_travel_eligible(account: &Account, status: CheckinStatus) -> bool {
+    account.enabled
+        && account.travel_enabled
+        && account.vendor.has_travel()
+        && matches!(status, CheckinStatus::Claimed | CheckinStatus::AlreadyDone)
+}
+
+/// 把旅行结果并进签到文案；没有可说的结果（如账号未开通旅行）就保持原文。
+fn append_travel_note(message: String, note: Option<String>) -> String {
+    match note {
+        Some(note) => format!("{message}；{note}"),
+        None => message,
+    }
+}
+
+/// 旅行状态的一句话：平台给了动作说明就用它，否则用当前状态（如「旅行中」）。
+/// 让用户点完签到能确认「旅行这一步确实跑了」。
+fn travel_note(snap: &TravelSnapshot) -> String {
+    match snap.note.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(note) => format!("派猫猫：{note}"),
+        None => format!("派猫猫：{}", snap.state.label()),
+    }
+}
+
+/// 只有真正发生了动作（派出 / 领取 / 达上限 / 失败说明）才写活动流水。
+/// 只查状态或仍在旅行中时不写，避免每轮签到都往最近活动里塞一条。
+fn should_record_travel(action: TravelAction, snap: &TravelSnapshot) -> bool {
+    action != TravelAction::Status
+        && snap
+            .note
+            .as_deref()
+            .map(|n| !n.trim().is_empty())
+            .unwrap_or(false)
+}
+
+/// 自动旅行的错误是否值得拼进签到文案。
+/// 账号没开通旅行 / 本机不执行不是故障，不必每轮签到都弹一句失败。
+fn travel_error_note(e: &Error) -> Option<String> {
+    match e {
+        Error::NotEligible(_) | Error::Unsupported(_) => None,
+        _ => Some(format!("派猫猫失败：{}", e.user_message())),
+    }
+}
+
+/// 本次旅行是否领到了积分：需要重新采一次余额，否则总览会停在领取前。
+fn travel_claimed(snap: &TravelSnapshot) -> bool {
+    snap.note
+        .as_deref()
+        .map(|n| n.contains("已领取") || n.contains("已补领"))
+        .unwrap_or(false)
+}
+
 /// 失败后的自动重试间隔。
 ///
 /// 凭据失效重试也没用，直接等到次日 0 点；普通失败 30 分钟后再试。
@@ -2549,7 +2605,7 @@ impl Engine {
             self.store.save_accounts(&self.accounts)?;
             self.store
                 .log(&format!("{} 今天已签到，跳过重复请求", account.label));
-            return Ok(CheckinOutcome {
+            let mut outcome = CheckinOutcome {
                 account_id: account.id.clone(),
                 vendor: account.vendor,
                 status: CheckinStatus::AlreadyDone,
@@ -2557,7 +2613,14 @@ impl Engine {
                 streak_days: snap.streak_days,
                 message: "今天已签到".into(),
                 at: now,
-            });
+            };
+            // 今天已签也要顺带看一次旅行：昨天派出的猫可能已经到达，
+            // 用户启动软件或点一键签到时应当补领并继续派出。
+            if auto_travel_eligible(&account, outcome.status) {
+                let note = self.auto_travel_after_checkin(account_id).await;
+                outcome.message = append_travel_note(outcome.message, note);
+            }
+            return Ok(outcome);
         }
         let mut cred = self
             .vault
@@ -2657,6 +2720,12 @@ impl Engine {
                 outcome.credit,
             ));
         }
+        // 签到成功（含平台回「今天已签」）后顺带派猫猫：领取已到达的奖励，
+        // 空闲则继续派出。旅行失败只记日志并附在文案里，不回滚签到结果。
+        if auto_travel_eligible(&account, outcome.status) {
+            let note = self.auto_travel_after_checkin(account_id).await;
+            outcome.message = append_travel_note(outcome.message, note);
+        }
         Ok(outcome)
     }
 
@@ -2696,6 +2765,55 @@ impl Engine {
 
     // ------------------------------------------------------------ 派猫猫旅行
 
+    /// 签到后的自动旅行：到达就领、空闲就派；失败不改变签到结果。
+    async fn auto_travel_after_checkin(&mut self, account_id: &str) -> Option<String> {
+        let label = self
+            .accounts
+            .iter()
+            .find(|a| a.id == account_id)
+            .map(|a| a.label.clone())
+            .unwrap_or_else(|| account_id.to_string());
+        match self.travel_one(account_id, TravelAction::Auto, None).await {
+            Ok(snap) => {
+                // 领到旅行奖励后补采一次余额：签到时的快照在旅行之前，
+                // 不补的话总览要等下一轮自动刷新才看得到这笔分。
+                if travel_claimed(&snap) {
+                    self.resample_after_travel(account_id).await;
+                }
+                Some(travel_note(&snap))
+            }
+            Err(e) => {
+                self.store
+                    .log(&format!("{label} 自动派猫猫失败：{}", e.user_message()));
+                travel_error_note(&e)
+            }
+        }
+    }
+
+    /// 旅行领奖后重新采样余额；失败只记日志，不影响签到与旅行结果。
+    async fn resample_after_travel(&mut self, account_id: &str) {
+        let Some(account) = self.find(account_id).cloned() else {
+            return;
+        };
+        let Some(cred) = self.vault.get(account_id).cloned() else {
+            return;
+        };
+        let provider = provider_for(account.vendor);
+        match provider.snapshot(&account, &cred).await {
+            Ok(mut snap) => {
+                snap.today_gain = self.estimate_gain(account_id, snap.balance);
+                let _ = self.store.append_snapshot(&snap);
+            }
+            Err(e) => {
+                self.store.log(&format!(
+                    "{} 旅行领奖后刷新余额失败：{}",
+                    account.label,
+                    e.user_message()
+                ));
+            }
+        }
+    }
+
     pub async fn travel_one(
         &mut self,
         account_id: &str,
@@ -2731,18 +2849,22 @@ impl Engine {
         self.vault.put(account_id, cred);
         self.vault.flush()?;
         if let Ok(snap) = &result {
-            let text = match (&snap.location, snap.note.as_deref()) {
-                (Some(loc), Some(note)) => format!("{} {loc}（{note}）", snap.state.label()),
-                (Some(loc), None) => format!("{} {loc}", snap.state.label()),
-                (None, Some(note)) => format!("{}（{note}）", snap.state.label()),
-                (None, None) => snap.state.label().to_string(),
-            };
-            let _ = self.store.append_event(&ActivityEvent::travel(
-                &account,
-                chrono::Local::now().timestamp(),
-                text,
-                snap.reward_credit,
-            ));
+            // 只记录真正发生动作的旅行（派出 / 领取 / 上限 / 失败说明）。
+            // 单纯「旅行中」既没有状态变化，也不该每轮签到都往最近活动里塞一条。
+            if should_record_travel(action, snap) {
+                let text = match (&snap.location, snap.note.as_deref()) {
+                    (Some(loc), Some(note)) => format!("{} {loc}（{note}）", snap.state.label()),
+                    (Some(loc), None) => format!("{} {loc}", snap.state.label()),
+                    (None, Some(note)) => format!("{}（{note}）", snap.state.label()),
+                    (None, None) => snap.state.label().to_string(),
+                };
+                let _ = self.store.append_event(&ActivityEvent::travel(
+                    &account,
+                    chrono::Local::now().timestamp(),
+                    text,
+                    snap.reward_credit,
+                ));
+            }
         }
         result
     }
@@ -3544,6 +3666,117 @@ mod tests {
         };
         fill_claimed_credit(&mut already, &snap);
         assert_eq!(already.credit, None);
+    }
+
+    #[test]
+    fn auto_travel_only_after_successful_workbuddy_checkin() {
+        let mut acc = Account::new(Vendor::WorkBuddy, "主号", "hint");
+        assert!(auto_travel_eligible(&acc, CheckinStatus::Claimed));
+        assert!(auto_travel_eligible(&acc, CheckinStatus::AlreadyDone));
+        // 失败 / 无资格不触发第二串网络请求。
+        assert!(!auto_travel_eligible(&acc, CheckinStatus::Failed));
+        assert!(!auto_travel_eligible(&acc, CheckinStatus::AuthFailed));
+        assert!(!auto_travel_eligible(&acc, CheckinStatus::NotEligible));
+
+        // 用户关掉旅行、停用账号、或平台本身没有旅行，都不自动派。
+        acc.travel_enabled = false;
+        assert!(!auto_travel_eligible(&acc, CheckinStatus::Claimed));
+        acc.travel_enabled = true;
+        acc.enabled = false;
+        assert!(!auto_travel_eligible(&acc, CheckinStatus::Claimed));
+        acc.enabled = true;
+        acc.vendor = Vendor::TraeCn;
+        acc.travel_enabled = true;
+        assert!(
+            !auto_travel_eligible(&acc, CheckinStatus::Claimed),
+            "非 WorkBuddy 不应触发派猫猫"
+        );
+    }
+
+    #[test]
+    fn travel_note_reports_action_or_current_state() {
+        let departed = TravelSnapshot {
+            state: ph_core::TravelState::Traveling,
+            location: Some("森林".into()),
+            note: Some("已派出（地点 2）".into()),
+            ..Default::default()
+        };
+        assert_eq!(travel_note(&departed), "派猫猫：已派出（地点 2）");
+        assert_eq!(
+            append_travel_note(
+                "领取成功，+100 积分".into(),
+                Some(travel_note(&departed))
+            ),
+            "领取成功，+100 积分；派猫猫：已派出（地点 2）"
+        );
+
+        // 仍在旅行中：平台不给动作说明，也要让用户看到「旅行这一步跑了」。
+        let traveling = TravelSnapshot {
+            state: ph_core::TravelState::Traveling,
+            ..Default::default()
+        };
+        assert_eq!(travel_note(&traveling), "派猫猫：旅行中");
+        assert_eq!(
+            append_travel_note("今天已签到".into(), Some(travel_note(&traveling))),
+            "今天已签到；派猫猫：旅行中"
+        );
+
+        // 没有可说的结果时保持原文。
+        assert_eq!(
+            append_travel_note("今天已签到".into(), None),
+            "今天已签到"
+        );
+
+        // 空白说明回落到状态文案，不产生「派猫猫：」空尾巴。
+        let blank = TravelSnapshot {
+            state: ph_core::TravelState::Idle,
+            note: Some("   ".into()),
+            ..Default::default()
+        };
+        assert_eq!(travel_note(&blank), "派猫猫：空闲");
+
+        // 只有「领取 / 补领」才需要重新采余额；单纯派出不采。
+        let claimed = TravelSnapshot {
+            note: Some("已补领旅行奖励 +7 分；已派出（地点 2）".into()),
+            ..Default::default()
+        };
+        assert!(travel_claimed(&claimed));
+        assert!(!travel_claimed(&departed));
+        // 「领取失败」不算领到，不触发多余余额采样。
+        let claim_failed = TravelSnapshot {
+            note: Some("领取失败：服务繁忙".into()),
+            ..Default::default()
+        };
+        assert!(!travel_claimed(&claim_failed));
+    }
+
+    #[test]
+    fn travel_event_only_records_real_actions() {
+        let acted = TravelSnapshot {
+            state: ph_core::TravelState::Traveling,
+            note: Some("已派出".into()),
+            ..Default::default()
+        };
+        let passive = TravelSnapshot {
+            state: ph_core::TravelState::Traveling,
+            ..Default::default()
+        };
+        assert!(should_record_travel(TravelAction::Auto, &acted));
+        assert!(!should_record_travel(TravelAction::Auto, &passive));
+        // 查询状态本身不写活动。
+        assert!(!should_record_travel(TravelAction::Status, &acted));
+
+        // 未开通 / 不支持不拼失败文案；真正的网络或平台错误要告诉用户。
+        assert_eq!(
+            travel_error_note(&Error::NotEligible("未开通".into())),
+            None
+        );
+        assert_eq!(travel_error_note(&Error::Unsupported("不支持".into())), None);
+        let network = travel_error_note(&Error::Network("连接超时".into())).unwrap();
+        assert!(
+            network.starts_with("派猫猫失败：") && network.contains("连接超时"),
+            "网络错误要带上「派猫猫失败」与人话原因：{network}"
+        );
     }
 
     #[tokio::test]

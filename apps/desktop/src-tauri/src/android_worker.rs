@@ -82,19 +82,27 @@ fn run_once(data_dir: &str) -> String {
                 .to_string();
         }
 
-        let (mut claimed, mut already, mut failed) = (0u32, 0u32, 0u32);
+        let (mut claimed, mut already, mut failed, mut travel) = (0u32, 0u32, 0u32, 0u32);
         let mut notes: Vec<String> = Vec::new();
         for id in due {
             match engine.checkin_one(&id).await {
-                Ok(o) => match o.status {
-                    ph_core::CheckinStatus::Claimed => claimed += 1,
-                    ph_core::CheckinStatus::AlreadyDone => already += 1,
-                    ph_core::CheckinStatus::NotEligible => {}
-                    _ => {
-                        failed += 1;
-                        notes.push(o.message);
+                Ok(o) => {
+                    if o.message.contains("派猫猫：已派出")
+                        || o.message.contains("派猫猫：已领取")
+                        || o.message.contains("派猫猫：已补领")
+                    {
+                        travel += 1;
                     }
-                },
+                    match o.status {
+                        ph_core::CheckinStatus::Claimed => claimed += 1,
+                        ph_core::CheckinStatus::AlreadyDone => already += 1,
+                        ph_core::CheckinStatus::NotEligible => {}
+                        _ => {
+                            failed += 1;
+                            notes.push(o.message);
+                        }
+                    }
+                }
                 Err(e) => {
                     failed += 1;
                     notes.push(e.user_message());
@@ -110,6 +118,9 @@ fn run_once(data_dir: &str) -> String {
                 settings.notify_on_checkin
             };
         let mut body = format!("新领 {claimed} 个 · 已签 {already} 个");
+        if travel > 0 {
+            body.push_str(&format!(" · 派猫猫 {travel} 个"));
+        }
         if failed > 0 {
             body.push_str(&format!(" · 失败 {failed} 个"));
             if let Some(first) = notes.first() {

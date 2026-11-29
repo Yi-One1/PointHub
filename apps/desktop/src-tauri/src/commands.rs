@@ -789,6 +789,14 @@ pub async fn run_checkin_inner(
     drop(engine);
 
     // 系统通知：签到是后台行为，不给反馈用户会以为没跑。
+    let travel_acted = views
+        .iter()
+        .filter(|v| {
+            v.message.contains("派猫猫：已派出")
+                || v.message.contains("派猫猫：已领取")
+                || v.message.contains("派猫猫：已补领")
+        })
+        .count();
     let should_notify = if failed > 0 {
         settings.notify_on_failure && notify_failure
     } else {
@@ -797,7 +805,12 @@ pub async fn run_checkin_inner(
     if should_notify {
         use tauri_plugin_notification::NotificationExt;
         let body = format!(
-            "新领 {claimed} 个 · 已签 {already} 个{}",
+            "新领 {claimed} 个 · 已签 {already} 个{}{}",
+            if travel_acted > 0 {
+                format!(" · 派猫猫 {travel_acted} 个")
+            } else {
+                String::new()
+            },
             if failed > 0 {
                 format!(" · 失败 {failed} 个")
             } else {

@@ -140,6 +140,11 @@ release 构建成功后会自动复制到 `dist\积分枢纽PointHub_v<版本>.a
 
 ## 最近一次构建
 
+- 2026-11-29，`dist\积分枢纽PointHub_v0.18.1.apk`，**9.26 MB**
+  （release / universal / versionName 0.18.1 / versionCode 18001 / targetSdk 36 /
+  debug keystore 签名 / `aapt` 校验 versionName 与 versionCode 通过 /
+  含统计页历史月份总额修复）。本次跳过 `gen-app-icons.py`（图标未变，且该脚本依赖
+  Pillow）；其余步骤与 `build-android.bat` 相同。**未做真机安装验证。**
 - 2026-11-29，`dist\积分枢纽PointHub_v0.18.0.apk`，**8.8 MB**
   （release / arm64-v8a / versionName 0.18.0 / versionCode 18000 /
   targetSdk 36 / debug keystore 签名 / `aapt` 与 `apksigner` 校验通过 /

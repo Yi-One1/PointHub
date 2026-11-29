@@ -83,16 +83,18 @@ if ($Remote) {
     if (-not $assets) {
         Add-Check "remote release v$Version" $false "release not found or gh not available"
     } else {
-        foreach ($a in $artifacts) {
-            $remote = $assets.assets | Where-Object { $_.name -eq $a.Name }
-            if (-not $remote) {
+        # Only the ASCII-name copies are uploaded; the Chinese-name files are
+        # local delivery copies with identical bytes.
+        foreach ($a in ($artifacts | Where-Object { $_.Name -match '^[A-Za-z0-9._-]+$' })) {
+            $remoteAsset = $assets.assets | Where-Object { $_.name -eq $a.Name }
+            if (-not $remoteAsset) {
                 Add-Check ("remote has " + $a.Name) $false "asset missing on the release"
                 continue
             }
-            $local = (Get-FileHash $a.FullName -Algorithm SHA256).Hash.ToLower()
-            $digest = ($remote.digest -replace "^sha256:", "").ToLower()
-            $hit = ($digest -and ($local -eq $digest) -and ($remote.size -eq $a.Length))
-            Add-Check ("remote bytes match: " + $a.Name) $hit ("local={0}  remote={1}  size={2}" -f $local.Substring(0, 12), $digest.Substring(0, [Math]::Min(12, $digest.Length)), $remote.size)
+            $localHash = (Get-FileHash $a.FullName -Algorithm SHA256).Hash.ToLower()
+            $digest = ($remoteAsset.digest -replace "^sha256:", "").ToLower()
+            $hit = ($digest -and ($localHash -eq $digest) -and ($remoteAsset.size -eq $a.Length))
+            Add-Check ("remote bytes match: " + $a.Name) $hit ("local={0}  remote={1}  size={2}" -f $localHash.Substring(0, 12), $digest.Substring(0, [Math]::Min(12, $digest.Length)), $remoteAsset.size)
         }
     }
 }

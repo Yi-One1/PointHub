@@ -23,8 +23,11 @@
 
 **发布产物**
 
-- Windows 便携版 `积分枢纽PointHub_v0.18.1.exe`、NSIS 安装版 `_Setup.exe`。
-- 安卓包沿用 0.18.0（本次改动只涉及桌面端前端资源，APK 未重打）。
+- Windows 便携版 `积分枢纽PointHub_v0.18.1.exe`（5,982,208 字节）、NSIS 安装版 `_Setup.exe`
+  （2,489,973 字节）。
+- Android arm64 `积分枢纽PointHub_v0.18.1.apk`（9,263,164 字节，versionName 0.18.1 /
+  versionCode 18001 / targetSdk 36 / debug 签名）。安卓与桌面共用同一份前端资源，
+  因此同样带这个缺陷，已一并重打。
 
 ## [0.18.0] - 2026-11-29
 

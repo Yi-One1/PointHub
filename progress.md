@@ -161,7 +161,7 @@
 | 项 | 值 |
 |---|---|
 | Windows 正式包 | `dist/积分枢纽PointHub_v0.18.1.exe`（便携）+ `_Setup.exe`（安装版）；历史版本均在 `dist/`。GitHub Release 另用同内容 ASCII 副本 `PointHub_v0.18.1.exe`（MD5 与中文名一致，只为避开 URL 编码） |
-| Android 正式包 | `dist/积分枢纽PointHub_v0.18.0.apk`（arm64，8.8 MB，versionCode 18000）；**仍含 0.18.0 的统计页缺陷**，未随 0.18.1 重打 |
+| Android 正式包 | `dist/积分枢纽PointHub_v0.18.1.apk`（universal，9.26 MB，versionName 0.18.1 / versionCode 18001 / targetSdk 36） |
 | 数据目录 | 发行版 `<exe 所在目录>\data`；预览 `dist\data`（D20） |
 | 用户真机安装 | `D:\APP\积分枢纽PointHub\PointHub`，数据在 `D:\...\PointHub\data`——**不要动** |
 | 局域网地址 | `http://<PC 内网 IP>:47821`，配对码见设置页 |
@@ -191,6 +191,9 @@
 - **未验证**：局域网端到端、跨设备 `sync_merge` 实测、0.18.0 安卓包真机安装与运行。
 - 0.18.1 已验证：静默安装后 FileVersion 0.18.1、账号 6 个未丢、统计页 2026-10 与
   2026 年度曲线齐全（全部平台 + WorkBuddy 两处截图核对）。
+- 0.18.1 安卓包已构建并核对 versionCode 18001，**未做真机安装验证**（沿用原欠账）。
+- 安卓构建缺 Pillow 时 `gen-app-icons.py` 会中断整条链路；本次图标未变，跳过该步直接
+  跑 `npx @tauri-apps/cli android build --apk --target aarch64` 完成。
 - **环境依赖**：前端 3 条图标断言会调 `scripts/gen-app-icons.py`，需要 Python 3 + Pillow；
   缺 Pillow 时是 146/149（报 `No module named 'PIL'`），不是代码回归。
 

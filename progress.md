@@ -109,6 +109,8 @@
   `fbb8e5f`（签到自动派猫猫）。
 - 0.18.0 修复：`7796a45`（历史月份总额 + 今日已签优先）、`fe52a45`（刷新状态统一）、
   `ec6de78` / `b14552e`（统计页刷新入口与文案）。
+- 0.18.0 发布：tag `v0.18.0`（`1aed208`），GitHub Release 已上传
+  `PointHub_v0.18.0.exe` 与 `PointHub_v0.18.0_Setup.exe`；安卓包未构建。
 - 0.17.0 收尾：`2ba8f9d`，tag `v0.17.0`。
 - 网络备注：`github.com` 偶发解析到不可达 IP；`api.github.com` 通常仍可用。
 
@@ -137,6 +139,8 @@
   `tsc --noEmit` 与 `vite build` 通过。
 - 0.18.0 新增测试：签到自动旅行的触发条件、文案拼接、活动去重与失败抑制；
   历史月份总额反推；今日已签跳过重复签到；Trae 授权昵称替换默认名。
+- 0.18.0 产物：Windows 便携 5.71 MB / 安装包 2.38 MB，FileVersion 0.18.0；
+  安卓包未构建（0.17.0 APK 仍可用）。
 - 真实账号：Trae 网页 `GetUserInfo.UserID` 与导入账号 `platform_uid` 一致；
   WorkBuddy 网页「套餐与积分」与软件数据一致。
 - **未验证**：G6 真机局域网端到端、跨设备 `sync_merge` 实测、0.18.0 安卓包。

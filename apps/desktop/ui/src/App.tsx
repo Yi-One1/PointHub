@@ -852,9 +852,20 @@ function importSourceText(source: AccountView["source"]): string {
   }
 }
 
+/// 采样时间是否落在今天（本地时区）。昨天以前的快照不能证明今天签过。
+function sampledToday(ts: number | null): boolean {
+  if (ts == null) return false;
+  return new Date(ts * 1000).toDateString() === new Date().toDateString();
+}
+
 function statusOf(a: AccountView): { kind: string; text: string; hint: string } {
   if (!a.enabled) return { kind: "idle", text: "已停用", hint: "该账号已停用，不会自动签到" };
   if (!a.has_credential) return { kind: "idle", text: "缺凭据", hint: "还没有导入令牌" };
+  // 今天的官方快照已确认签过，就盖过历史失败：旧令牌失效之类的报错是
+  // 上一次请求留下的，不能拿来否定今天已经领到的事实。
+  if (a.checked_in_today === true && sampledToday(a.captured_at)) {
+    return { kind: "ok", text: "今日已签", hint: "今天已领到" };
+  }
   if (a.last_error) return { kind: "err", text: "上次失败", hint: a.last_error };
   // 能力不支持时不给「待签到」——那会让人一直等一个不会发生的动作。
   if (!a.can_checkin) return { kind: "idle", text: "未接入", hint: "该平台签到端点待实测" };

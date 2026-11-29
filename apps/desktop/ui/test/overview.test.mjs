@@ -135,3 +135,16 @@ test("最近活动始终显示平台标签，用于区分同名账号", () => {
   assert.ok(APP.includes('className="ev-vendor"'));
   assert.match(CSS, /\.ev-vendor \{[\s\S]*?flex: none;/);
 });
+
+test("今日已签优先于历史失败：今天的官方快照盖过上一次报错", () => {
+  // 旧令牌失效留下的 last_error 不能在今天签到时继续显示「上次失败」。
+  const fn = APP.slice(APP.indexOf("function statusOf("), APP.indexOf("function statusOf(") + 1200);
+  const ok = fn.indexOf("a.checked_in_today === true && sampledToday(a.captured_at)");
+  const err = fn.indexOf("if (a.last_error)");
+  assert.ok(ok > 0, "缺少「今天已签」判定");
+  assert.ok(err > 0, "缺少「上次失败」判定");
+  assert.ok(ok < err, "今日已签必须排在 last_error 前面");
+  assert.match(APP, /function sampledToday\(ts: number \| null\): boolean \{\s*if \(ts == null\) return false;\s*return new Date\(ts \* 1000\)\.toDateString\(\) === new Date\(\)\.toDateString\(\);/);
+  // 今天已签仍要求采样时间是今天，昨天的快照不能冒充。
+  assert.ok(APP.includes("sampledToday(a.captured_at)"));
+});

@@ -2504,6 +2504,24 @@ impl Engine {
 
     // ------------------------------------------------------------ 签到
 
+    /// 今天已经由官方状态确认签到成功的快照。
+    ///
+    /// 只认「快照日期就是今天且 `checked_in_today == true`」：旧快照里的 true
+    /// 不能拿来跳过今天的签到。
+    fn checked_in_today_snapshot(&self, account_id: &str) -> Option<VendorSnapshot> {
+        let today = chrono::Local::now().date_naive();
+        self.store
+            .latest_by_account()
+            .ok()?
+            .remove(account_id)
+            .filter(|s| {
+                s.checked_in_today == Some(true)
+                    && ph_core::schedule::local_from_epoch(s.captured_at)
+                        .map(|d| d.date() == today)
+                        .unwrap_or(false)
+            })
+    }
+
     pub async fn checkin_one(&mut self, account_id: &str) -> Result<CheckinOutcome> {
         let account = self
             .accounts
@@ -2516,6 +2534,30 @@ impl Engine {
                 "账号「{}」由另一台设备执行，本机不签到",
                 account.label
             )));
+        }
+        // 官方快照已经确认今天签过：不要再发一次请求。Trae 等平台的旧令牌
+        // 会让重复请求返回 1001，白把「今日已签」覆盖成「上次失败」。
+        if let Some(snap) = self.checked_in_today_snapshot(account_id) {
+            let now = chrono::Local::now().timestamp();
+            if let Some(acc) = self.accounts.iter_mut().find(|a| a.id == account_id) {
+                acc.last_checkin_at = Some(snap.captured_at);
+                acc.last_error = None;
+                acc.retry_after = None;
+                acc.last_failure_notice_at = None;
+                acc.updated_at = now;
+            }
+            self.store.save_accounts(&self.accounts)?;
+            self.store
+                .log(&format!("{} 今天已签到，跳过重复请求", account.label));
+            return Ok(CheckinOutcome {
+                account_id: account.id.clone(),
+                vendor: account.vendor,
+                status: CheckinStatus::AlreadyDone,
+                credit: None,
+                streak_days: snap.streak_days,
+                message: "今天已签到".into(),
+                at: now,
+            });
         }
         let mut cred = self
             .vault
@@ -2843,7 +2885,9 @@ impl Engine {
             .map(|a| a.id.as_str())
             .collect();
 
-        // date -> account_id -> 当天最后余额
+        // 历史月份可能没有当天采样。读快照时一直读到今天，后面用最近一次
+        // 余额配合官方流水向前反推，才能画出已过去月份的「积分总额」。
+        let today = chrono::Local::now().date_naive();
         let mut per_day: BTreeMap<chrono::NaiveDate, BTreeMap<String, f64>> = BTreeMap::new();
         if let Ok(snaps) = self.store.load_snapshots(20000) {
             for s in snaps {
@@ -2854,7 +2898,7 @@ impl Engine {
                     continue;
                 };
                 let d = dt.date();
-                if d < scan_from || d > to {
+                if d < scan_from || d > today {
                     continue;
                 }
                 if let Some(b) = s.balance {
@@ -2876,10 +2920,12 @@ impl Engine {
             (up, down)
         };
 
+        // 反推可能从今天开始往回走，流水要覆盖到最近一次采样那天。
+        let backfill_to = per_day.keys().next_back().copied().unwrap_or(to).max(to);
         let mut flow: BTreeMap<(chrono::NaiveDate, String), (Option<f64>, Option<f64>)> =
             BTreeMap::new();
         let mut day = scan_from;
-        while day <= to {
+        while day <= backfill_to {
             for id in &ids {
                 flow.insert((day, (*id).to_string()), flow_of(id, day));
             }
@@ -2888,12 +2934,20 @@ impl Engine {
 
         // 余额序列：真实采样为锚点，缺的日子用「次日余额 − 次日净变化」反推。
         //
-        // 账号重新导入过（历史快照挂在旧 id 上）时，采样只剩今天，靠这一步
-        // 让总额曲线仍能跟着官方明细连续起来。反推值可能与当时真实余额有偏差，
-        // 这是「只拿明细也要画总额」的代价；没有锚点可循的日子保持未知。
+        // 历史月份往往只有今天还有快照；从每个账号最近一次采样一直往回走到
+        // 所选区间，才能把已过去月份的「积分总额」补齐。反推值可能与当时真实
+        // 余额有偏差，这是「只拿明细也要画总额」的代价；没有锚点或流水中断的
+        // 日子保持未知。
         let mut balance = per_day.clone();
         for id in &ids {
-            let mut d = to;
+            let Some(mut d) = balance
+                .iter()
+                .rev()
+                .find(|(_, m)| m.contains_key(*id))
+                .map(|(d, _)| *d)
+            else {
+                continue;
+            };
             while d > scan_from {
                 let prev_day = d - chrono::Duration::days(1);
                 let has_prev = balance
@@ -3492,6 +3546,38 @@ mod tests {
         assert_eq!(already.credit, None);
     }
 
+    #[tokio::test]
+    async fn checkin_skips_account_already_checked_in_and_clears_error() {
+        // 官方快照已确认今天签过：再次签到应直接返回「今天已签」，
+        // 不能再打平台接口，也不能把旧失败提示留着。
+        let dir = tmpdir("checkin-already");
+        let mut e = Engine::open(Some(dir.clone())).unwrap();
+        let acc = e
+            .add_account(
+                Vendor::TraeCn,
+                "毅One",
+                Credential::from_refresh_token("tok-already-checked"),
+            )
+            .unwrap();
+        let now = chrono::Local::now().timestamp();
+        let mut snap = ph_core::VendorSnapshot::empty(&acc, now);
+        snap.balance = Some(100.0);
+        snap.checked_in_today = Some(true);
+        e.store.append_snapshot(&snap).unwrap();
+        if let Some(a) = e.accounts.iter_mut().find(|a| a.id == acc.id) {
+            a.last_error = Some("旧令牌失效".into());
+        }
+        e.store.save_accounts(&e.accounts).unwrap();
+
+        let outcome = e.checkin_one(&acc.id).await.unwrap();
+        assert_eq!(outcome.status, CheckinStatus::AlreadyDone);
+        assert_eq!(outcome.message, "今天已签到");
+        let saved = e.find(&acc.id).unwrap().clone();
+        assert_eq!(saved.last_error, None, "已确认签到后要清掉旧失败");
+        assert_eq!(saved.last_checkin_at, Some(now));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn repeated_checkin_is_not_recorded_or_shown() {
         assert!(!should_record_event(CheckinStatus::AlreadyDone));
@@ -3609,6 +3695,56 @@ mod tests {
             Some(day("2026-11-20"))
         );
         assert_eq!(e.first_flow_date(Some(Vendor::TraeCn)), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn past_month_total_uses_later_snapshot_and_official_flow() {
+        // 历史月份没有当天快照，只剩今天的余额：也要用官方流水倒推出总额，
+        // 否则切到上个月时「积分总额」整条线消失。
+        let dir = tmpdir("trend-past-month");
+        let mut e = Engine::open(Some(dir.clone())).unwrap();
+        let acc = e
+            .add_account(
+                Vendor::WorkBuddy,
+                "主号",
+                Credential::from_refresh_token("tok-past-month"),
+            )
+            .unwrap();
+        let today = chrono::Local::now().date_naive();
+        let from = today - chrono::Duration::days(20);
+        let to = today - chrono::Duration::days(10);
+        let at = |d: chrono::NaiveDate, h: u32| local_epoch(d.and_hms_opt(h, 0, 0).unwrap());
+
+        let mut snap = ph_core::VendorSnapshot::empty(&acc, at(today, 18));
+        snap.balance = Some(1000.0);
+        e.store.append_snapshot(&snap).unwrap();
+
+        // 每天净 +9（获得 10、消耗 1），从今天倒推 10 天到 to。
+        let mut cache = ph_core::UsageCache::default();
+        let days = cache.days.entry(acc.id.clone()).or_default();
+        let mut d = from;
+        while d <= today {
+            days.insert(
+                d.format("%Y-%m-%d").to_string(),
+                ph_core::UsageDay {
+                    spent: 1.0,
+                    gained: 10.0,
+                },
+            );
+            d += chrono::Duration::days(1);
+        }
+        e.store.save_usage_cache(&cache).unwrap();
+
+        let rows = e.series(Some(Vendor::WorkBuddy), from, to);
+        assert!(rows.iter().all(|p| p.known == 1), "过去月份也要有余额点");
+        assert_eq!(
+            rows.last().unwrap().total,
+            910.0,
+            "1000 − 10 天 × 9 = 910"
+        );
+        assert!(rows.iter().all(|p| p.up == Some(10.0)));
+        assert!(rows.iter().all(|p| p.down == Some(1.0)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

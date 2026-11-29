@@ -37,19 +37,38 @@ const SUMMARY_PATH: &str = "/billing/meter/get-user-resource-summary";
 const USAGE_PATH: &str = "/billing/meter/get-user-request-usage";
 /// 免费积分包：活动 / 礼包 / 额外赠送等发放记录（平台没有逐笔发放接口）。
 const FREE_PACKAGES_PATH: &str = "/billing/meter/get-user-resource-free-packages";
+/// 付费/套餐积分包：个人版、试用、联合会员等，客户端的「平台奖励积分」两路都查。
+const PAID_PACKAGES_PATH: &str = "/billing/meter/get-user-resource-paid-packages";
 /// 每日免费额度：每天刷新，不是一笔发放，列出来会天天重复。
 const DAILY_FREE_CODE: &str = "TCACA_code_001_PqouKr6QWV";
-/// 免费积分包代码（从客户端 `app.asar` 还原）。
+/// 全部积分包代码（从客户端 `app.asar` 还原，覆盖免费、套餐、活动、礼包等）。
 ///
 /// 平台把 `PackageCodes` 当过滤条件：少传一个代码，那一类发放就查不到。
+/// 只传原先那 6 个「免费」代码时，「注册积分奖励（1500）」这类包完全查不到，
+/// 明细里缺行、统计反推就会把账号创建前的余额算高。
 /// 每日额度也在列表里，靠 `parse_package_grants` 单独剔除。
-const FREE_PACKAGE_CODES: &[&str] = &[
+const ALL_PACKAGE_CODES: &[&str] = &[
     DAILY_FREE_CODE,
-    "TCACA_code_008_cfWoLwvjU4",
+    "TCACA_code_002_AkiJS3ZHF5",
+    "TCACA_code_003_FAnt7lcmRT",
+    "TCACA_code_005_maRGyrHhw1",
     "TCACA_code_006_DbXS0lrypC",
     "TCACA_code_007_nzdH5h4Nl0",
+    "TCACA_code_008_cfWoLwvjU4",
+    "TCACA_code_009_0XmEQc2xOf",
+    "TCACA_code_023_4xbGhMrE6q",
+    "TCACA_code_026_BaESVICNoi",
+    "TCACA_code_027_0FCGVA6vSa",
     "TCACA_code_028_NtpWi0jzXs",
     "TCACA_code_029_6wCGEWquYy",
+    "TCACA_code_030_BjSt89qTvr",
+    "TCACA_code_035_ArVxJcGDsm",
+    "TCACA_code_036_lupO5WgNdG",
+    "TCACA_code_037_WxOD3MpI2o",
+    "TCACA_code_038_OhvqZtiPKr",
+    "TCACA_code_039_KRcQj7wUat",
+    "TCACA_code_040_mi9rCYg46x",
+    "TCACA_code_043_6oIkxT7Z0S",
 ];
 
 pub struct WorkBuddyProvider {
@@ -186,11 +205,13 @@ fn package_query_body(history: bool, from: chrono::NaiveDate, to: chrono::NaiveD
     let mut body = json!({
         "PageNumber": 1,
         "PageSize": 200,
-        "PackageCodes": FREE_PACKAGE_CODES,
+        "PackageCodes": ALL_PACKAGE_CODES,
         "IsDisplayTotalInfo": true,
     });
     if history {
-        body["Status"] = json!([1, 2]);
+        // 已过期(2) 与已用完(3) 都要查：客户端「已过期」页签同样用 [2, 3]。
+        // 只查 [1, 2] 会漏掉「剩余 0」的注册奖励等一次性发放。
+        body["Status"] = json!([2, 3]);
         body["OrderBy"] = json!("endTime");
         body["SortBy"] = json!("desc");
         body["PackageEndTimeRangeBegin"] = json!(format!("{} 00:00:00", from.format("%Y-%m-%d")));
@@ -201,6 +222,17 @@ fn package_query_body(history: bool, from: chrono::NaiveDate, to: chrono::NaiveD
         body["SlicePeriodEndTime"] = json!(format!("{} 23:59:59", today.format("%Y-%m-%d")));
     }
     body
+}
+
+/// 历史积分包查询的结束时间上界。
+///
+/// 积分包的「结束时间」与「发放时间」不是同一天：10-19 发放的注册奖励
+/// 要到 11-19 才过期。统计按自然月分段补拉时，若把结束时间上界截在
+/// 10-31，这笔发放就既不在「今天有效」里、也不在「区间内已结束」里，
+/// 整笔漏掉、反推余额偏高。因此一律扫到今天，再由 `parse_package_grants`
+/// 按发放日期过滤回查询区间。
+fn grant_scan_to(to: chrono::NaiveDate, today: chrono::NaiveDate) -> chrono::NaiveDate {
+    today.max(to)
 }
 
 /// 两路查询的去重键：优先 `ResourceId`，缺失时用「包代码 + 起始时间」兜底。
@@ -245,67 +277,149 @@ fn parse_package_grants(
     from: chrono::NaiveDate,
     to: chrono::NaiveDate,
 ) -> Vec<UsageItem> {
-    rows.iter()
-        .filter_map(|row| {
-            let code = row
-                .get("PackageCode")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .trim();
-            if code == DAILY_FREE_CODE {
-                return None;
-            }
-            let start_ms = row
-                .get("DeductionStartTime")
-                .and_then(|v| parse_billing_ms(Some(v)))
-                .or_else(|| {
-                    row.get("CycleStartTime")
-                        .and_then(|v| parse_billing_ms(Some(v)))
-                })?;
-            let at = start_ms / 1000;
-            let date = chrono::DateTime::from_timestamp(at, 0)
-                .map(|d| d.with_timezone(&chrono::Local).date_naive())
-                .unwrap_or(from);
-            if date < from || date > to {
-                return None;
-            }
-            let total = package_total(row);
-            if total <= 0.0 {
-                return None;
-            }
-            let title = row
-                .get("PackageName")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .unwrap_or_else(|| package_title(code).to_string());
-            let id = row
-                .get("ResourceId")
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .map(|s| s.trim().to_string())
-                .unwrap_or_else(|| format!("{start_ms}-{}", code));
-            Some(UsageItem {
-                id: format!("wb-grant-{id}"),
-                at: Some(at),
-                time_text: Some(
-                    chrono::DateTime::from_timestamp(at, 0)
-                        .map(|d| {
-                            d.with_timezone(&chrono::Local)
-                                .format("%Y-%m-%d %H:%M:%S")
-                                .to_string()
-                        })
-                        .unwrap_or_default(),
-                ),
-                delta: total,
-                kind: "grant".into(),
-                title,
-                detail: None,
-                source: "official".into(),
+    let mut out = Vec::new();
+    for row in rows {
+        let code = row
+            .get("PackageCode")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        if code == DAILY_FREE_CODE {
+            continue;
+        }
+        let Some(start_ms) = row
+            .get("DeductionStartTime")
+            .and_then(|v| parse_billing_ms(Some(v)))
+            .or_else(|| {
+                row.get("CycleStartTime")
+                    .and_then(|v| parse_billing_ms(Some(v)))
             })
-        })
-        .collect()
+        else {
+            continue;
+        };
+        let total = package_total(row);
+        if total <= 0.0 {
+            continue;
+        }
+        // 客户端展示的是 `grantReason`（注册积分奖励 / 官方活动发放 / 成长计划奖励…），
+        // 而 `PackageName` 往往只是一个通用的包名，两者对不上会让人以为记错了账。
+        let title = row
+            .get("AccountAttributes")
+            .and_then(Value::as_array)
+            .and_then(|attrs| {
+                attrs
+                    .iter()
+                    .find(|a| a.get("Key").and_then(Value::as_str) == Some("grantReason"))
+                    .and_then(|a| a.get("Value"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            })
+            .or_else(|| {
+                row.get("PackageName")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| package_title(code).to_string());
+        let id = row
+            .get("ResourceId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|| format!("{start_ms}-{}", code));
+        push_package_grant(&mut out, &format!("wb-grant-{id}"), start_ms / 1000, total, &title, from, to);
+        // 按月续发的套餐额度：首次发放之外的每一期都要补上，见 `cycle_grants`。
+        for (at, amount) in cycle_grants(row, start_ms) {
+            push_package_grant(
+                &mut out,
+                &format!("wb-grant-{id}-{at}"),
+                at,
+                amount,
+                &title,
+                from,
+                to,
+            );
+        }
+    }
+    out
+}
+
+/// 只保留落在查询区间内的发放行。
+///
+/// 积分包接口是按「结束时间」筛选的，返回的包可能比查询区间更宽
+/// （例如 10 月发放、11 月才过期的包），统一在这里按发放日期收口。
+fn push_package_grant(
+    out: &mut Vec<UsageItem>,
+    id: &str,
+    at: i64,
+    delta: f64,
+    title: &str,
+    from: chrono::NaiveDate,
+    to: chrono::NaiveDate,
+) {
+    let Some(date) = chrono::DateTime::from_timestamp(at, 0)
+        .map(|d| d.with_timezone(&chrono::Local).date_naive())
+    else {
+        return;
+    };
+    if date < from || date > to {
+        return;
+    }
+    out.push(UsageItem {
+        id: id.to_string(),
+        at: Some(at),
+        time_text: Some(
+            chrono::DateTime::from_timestamp(at, 0)
+                .map(|d| {
+                    d.with_timezone(&chrono::Local)
+                        .format("%Y-%m-%d %H:%M:%S")
+                        .to_string()
+                })
+                .unwrap_or_default(),
+        ),
+        delta,
+        kind: "grant".into(),
+        title: title.to_string(),
+        detail: None,
+        source: "official".into(),
+    });
+}
+
+/// 套餐额度（`CapacityType == 4`）是按周期续发的：接口只返回「当前这一期」。
+///
+/// 体验版的基础积分是 500/月，10-19 开通、11-01 刷新；包列表里只有 11 月这一期，
+/// 10 月那一期不会单独成行。只算首次发放，「累计发放」就会少一整期，
+/// 反推出来的账户起点余额随之偏高（本案正好相差 500 分）。
+///
+/// 只处理按月及更长的周期：日切片是每天刷新的免费额度，不属于积分余额。
+fn cycle_grants(row: &Value, first_ms: i64) -> Vec<(i64, f64)> {
+    let mut out = Vec::new();
+    if row.get("CapacityType").and_then(Value::as_i64) != Some(4) {
+        return out;
+    }
+    let Some(start) = parse_billing_ms(row.get("CycleStartTime")) else {
+        return out;
+    };
+    let Some(end) = parse_billing_ms(row.get("CycleEndTime")) else {
+        return out;
+    };
+    let len = end - start;
+    let size = f64_of(row.get("CycleCapacitySizePrecise"));
+    if len < 20 * 86_400_000 || size <= 0.0 {
+        return out;
+    }
+    let mut at_ms = start;
+    let mut guard = 0;
+    // 从当前周期往回收，直到早于首次发放：那一段已经算在 `first_ms` 那一笔里了。
+    while at_ms > first_ms && guard < 60 {
+        out.push((at_ms / 1000, size));
+        at_ms -= len;
+        guard += 1;
+    }
+    out
 }
 
 fn package_total(row: &Value) -> f64 {
@@ -814,21 +928,31 @@ impl Provider for WorkBuddyProvider {
         let mut cred = cred.clone();
         self.ensure_token(&mut cred).await?;
         let base = Self::signin_base(&cred);
+        // 历史包按「结束时间」筛，而结束时间可能远晚于查询区间，见 `grant_scan_to`。
+        let scan_to = grant_scan_to(to, chrono::Local::now().date_naive());
         // 有效包：与客户端同款请求体，失败要如实报错，否则用户只会看到「少了发放行」。
         let active = self
-            .query_packages(&base, &cred, &package_query_body(false, from, to))
+            .query_packages(&base, &cred, FREE_PACKAGES_PATH, &package_query_body(false, from, to))
             .await?;
         // 历史包：状态与结束时间范围只能靠推断，查询失败就静默跳过，
         // 不能连累有效包的展示。
         let history = self
-            .query_packages(&base, &cred, &package_query_body(true, from, to))
+            .query_packages(&base, &cred, FREE_PACKAGES_PATH, &package_query_body(true, from, scan_to))
             .await
             .unwrap_or_default();
-        Ok(parse_package_grants(
-            &merge_grant_rows(active, history),
-            from,
-            to,
-        ))
+        // 套餐/付费包走另一个接口，客户端也是两路合并：个人版、试用、联合会员
+        // 这类额度（例如开通赠送）只在这里出现，免费接口永远查不到。
+        let paid_active = self
+            .query_packages(&base, &cred, PAID_PACKAGES_PATH, &package_query_body(false, from, to))
+            .await
+            .unwrap_or_default();
+        let paid_history = self
+            .query_packages(&base, &cred, PAID_PACKAGES_PATH, &package_query_body(true, from, scan_to))
+            .await
+            .unwrap_or_default();
+        let mut rows = merge_grant_rows(active, history);
+        rows = merge_grant_rows(rows, merge_grant_rows(paid_active, paid_history));
+        Ok(parse_package_grants(&rows, from, to))
     }
 
     async fn travel(
@@ -906,17 +1030,18 @@ impl Provider for WorkBuddyProvider {
 }
 
 impl WorkBuddyProvider {
-    /// 调免费积分包接口，返回 `data.Accounts` 原始行。
+    /// 调积分包接口（免费/付费两个路径共用），返回 `data.Accounts` 原始行。
     async fn query_packages(
         &self,
         base: &str,
         cred: &Credential,
+        path: &str,
         payload: &Value,
     ) -> Result<Vec<Value>> {
         let token = cred.access_token.clone().unwrap_or_default();
         let mut rb = self
             .client
-            .post(format!("{base}{FREE_PACKAGES_PATH}"))
+            .post(format!("{base}{path}"))
             .bearer_auth(token)
             .header("accept", "application/json")
             .header("accept-language", "zh-CN")
@@ -1137,6 +1262,64 @@ mod tests {
     }
 
     #[test]
+    fn package_grants_use_grant_reason_as_title() {
+        // 客户端展示的是 grantReason（注册积分奖励等），PackageName 只是通用包名；
+        // 标题必须跟客户端一致，否则用户会以为多了一笔或少了那笔。
+        let rows = vec![json!({
+            "ResourceId": "r1",
+            "PackageCode": "TCACA_code_006_DbXS0lrypC",
+            "PackageName": "CodeBuddy个人版国内运营裂变包",
+            "CapacitySizePrecise": 1500,
+            "DeductionStartTime": "2026-11-25 10:00:00",
+            "AccountAttributes": [
+                {"Key": "grantSource", "Type": 3, "Value": "signup"},
+                {"Key": "grantReason", "Type": 0, "Value": "注册积分奖励"}
+            ]
+        })];
+        let from = chrono::NaiveDate::from_ymd_opt(2026, 11, 20).unwrap();
+        let to = chrono::NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
+        let grants = parse_package_grants(&rows, from, to);
+        assert_eq!(grants.len(), 1);
+        assert_eq!(grants[0].title, "注册积分奖励");
+        assert!((grants[0].delta - 1500.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn package_grants_include_every_monthly_cycle() {
+        // 体验版基础积分 500/月：10-19 开通、11-01 刷新。包接口只返回当前周期，
+        // 10 月那一期必须推出来；少算一期，累计发放就少 500、反推的起点余额偏高。
+        let rows = vec![json!({
+            "ResourceId": "r8",
+            "PackageCode": "TCACA_code_008_cfWoLwvjU4",
+            "CapacityType": 4,
+            "PackageName": "CodeBuddy个人体验版",
+            "CapacitySizePrecise": 500,
+            "CycleCapacitySizePrecise": 500,
+            "DeductionStartTime": "2026-10-19 22:34:58",
+            "CycleStartTime": "2026-11-01 00:00:00",
+            "CycleEndTime": "2026-11-30 23:59:59"
+        })];
+        let from = chrono::NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
+        let to = chrono::NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
+        let grants = parse_package_grants(&rows, from, to);
+        assert_eq!(grants.len(), 2, "首次发放 + 11 月这一期");
+        let total: f64 = grants.iter().map(|g| g.delta).sum();
+        assert!((total - 1000.0).abs() < 1e-9);
+        // 日切片（每日免费额度）是每天刷新的，不属于积分余额，不能按期补发
+        let daily = vec![json!({
+            "ResourceId": "r9",
+            "PackageCode": "TCACA_code_008_cfWoLwvjU4",
+            "CapacityType": 4,
+            "CapacitySizePrecise": 100,
+            "CycleCapacitySizePrecise": 100,
+            "DeductionStartTime": "2026-11-25 00:00:00",
+            "CycleStartTime": "2026-11-29 00:00:00",
+            "CycleEndTime": "2026-11-29 23:59:59"
+        })];
+        assert_eq!(parse_package_grants(&daily, from, to).len(), 1);
+    }
+
+    #[test]
     fn package_query_body_matches_client() {
         let from = chrono::NaiveDate::from_ymd_opt(2026, 11, 20).unwrap();
         let to = chrono::NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
@@ -1153,10 +1336,26 @@ mod tests {
         assert_eq!(body["SlicePeriodEndTime"], format!("{today} 23:59:59"));
 
         let history = package_query_body(true, from, to);
-        assert_eq!(history["Status"], json!([1, 2]));
+        // 已过期(2) 与已用完(3) 都要查，漏掉 3 会丢「剩余 0」的注册奖励等发放
+        assert_eq!(history["Status"], json!([2, 3]));
         assert_eq!(history["PackageEndTimeRangeBegin"], "2026-11-20 00:00:00");
         assert_eq!(history["PackageEndTimeRangeEnd"], "2026-11-30 23:59:59");
         assert!(history.get("SlicePeriodStartTime").is_none());
+        // 代码表必须覆盖客户端 app.asar 里的全部 21 个包代码
+        assert!(codes.iter().any(|c| c == "TCACA_code_002_AkiJS3ZHF5"));
+        assert!(codes.iter().any(|c| c == "TCACA_code_043_6oIkxT7Z0S"));
+        assert!(codes.len() >= 19, "少了代码平台就不返回那类发放");
+    }
+
+    #[test]
+    fn grant_scan_end_covers_packages_expiring_after_the_range() {
+        let from = chrono::NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
+        let oct_end = chrono::NaiveDate::from_ymd_opt(2026, 10, 31).unwrap();
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 11, 29).unwrap();
+        // 10 月发放、11 月才过期的包，必须靠「扫到今天」才能查到
+        assert_eq!(grant_scan_to(oct_end, today), today);
+        // 区间末尾比今天晚时保持原样（例如补拉历史时不会缩小范围）
+        assert_eq!(grant_scan_to(today, from), today);
     }
 
     #[test]

@@ -116,6 +116,12 @@ export function useUsage(
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const seq = useRef(0);
+  // 最近一次「非静默」请求的序号。
+  //
+  // 静默刷新会推进 `seq`，所以收尾时不能用 `seq` 判断加载态：缓存命中后会立刻
+  // 发起后台刷新，外层请求的收尾就被判成「过期」而跳过 `setLoading(false)`，
+  // 列表会一直套着 `.refreshing` 的灰色，直到切走再回来。
+  const loadingMine = useRef(0);
   // 已自动刷新过的区间：接口一直返回 stale 时也不会无限循环。
   const autoRefreshed = useRef<string | null>(null);
 
@@ -124,6 +130,7 @@ export function useUsage(
       if (!accountId) return;
       const mine = ++seq.current;
       if (!silent) {
+        loadingMine.current = mine;
         setLoading(true);
         setError(null);
       }
@@ -149,7 +156,7 @@ export function useUsage(
       } catch (e) {
         if (mine === seq.current && !silent) setError(String(e));
       } finally {
-        if (mine === seq.current && !silent) setLoading(false);
+        if (!silent && loadingMine.current === mine) setLoading(false);
       }
     },
     [accountId, range.from, range.to, page, pageSize],

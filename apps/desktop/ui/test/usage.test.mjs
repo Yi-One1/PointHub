@@ -345,6 +345,20 @@ test("明细打开与翻页：缓存优先，不整块闪成「正在读取」",
   assert.match(CSS, /\.usage-scroll\.refreshing \{[\s\S]*opacity: 0\.55;/);
 });
 
+test("缓存命中后的静默刷新不会把加载态卡在 true", () => {
+  // 静默刷新会推进请求序号；收尾若用序号判断，就会跳过 setLoading(false)，
+  // 列表一直灰着（.usage-scroll.refreshing）直到切走再回来。
+  assert.ok(USAGE_LIST.includes("loadingMine"), "加载态要单独记非静默请求的序号");
+  assert.ok(
+    USAGE_LIST.includes("if (!silent && loadingMine.current === mine) setLoading(false);"),
+    "收尾必须按非静默序号清加载态",
+  );
+  assert.ok(
+    !USAGE_LIST.includes("if (mine === seq.current && !silent) setLoading(false);"),
+    "不能再用静默刷新也会推进的 seq 去清加载态",
+  );
+});
+
 test("积分为 0 的行显示灰色「0」，不带加减号", () => {
   // 0 不能落进 gain 分支：既不该绿，也不该带「+」
   assert.ok(USAGE_LIST.includes("const zero = it.delta === 0;"));

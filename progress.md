@@ -102,7 +102,8 @@
 
 | 项 | 值 |
 |---|---|
-| Windows 正式包 | `dist/积分枢纽PointHub_v0.17.0.exe`；历史版本均在 `dist/` |
+| Windows 正式包 | `dist/积分枢纽PointHub_v0.17.0.exe`（便携）+ `_Setup.exe`（安装版）；历史版本均在 `dist/` |
+| Android 正式包 | `dist/积分枢纽PointHub_v0.17.0.apk`（arm64，8.8 MB，versionCode 17000） |
 | 数据目录 | 发行版 `<exe 所在目录>\data`；预览 `dist\data`（D20） |
 | 用户真机安装 | `D:\APP\积分枢纽PointHub\PointHub`，数据在 `D:\...\PointHub\data`——**不要动** |
 | 局域网地址 | `http://<PC 内网 IP>:47821`，配对码见设置页 |
@@ -123,6 +124,8 @@
   过期未用尽补实际使用量、年度图中间月桥接、刷新事件与按钮文案。
 - 0.16.0：Windows exe FileVersion 0.16.0（5.5 MB / 安装包 2.3 MB / APK 8.6 MB）；
   APK `versionCode=16000`、arm64-v8a、debug 签名。
+- 0.17.0：Windows 便携 5.67 MB / 安装包 2.37 MB；Android APK 8.81 MB
+  （versionName 0.17.0 / versionCode 17000，universal 目录下的单 ABI 产物，debug 签名）。
 - 真实账号：Trae 网页 `GetUserInfo.UserID` 与导入账号 `platform_uid` 一致；
   WorkBuddy 网页「套餐与积分」与软件数据一致（500/月，11 月已用 500/500）。
 - **未验证**：G6 真机局域网端到端、跨设备 `sync_merge` 实测、0.17.0 安卓包。

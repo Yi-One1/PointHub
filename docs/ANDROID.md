@@ -140,6 +140,9 @@ release 构建成功后会自动复制到 `dist\积分枢纽PointHub_v<版本>.a
 
 ## 最近一次构建
 
+- 2026-11-29，`dist\积分枢纽PointHub_v0.17.0.apk`，**8.8 MB**
+  （release / arm64-v8a / versionName 0.17.0 / versionCode 17000 /
+  targetSdk 36 / debug keystore 签名 / 含明细并发翻页、刷新统一与套餐补发）
 - 2026-11-29，`dist\积分枢纽PointHub_v0.16.0.apk`，**8.6 MB**
   （release / arm64-v8a / versionName 0.16.0 / versionCode 16000 /
   targetSdk 36 / debug keystore 签名 / `apksigner verify` 通过 /

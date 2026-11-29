@@ -69,6 +69,11 @@
 
 - 全量 Rust 测试 181 / 前端 143 通过。
 
+**发布产物**
+
+- Windows 便携版 `积分枢纽PointHub_v0.17.0.exe`（5.67 MB）、NSIS 安装版 `_Setup.exe`（2.37 MB）。
+- Android arm64 `积分枢纽PointHub_v0.17.0.apk`（8.81 MB，versionName 0.17.0 / versionCode 17000）。
+
 ## [0.16.0] - 2026-11-29
 
 **修复**

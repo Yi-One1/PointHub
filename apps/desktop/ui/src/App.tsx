@@ -357,6 +357,7 @@ export default function App() {
             scope={trendScope}
             onScope={setTrendScope}
             onRefresh={refresh}
+            busy={busy}
           />
         )}
 
@@ -365,6 +366,7 @@ export default function App() {
             view={view}
             initialAccountId={usageAccount}
             onRefresh={refresh}
+            busy={busy}
           />
         )}
       </main>
@@ -375,6 +377,7 @@ export default function App() {
           onClose={() => setUsageModalId(null)}
           onOpenPage={() => openUsage(usageAccountView.id)}
           onRefresh={refresh}
+          busy={busy}
         />
       )}
 

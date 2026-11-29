@@ -25,6 +25,8 @@ const APP = readFileSync(path.join(UI_DIR, "src", "App.tsx"), "utf8");
 const CHART = readFileSync(path.join(UI_DIR, "src", "TrendChart.tsx"), "utf8");
 const MODAL = readFileSync(path.join(UI_DIR, "src", "TrendModal.tsx"), "utf8");
 const TRENDS = readFileSync(path.join(UI_DIR, "src", "TrendsScreen.tsx"), "utf8");
+const USAGE_SCREEN = readFileSync(path.join(UI_DIR, "src", "UsageScreen.tsx"), "utf8");
+const USAGE_MODAL = readFileSync(path.join(UI_DIR, "src", "UsageModal.tsx"), "utf8");
 const ICONS = readFileSync(path.join(UI_DIR, "src", "icons.tsx"), "utf8");
 const API = readFileSync(path.join(UI_DIR, "src", "api.ts"), "utf8");
 const CSS = readFileSync(path.join(UI_DIR, "src", "styles.css"), "utf8");
@@ -286,17 +288,35 @@ test("统计页右上角只有刷新入口，不再有「返回总览」按钮",
   const head = TRENDS.slice(TRENDS.indexOf('<div className="head">'), TRENDS.indexOf('<div className="field">'));
   assert.ok(head.includes('className="acts"'), "head 需要按钮区放刷新");
   assert.match(head, /title="刷新积分余额与明细"/);
-  assert.ok(head.includes('{refreshingAll ? "刷新中…" : "刷新"}'), "刷新按钮要显示进行中");
+  assert.ok(head.includes('{refreshing ? "刷新中…" : "刷新"}'), "刷新按钮要显示进行中");
 });
 
 test("统计页「刷新」调用总览同一条刷新路径，完成后重读起点并静默重绘两张图", () => {
   // App 把 total refresh 传进来，避免统计页另造一套刷新口径。
-  assert.match(APP, /<TrendsScreen[\s\S]{0,160}?onRefresh=\{refresh\}/);
+  assert.match(APP, /<TrendsScreen[\s\S]{0,200}?onRefresh=\{refresh\}/);
   assert.match(TRENDS, /onRefresh: \(\) => void \| Promise<void>;/);
   assert.match(TRENDS, /await onRefresh\(\)/);
   assert.match(TRENDS, /loadFirstChange\(\);\s*loadDays\(true\);\s*loadMonths\(true\);/);
   // 刷新期间禁用按钮，防连点叠请求。
-  assert.match(TRENDS, /disabled=\{refreshingAll\}/);
+  assert.match(TRENDS, /disabled=\{busy !== null\}/);
+});
+
+test("三页刷新按钮共用 App 的忙碌态：任何一页刷新，切页后仍显示「刷新中」", () => {
+  // 唯一状态源：App 的 busy；各页不再自己维护 refreshingAll。
+  assert.match(APP, /<TrendsScreen[\s\S]{0,240}?busy=\{busy\}/);
+  assert.match(APP, /<UsageScreen[\s\S]{0,200}?busy=\{busy\}/);
+  assert.match(APP, /<UsageModal[\s\S]{0,240}?busy=\{busy\}/);
+  for (const src of [TRENDS, USAGE_SCREEN, USAGE_MODAL]) {
+    assert.ok(
+      src.includes('busy === "refresh"'),
+      "刷新文案必须由 App 的 busy 推导",
+    );
+    assert.ok(!src.includes("setRefreshingAll"), "不得再各自维护刷新状态");
+  }
+  // 刷新期间所有入口都不可点，而不只是当前页。
+  assert.match(TRENDS, /disabled=\{busy !== null\}/);
+  assert.match(USAGE_SCREEN, /disabled=\{busy !== null \|\| !account\}/);
+  assert.match(USAGE_MODAL, /disabled=\{busy !== null\}/);
 });
 
 test("统计页按需补拉官方明细：先秒开，补完静默重绘", () => {
@@ -311,11 +331,11 @@ test("统计页按需补拉官方明细：先秒开，补完静默重绘", () =>
   // 发放行必须并入按天汇总，统计的「新增」才有官方数据可画
   assert.ok(ENGINE.includes("provider.usage_grants(account, cred, from, to).await"));
   assert.ok(ENGINE.includes("fn daily_usage_from_rows("));
-  // 界面：静默重绘（不清空旧图），并给出「已按官方明细更新」提示
+  // 界面：静默重绘（不清空旧图），不再弹出「已按官方明细更新」提示
   assert.ok(TRENDS.includes('listen<BackfillPayload>("ph://usage-backfill"'));
   assert.ok(TRENDS.includes("loadDays(true)"));
   assert.ok(TRENDS.includes("loadMonths(true)"));
-  assert.ok(TRENDS.includes("已按官方明细更新"));
+  assert.ok(!TRENDS.includes("已按官方明细更新"), "刷新完成提示应已删除");
 });
 
 test("年度图中间月无数据时总额线接上", () => {

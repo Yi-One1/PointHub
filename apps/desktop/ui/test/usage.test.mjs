@@ -113,6 +113,11 @@ test("明细两个入口：账号卡片弹窗 + 左侧独立页", () => {
   assert.ok(!USAGE_MODAL.includes("刷新明细"));
   assert.ok(USAGE_SCREEN.includes('{refreshingAll ? "刷新中…" : "刷新"}'));
   assert.ok(USAGE_MODAL.includes('{refreshingAll ? "刷新中…" : "刷新"}'));
+  // 刷新状态由 App 统一持有：明细页与弹窗都读 busy，切页后仍显示「刷新中」。
+  assert.ok(USAGE_SCREEN.includes('const refreshingAll = busy === "refresh";'));
+  assert.ok(USAGE_MODAL.includes('const refreshingAll = busy === "refresh";'));
+  assert.ok(!USAGE_SCREEN.includes("setRefreshingAll"));
+  assert.ok(!USAGE_MODAL.includes("setRefreshingAll"));
   // 手动/自动刷新后，明细页靠事件静默重取，不需要各自加定时器。
   assert.ok(USAGE_LIST.includes('"ph://usage-refreshed"'));
 });

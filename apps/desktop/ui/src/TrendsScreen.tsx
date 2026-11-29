@@ -71,6 +71,7 @@ export function TrendsScreen({
   scope,
   onScope,
   onRefresh,
+  busy,
 }: {
   view: StateView;
   /** null = 全部平台 */
@@ -78,6 +79,8 @@ export function TrendsScreen({
   onScope: (v: string | null) => void;
   /** 与总览「刷新」等价：同时刷新积分余额与明细，再重绘两张图 */
   onRefresh: () => void | Promise<void>;
+  /** App 统一持有的忙碌态；刷新由任何一页发起，切页后这里仍显示「刷新中」 */
+  busy: string | null;
 }) {
   // 每次渲染重算「今天」：跨零点后切换器的禁用态与上界会自动跟着变。
   const today = new Date();
@@ -91,8 +94,6 @@ export function TrendsScreen({
   // 两张图的错误各记一份：切月份成功不该顺手抹掉上一年的失败提示，反之亦然。
   const [dayError, setDayError] = useState<string | null>(null);
   const [monthError, setMonthError] = useState<string | null>(null);
-  // 后台补拉完成后提示一句；切换月份/年份时清掉，免得把旧提示当成新数据。
-  const [updated, setUpdated] = useState(false);
   // 当前平台范围第一条官方积分变化的日期；undefined = 还在读，null = 没有官方数据。
   const [firstChange, setFirstChange] = useState<string | null | undefined>(undefined);
 
@@ -133,7 +134,6 @@ export function TrendsScreen({
         if (!silent) {
           setDays([]);
           setDayError(null);
-          setUpdated(false);
         }
         return;
       }
@@ -144,7 +144,6 @@ export function TrendsScreen({
       if (!silent) {
         setDays(null);
         setDayError(null);
-        setUpdated(false);
       }
       api
         .creditDays(scope, from, span)
@@ -153,7 +152,6 @@ export function TrendsScreen({
           // 坐标系固定为整月；首次变化之前、今天之后的点由 maskTrend 置空。
           setDays(rows.slice(0, span));
           setDayError(null);
-          if (silent) setUpdated(true);
         })
         .catch((e) => {
           if (seq === daySeq.current) setDayError(String(e));
@@ -169,7 +167,6 @@ export function TrendsScreen({
         if (!silent) {
           setMonths([]);
           setMonthError(null);
-          setUpdated(false);
         }
         return;
       }
@@ -177,7 +174,6 @@ export function TrendsScreen({
       if (!silent) {
         setMonths(null);
         setMonthError(null);
-        setUpdated(false);
       }
       api
         .creditYearMonths(scope, year)
@@ -186,7 +182,6 @@ export function TrendsScreen({
           // 坐标系固定 1–12 月；首次变化之前的月份由 maskTrend 置空。
           setMonths(rows);
           setMonthError(null);
-          if (silent) setUpdated(true);
         })
         .catch((e) => {
           if (seq === monthSeq.current) setMonthError(String(e));
@@ -203,15 +198,10 @@ export function TrendsScreen({
     loadMonths(false);
   }, [loadMonths]);
 
-  // 与总览 / 明细页共用同一条刷新路径：余额与明细一起更新，再重绘两张图。
-  const [refreshingAll, setRefreshingAll] = useState(false);
+  // 刷新状态由 App 统一持有：任何一页点刷新，切到统计页也保持「刷新中」。
+  const refreshing = busy === "refresh";
   const refreshAll = async () => {
-    setRefreshingAll(true);
-    try {
-      await onRefresh();
-    } finally {
-      setRefreshingAll(false);
-    }
+    await onRefresh();
     // 刷新可能补到更早的官方数据，起点要重读；两张图静默重绘，不闪空白。
     loadFirstChange();
     loadDays(true);
@@ -358,16 +348,15 @@ export function TrendsScreen({
           <p className="sub">
             每月固定 1 号到月末、每年固定 1–12 月；曲线从首次积分变化开始。
           </p>
-          {updated && <p className="sub">已按官方明细更新</p>}
         </div>
         <div className="acts">
           <button
             className="btn"
             onClick={() => void refreshAll()}
-            disabled={refreshingAll}
+            disabled={busy !== null}
             title="刷新积分余额与明细"
           >
-            {refreshingAll ? "刷新中…" : "刷新"}
+            {refreshing ? "刷新中…" : "刷新"}
           </button>
         </div>
       </div>

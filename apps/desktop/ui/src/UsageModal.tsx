@@ -23,6 +23,7 @@ export function UsageModal({
   onClose,
   onOpenPage,
   onRefresh,
+  busy,
 }: {
   account: AccountView;
   onClose: () => void;
@@ -30,6 +31,8 @@ export function UsageModal({
   onOpenPage: () => void;
   /** 与总览「刷新」等价：同时刷新余额与明细 */
   onRefresh: () => void | Promise<void>;
+  /** App 统一持有的忙碌态；任何一页发起刷新，弹窗也显示「刷新中」 */
+  busy: string | null;
 }) {
   const [range, setRange] = useState<UsageRange>(() => presetRange("7"));
   const [page, setPage] = useState(1);
@@ -42,15 +45,8 @@ export function UsageModal({
   );
   // 首次打开才显示整块占位；翻页时保留旧列表，避免闪白。
   const firstLoad = loading && data === null;
-  const [refreshingAll, setRefreshingAll] = useState(false);
-  const refreshAll = async () => {
-    setRefreshingAll(true);
-    try {
-      await onRefresh();
-    } finally {
-      setRefreshingAll(false);
-    }
-  };
+  // 刷新状态由 App 统一持有，切页/切换入口后仍然保持「刷新中」。
+  const refreshingAll = busy === "refresh";
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -147,8 +143,8 @@ export function UsageModal({
         <div className="modal-actions" style={{ marginTop: 14 }}>
           <button
             className="btn"
-            onClick={() => void refreshAll()}
-            disabled={refreshingAll}
+            onClick={() => void onRefresh()}
+            disabled={busy !== null}
             title="刷新积分余额与明细"
           >
             {refreshingAll ? "刷新中…" : "刷新"}

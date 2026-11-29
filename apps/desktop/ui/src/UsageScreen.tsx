@@ -25,12 +25,15 @@ export function UsageScreen({
   view,
   initialAccountId,
   onRefresh,
+  busy,
 }: {
   view: StateView;
   /** 从账号卡片跳过来时带上账号；之后由本页自己维护 */
   initialAccountId: string | null;
   /** 与总览「刷新」等价：同时刷新余额与明细 */
   onRefresh: () => void | Promise<void>;
+  /** App 统一持有的忙碌态；任何一页发起刷新，切页后这里也显示「刷新中」 */
+  busy: string | null;
 }) {
   // 与「账号」页同序：先按平台顺序分组，平台内保持账号原始顺序。
   const accounts = useMemo(() => {
@@ -84,15 +87,8 @@ export function UsageScreen({
   );
   // 只有「还没有任何数据」时才显示整块占位；翻页/换账号保留旧列表，避免闪白。
   const firstLoad = loading && data === null;
-  const [refreshingAll, setRefreshingAll] = useState(false);
-  const refreshAll = async () => {
-    setRefreshingAll(true);
-    try {
-      await onRefresh();
-    } finally {
-      setRefreshingAll(false);
-    }
-  };
+  // 刷新状态由 App 统一持有，不在这里各存一份：否则切页后按钮会假装空闲。
+  const refreshingAll = busy === "refresh";
 
   const changeRange = (next: UsageRange) => {
     setRange(next);
@@ -119,8 +115,8 @@ export function UsageScreen({
         <div className="acts">
           <button
             className="btn"
-            onClick={() => void refreshAll()}
-            disabled={refreshingAll || !account}
+            onClick={() => void onRefresh()}
+            disabled={busy !== null || !account}
             title="刷新积分余额与明细"
           >
             {refreshingAll ? "刷新中…" : "刷新"}

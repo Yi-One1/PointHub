@@ -306,7 +306,7 @@ phctl plan                                    # 每个账号下次执行时间
       刷新按钮与自动刷新统一（余额 + 明细）；WorkBuddy 套餐按真实额度与实际使用量补发
       （Windows 便携 + 安装包 + 安卓 arm64）
 - [x] **v0.18.0**：WorkBuddy 签到后自动派猫猫、Trae 授权使用平台昵称、统计页刷新入口、
-      历史月份总额反推与「今日已签」优先修复
+      历史月份总额反推与「今日已签」优先修复（Windows 便携 + 安装包 + 安卓 arm64）
 
 最新发布：<https://github.com/Yi-One1/PointHub/releases/tag/v0.18.0>
 

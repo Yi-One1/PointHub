@@ -38,6 +38,8 @@
 **发布产物**
 
 - Windows 便携版 `积分枢纽PointHub_v0.18.0.exe`（5.71 MB）、NSIS 安装版 `_Setup.exe`（2.38 MB）。
+- Android arm64 `积分枢纽PointHub_v0.18.0.apk`（8.8 MB，versionName 0.18.0 / versionCode 18000，
+  debug 签名）。
 
 ## [0.17.0] - 2026-11-29
 

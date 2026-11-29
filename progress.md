@@ -95,7 +95,6 @@
 
 - [ ] **Qoder CN 官方明细**：优先用导入凭据直接读取；接口不支持再退回网页 Cookie + CSRF。
 - [ ] **Windows 静默自替换**：需接 Tauri updater 签名链，暂不做（D08）；仍由安装向导确认。
-- [ ] **Android 0.18.0 包**：本次收尾只出 Windows 包；安卓包待需要时按 `docs/ANDROID.md` 构建。
 - [ ] **`snapshot_all` 仍在锁内**：手动刷新余额采样仍持锁；若后续仍感卡顿可再拆。
 - [ ] **历史套餐期无 remain 数据时按全额近似**：接口只返回最近一期剩余 / 已用。
 
@@ -110,7 +109,7 @@
 - 0.18.0 修复：`7796a45`（历史月份总额 + 今日已签优先）、`fe52a45`（刷新状态统一）、
   `ec6de78` / `b14552e`（统计页刷新入口与文案）。
 - 0.18.0 发布：tag `v0.18.0`（`1aed208`），GitHub Release 已上传
-  `PointHub_v0.18.0.exe` 与 `PointHub_v0.18.0_Setup.exe`；安卓包未构建。
+  `PointHub_v0.18.0.exe`、`PointHub_v0.18.0_Setup.exe` 与 `PointHub_v0.18.0.apk`。
 - 0.17.0 收尾：`2ba8f9d`，tag `v0.17.0`。
 - 网络备注：`github.com` 偶发解析到不可达 IP；`api.github.com` 通常仍可用。
 
@@ -119,7 +118,7 @@
 | 项 | 值 |
 |---|---|
 | Windows 正式包 | `dist/积分枢纽PointHub_v0.18.0.exe`（便携）+ `_Setup.exe`（安装版）；历史版本均在 `dist/` |
-| Android 正式包 | 最新仍为 `dist/积分枢纽PointHub_v0.17.0.apk`（0.18.0 未出安卓包） |
+| Android 正式包 | `dist/积分枢纽PointHub_v0.18.0.apk`（arm64，8.8 MB，versionCode 18000） |
 | 数据目录 | 发行版 `<exe 所在目录>\data`；预览 `dist\data`（D20） |
 | 用户真机安装 | `D:\APP\积分枢纽PointHub\PointHub`，数据在 `D:\...\PointHub\data`——**不要动** |
 | 局域网地址 | `http://<PC 内网 IP>:47821`，配对码见设置页 |
@@ -140,10 +139,11 @@
 - 0.18.0 新增测试：签到自动旅行的触发条件、文案拼接、活动去重与失败抑制；
   历史月份总额反推；今日已签跳过重复签到；Trae 授权昵称替换默认名。
 - 0.18.0 产物：Windows 便携 5.71 MB / 安装包 2.38 MB，FileVersion 0.18.0；
-  安卓包未构建（0.17.0 APK 仍可用）。
+  Android arm64 8.8 MB（versionName 0.18.0 / versionCode 18000 / targetSdk 36 /
+  debug 签名，`aapt` 与 `apksigner` 校验通过）。
 - 真实账号：Trae 网页 `GetUserInfo.UserID` 与导入账号 `platform_uid` 一致；
   WorkBuddy 网页「套餐与积分」与软件数据一致。
-- **未验证**：G6 真机局域网端到端、跨设备 `sync_merge` 实测、0.18.0 安卓包。
+- **未验证**：G6 真机局域网端到端、跨设备 `sync_merge` 实测、0.18.0 安卓包真机安装与运行。
 
 ### 隐私与仓库卫生
 

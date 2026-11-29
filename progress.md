@@ -2,8 +2,8 @@
 
 > 给新对话看的**当前快照**：只写结论与可验证事实，过程细节见 `CHANGELOG.md`、
 > `docs/SPEC.md`、`DECISIONS.md`。最后更新：2026-11-29，当前版本 **v0.17.0**（未发布修复在 `changelog` 顶部）。
-> 测试基线：Rust workspace **189** / 前端 **147**（桌面端 23 项）。
-> 本轮实现提交：`7796a45`（历史月份总额反推 + 今日已签优先）。
+> 测试基线：Rust workspace **191** / 前端 **149**（桌面端 23 项）。
+> 本轮实现提交：`0029094`（Trae 授权昵称）、`4291b92`（移除能量盲盒）。
 
 仓库：`https://github.com/Yi-One1/PointHub`（`master`）
 最新发布：<https://github.com/Yi-One1/PointHub/releases/tag/v0.17.0>
@@ -23,10 +23,11 @@
   刷新完成后重读曲线起点并静默重绘，不再显示「已按官方明细更新」。
 - **刷新状态全页一致**：App 的 `busy` 是唯一状态源，总览 / 统计 / 明细 / 明细弹窗
   任一入口刷新，切页后其余按钮仍为「刷新中…」且不可点，直到刷新结束。
-- **WorkBuddy 能量盲盒**：总览账号行在「派猫猫」前新增「开盲盒」，副标题显示
-  「能量 X/10」；能量不足或未知时置灰。额度与开盒调用成长中心
-  `/activity/growth/buddy/quota` 与 `/buddy/open`，结果写入最近活动；
-  非 WorkBuddy 直接拒绝。平台英文拒绝统一显示为「能量不足（insufficient energy）」。
+- **Trae 授权昵称（G6）**：浏览器授权回调里的 `userInfo.ScreenName` 作为账号默认名，
+  不再固定显示「Trae CN 网页」；手动改过名的账号不被覆盖，重新授权按平台用户 id
+  合并并更新名称。
+- **移除能量盲盒**：经核实盲盒消耗能量，产出是 Buddy 形象 / 图鉴收藏，不产生积分，
+  已按用户决定删除入口、额度查询、开盒命令与后端接口调用。
 
 ### 0.17.0（本轮收尾）
 
@@ -109,7 +110,10 @@
 
 ### 当前 Git 与改动范围
 
-- 本轮实现：`7796a45`（历史月份总额反推 + 今日已签优先）；前一提交 `5ec5b48`（明细/补拉锁外执行 + 并发翻页 + 刷新统一 + 套餐补发 + 中间月桥接）。
+- 本轮实现：`0029094`（Trae 授权昵称）、`4291b92`（移除能量盲盒）；
+  此前 `2ac14ad`（文档记录刷新与盲盒）、`fe52a45`（刷新状态统一）、`ec6de78` /
+  `b14552e`（刷新入口位置与提示）、`7796a45`（历史月份总额反推 + 今日已签优先）；
+  前一提交 `5ec5b48`（明细/补拉锁外执行 + 并发翻页 + 刷新统一 + 套餐补发 + 中间月桥接）。
 - 上一轮：`91bf237`（WorkBuddy 发放来源补齐）。
 - 0.16.0 收尾 `e8d91e6`，tag `v0.16.0`；0.15.0 收尾 `878082e`；0.14.0 收尾 `8314dd8`。
 - 网络备注：`github.com` 偶发解析到不可达 IP；`api.github.com` 通常仍可用。
@@ -125,8 +129,8 @@
 | 局域网地址 | `http://<PC 内网 IP>:47821`，配对码见设置页 |
 | 预览启动 | 双击 `1. 一键启动预览.bat` |
 | Windows 打包 | `scripts\build-windows.ps1`；`-Installer` 同时出安装包 |
-| 前端测试 | `cd apps\desktop\ui; npm test`（147 项） |
-| Rust 测试 | `cargo test --workspace`（189 项） |
+| 前端测试 | `cd apps\desktop\ui; npm test`（149 项） |
+| Rust 测试 | `cargo test --workspace`（191 项） |
 | 桌面端测试 | `cargo test -p pointhub --manifest-path apps\desktop\src-tauri\Cargo.toml`（23 项） |
 | 前端构建 | `cd apps\desktop\ui; npm run build` |
 | 单实例验证 | `powershell -File scripts\test-single-instance.ps1` |
@@ -134,10 +138,10 @@
 
 ### 验证过的证据
 
-- 当前基线：`cargo test --workspace` **189 项全绿**；前端 **147/147**；桌面端 **23 项**；
+- 当前基线：`cargo test --workspace` **191 项全绿**；前端 **149/149**；桌面端 **23 项**；
   `tsc --noEmit` 与 `vite build` 通过。
 - 本轮新增测试：历史月份用最新快照 + 官方流水回推总额、今日已签跳过重复签到并清掉旧报错、
-  总览状态判定中「今日已签」优先于历史失败。
+  总览状态判定中「今日已签」优先于历史失败、Trae 授权回调昵称替换默认名且不覆盖手动改名。
 - 0.16.0：Windows exe FileVersion 0.16.0（5.5 MB / 安装包 2.3 MB / APK 8.6 MB）；
   APK `versionCode=16000`、arm64-v8a、debug 签名。
 - 0.17.0：Windows 便携 5.67 MB / 安装包 2.37 MB；Android APK 8.81 MB

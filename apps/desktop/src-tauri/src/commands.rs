@@ -853,39 +853,6 @@ pub async fn travel(
     ))
 }
 
-// ------------------------------------------------------------------ 能量盲盒
-
-/// 查能量与可开次数。界面据此把「开盲盒」按钮置灰或点亮。
-#[tauri::command]
-pub async fn blindbox_quota(
-    state: State<'_, SharedState>,
-    id: String,
-) -> Result<ph_core::BuddyQuota, String> {
-    remote_guard(state.inner()).await?;
-    let mut engine = state.engine.lock().await;
-    engine
-        .blindbox_quota(&id)
-        .await
-        .map_err(|e| e.user_message())
-}
-
-/// 开一次盲盒（每次消耗服务端下发的能量成本，当前为 10）。
-#[tauri::command]
-pub async fn blindbox_open(
-    app: AppHandle,
-    state: State<'_, SharedState>,
-    id: String,
-) -> Result<String, String> {
-    remote_guard(state.inner()).await?;
-    let mut engine = state.engine.lock().await;
-    let out = engine
-        .open_blindbox(&id)
-        .await
-        .map_err(|e| e.user_message())?;
-    let _ = app.emit("ph://changed", ());
-    Ok(out.summary())
-}
-
 // ------------------------------------------------------------------ 账号
 
 #[derive(Deserialize)]

@@ -17,7 +17,6 @@ import type { SettingsSectionId } from "./settings";
 import { Modal } from "./ui";
 import type {
   AccountView,
-  BuddyQuota,
   DayPoint,
   LocalImportStatus,
   Settings,
@@ -203,14 +202,6 @@ export default function App() {
       setView(await api.refreshAll());
     });
 
-  /// 开一次能量盲盒；结果文案由后端拼好（含开出的 Buddy 名称）。
-  const blindbox = (a: AccountView) =>
-    run(`blindbox-${a.id}`, async () => {
-      const msg = await api.blindboxOpen(a.id);
-      notify(`${a.label}：${msg}`);
-      setView(await api.bootstrap());
-    });
-
   const toggle = (a: AccountView, enabled: boolean) =>
     run(`toggle-${a.id}`, async () => {
       await api.setAccountEnabled(a.id, enabled);
@@ -327,7 +318,6 @@ export default function App() {
             onCheckinAll={checkinAll}
             onCheckinOne={checkinOne}
             onTravel={travel}
-            onBlindbox={blindbox}
             onToggle={toggle}
             onAdd={() => setTab("accounts")}
             onOpenTrends={openTrends}
@@ -429,7 +419,6 @@ function Overview({
   onCheckinAll,
   onCheckinOne,
   onTravel,
-  onBlindbox,
   onToggle,
   onAdd,
   onOpenTrends,
@@ -444,8 +433,6 @@ function Overview({
   onCheckinAll: () => void;
   onCheckinOne: (a: AccountView) => void;
   onTravel: (a: AccountView) => void;
-  /** 开一次 WorkBuddy 能量盲盒（每次 10 能量） */
-  onBlindbox: (a: AccountView) => void;
   onToggle: (a: AccountView, enabled: boolean) => void;
   onAdd: () => void;
   /** 跳到统计页；参数是该图要看的平台（null = 全部平台） */
@@ -468,33 +455,6 @@ function Overview({
   // 小于半分的变化当成 0：浮点残差不该让卡片显示「-0」。
   const upPositive = todayUp !== null && todayUp >= 0.005;
   const downPositive = todayDown !== null && todayDown >= 0.005;
-
-  // 能量盲盒额度：按账号懒查，只对 WorkBuddy 且有凭据的账号发请求。
-  // 拿不到就保留空对象，按钮维持置灰——不能拿 0 能量假装「已查到」。
-  const [quotas, setQuotas] = useState<Record<string, BuddyQuota>>({});
-  useEffect(() => {
-    if (view.mode === "remote") return;
-    let alive = true;
-    for (const a of view.accounts) {
-      if (a.vendor !== "workbuddy" || !a.has_credential) continue;
-      api
-        .blindboxQuota(a.id)
-        .then((q) => {
-          if (alive) setQuotas((prev) => ({ ...prev, [a.id]: q }));
-        })
-        .catch(() => {
-          if (alive) {
-            setQuotas((prev) => ({
-              ...prev,
-              [a.id]: { energy: null, cost: 10, affordable: 0, max_open: 1 },
-            }));
-          }
-        });
-    }
-    return () => {
-      alive = false;
-    };
-  }, [view]);
 
   // 按平台分组，顺序跟随能力表——平台顺序是产品决定，不该被账号加入顺序带跑。
   const groups = useMemo(() => {
@@ -692,22 +652,7 @@ function Overview({
 
               {g.accounts.map((a) => {
                 const st = statusOf(a);
-                const working =
-                  busy === `checkin-${a.id}` ||
-                  busy === `travel-${a.id}` ||
-                  busy === `blindbox-${a.id}`;
-                const quota = quotas[a.id];
-                const cost = quota?.cost ?? 10;
-                // 能量不够就不给点：与客户端「满 10 能量才能开」一致。
-                const boxReady =
-                  !!quota &&
-                  (quota.affordable > 0 ||
-                    (quota.energy !== null && quota.energy >= cost));
-                const boxTitle = !quota
-                  ? "正在读取能量"
-                  : quota.energy === null
-                    ? "暂时读不到能量，点右上「刷新」重试"
-                    : `能量 ${quota.energy} / 每次 ${cost} · 可开 ${quota.affordable} 次`;
+                const working = busy === `checkin-${a.id}` || busy === `travel-${a.id}`;
                 return (
                   <div className="arow" key={a.id}>
                     <button
@@ -732,9 +677,6 @@ function Overview({
                           .filter(Boolean)
                           .join(" · ")}
                         {a.streak_days !== null && a.streak_days > 0 ? ` · 连签 ${a.streak_days} 天` : ""}
-                        {quota?.energy != null
-                          ? ` · 能量 ${quota.energy}${quota.cost != null ? `/${quota.cost}` : ""}`
-                          : ""}
                       </div>
                     </button>
 
@@ -755,18 +697,6 @@ function Overview({
                     </span>
 
                     <div className="tf">
-                      {view.mode !== "remote" &&
-                        a.vendor === "workbuddy" &&
-                        a.has_credential && (
-                          <button
-                            className="go"
-                            onClick={() => onBlindbox(a)}
-                            disabled={working || busy !== null || !boxReady}
-                            title={boxTitle}
-                          >
-                            开盲盒
-                          </button>
-                        )}
                       {a.can_travel && (
                         <button
                           className="go"

@@ -337,74 +337,6 @@ impl Default for TravelState {
     }
 }
 
-/// 成长中心「能量开 Buddy 盲盒」的额度。
-///
-/// 能量是独立货币，只能用于开盲盒；接口拿不到的字段一律 `None`，
-/// 不写 0，界面才能区分「没能量」和「还没查到」。
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct BuddyQuota {
-    /// 当前能量余额。
-    #[serde(default)]
-    pub energy: Option<f64>,
-    /// 开一次需要的能量（服务端下发，常见为 10）。
-    #[serde(default)]
-    pub cost: Option<f64>,
-    /// 当前能量还能开几次。
-    #[serde(default)]
-    pub affordable: u32,
-    /// 一次请求最多允许开几个。
-    #[serde(default)]
-    pub max_open: u32,
-}
-
-impl BuddyQuota {
-    /// 当前是否够开一次盲盒。成本未知时按平台的 10 点计。
-    pub fn can_open(&self) -> bool {
-        if self.affordable > 0 {
-            return true;
-        }
-        match (self.energy, self.cost) {
-            (Some(energy), Some(cost)) => cost > 0.0 && energy >= cost,
-            _ => false,
-        }
-    }
-}
-
-/// 一次开启盲盒的结果。
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct BlindBoxOutcome {
-    /// 实际开出的个数；接口没给时用请求个数。
-    #[serde(default)]
-    pub count: u32,
-    /// 开出的 Buddy 名称（平台给几个就记几个）。
-    #[serde(default)]
-    pub buddies: Vec<String>,
-    /// 开完后的能量余额（接口没给就留空）。
-    #[serde(default)]
-    pub energy_left: Option<f64>,
-    /// 平台原话或补充说明。
-    #[serde(default)]
-    pub note: Option<String>,
-}
-
-impl BlindBoxOutcome {
-    /// 给界面用的一句话。
-    pub fn summary(&self) -> String {
-        if self.count == 0 {
-            return self.note.clone().unwrap_or_else(|| "没有开出盲盒".into());
-        }
-        let names = if self.buddies.is_empty() {
-            "新 Buddy".to_string()
-        } else {
-            self.buddies.join("、")
-        };
-        match self.energy_left {
-            Some(left) => format!("开启盲盒 ×{}：{}（剩余能量 {}）", self.count, names, left),
-            None => format!("开启盲盒 ×{}：{}", self.count, names),
-        }
-    }
-}
-
 /// 某账号某时刻的积分快照。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VendorSnapshot {
@@ -700,19 +632,6 @@ impl ActivityEvent {
             vendor: account.vendor,
             kind: "travel".into(),
             delta,
-            text: text.into(),
-        }
-    }
-
-    /// 能量盲盒：产出是 Buddy 形象，积分变化通常为 0，所以 `delta` 一般留空。
-    pub fn blindbox(account: &Account, at: i64, text: impl Into<String>) -> Self {
-        Self {
-            at,
-            account_id: account.id.clone(),
-            label: account.label.clone(),
-            vendor: account.vendor,
-            kind: "blindbox".into(),
-            delta: None,
             text: text.into(),
         }
     }

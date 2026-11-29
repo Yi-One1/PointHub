@@ -1,6 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
-  BuddyQuota,
   ClientStatus,
   DayPoint,
   LanInfo,
@@ -24,10 +23,6 @@ export const api = {
   checkin: (ids?: string[]) => invoke<OutcomeView[]>("checkin", { ids: ids ?? null }),
   travel: (id: string, action: "auto" | "status" | "claim" | "depart" = "auto", location?: number) =>
     invoke<string>("travel", { id, action, location: location ?? null }),
-  /** 能量盲盒额度：当前能量、单次成本、还能开几次 */
-  blindboxQuota: (id: string) => invoke<BuddyQuota>("blindbox_quota", { id }),
-  /** 开一次能量盲盒，返回一句结果文案 */
-  blindboxOpen: (id: string) => invoke<string>("blindbox_open", { id }),
   addAccount: (payload: {
     vendor: string;
     label: string;

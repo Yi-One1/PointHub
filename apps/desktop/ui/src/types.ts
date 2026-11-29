@@ -107,18 +107,6 @@ export interface Aggregate {
   claimed_this_month: number | null;
 }
 
-/** WorkBuddy 成长中心的能量盲盒额度 */
-export interface BuddyQuota {
-  /** 当前能量；null = 还没查到 */
-  energy: number | null;
-  /** 开一次需要的能量（当前 10） */
-  cost: number | null;
-  /** 当前能量还能开几次 */
-  affordable: number;
-  /** 一次请求最多开几个 */
-  max_open: number;
-}
-
 export interface AccountView {
   id: string;
   vendor: string;

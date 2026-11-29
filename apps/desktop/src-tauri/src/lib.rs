@@ -119,8 +119,6 @@ pub fn run() {
             commands::refresh_all,
             commands::checkin,
             commands::travel,
-            commands::blindbox_quota,
-            commands::blindbox_open,
             commands::add_account,
             commands::local_import_scan,
             commands::local_import,

@@ -1,5 +1,9 @@
 /**
- * 统计页：上半「本月每日」、下半「本年度 12 个月」两张曲线图。
+ * 统计页：上半「月度统计」、下半「年度统计」两张曲线图。
+ *
+ * 两张图都从当前平台范围第一条官方积分变化开始画；当前月/当前年展示
+ * 「首次变化 → 今天」的连续曲线，切到历史月份/年份只看该时段。
+ * 起点之后总额、新增、消耗三条线必须同时存在。
  *
  * 为什么单独一页而不塞进总览：整月 31 天 + 整年 12 个月是两个完整坐标系，
  * 挤在卡片里只能缩成装饰。总览卡片继续承担「近 7 日一眼看变化」，要看细的
@@ -17,6 +21,7 @@ import {
   TrendChart,
   TrendLegend,
   dayTrendPoints,
+  fillTrend,
   monthTrendPoints,
   useTrendVisible,
 } from "./TrendChart";
@@ -38,6 +43,26 @@ function monthKey(year: number, month: number): string {
 /// 某年某月的天数（下个月第 0 天 = 本月最后一天，含闰年）。
 function daysInMonth(year: number, month: number): number {
   return new Date(year, month, 0).getDate();
+}
+
+/// `YYYY-MM-DD` → 本地 0 点。
+function parseYmd(s: string): Date {
+  const [y, m, d] = s.split("-").map(Number);
+  return new Date(y, m - 1, d);
+}
+
+/// 本地日期 → `YYYY-MM-DD`。
+function ymd(d: Date): string {
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+/// 相差天数；用 UTC 日序号，避开夏令时导致的 23/25 小时。
+function dayNumber(d: Date): number {
+  return Math.floor(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86_400_000);
+}
+
+function diffDays(from: Date, to: Date): number {
+  return dayNumber(to) - dayNumber(from);
 }
 
 export function TrendsScreen({
@@ -64,6 +89,8 @@ export function TrendsScreen({
   const [monthError, setMonthError] = useState<string | null>(null);
   // 后台补拉完成后提示一句；切换月份/年份时清掉，免得把旧提示当成新数据。
   const [updated, setUpdated] = useState(false);
+  // 当前平台范围第一条官方积分变化的日期；undefined = 还在读，null = 没有官方数据。
+  const [firstChange, setFirstChange] = useState<string | null | undefined>(undefined);
 
   // 两张图各一份图例 state。合并成一份正是本次返工要修的 bug（两张图连动）。
   const [monthVisible, toggleMonth] = useTrendVisible();
@@ -73,21 +100,59 @@ export function TrendsScreen({
   const daySeq = useRef(0);
   const monthSeq = useRef(0);
 
+  // 首次变化是曲线起点；切换平台后重新读，避免拿上一个平台的起点画新图。
+  const firstSeq = useRef(0);
+  const loadFirstChange = useCallback(() => {
+    const seq = ++firstSeq.current;
+    api
+      .creditFirstChange(scope)
+      .then((v) => {
+        if (seq === firstSeq.current) setFirstChange(v);
+      })
+      .catch(() => {
+        if (seq === firstSeq.current) setFirstChange(null);
+      });
+  }, [scope]);
+
+  useEffect(() => {
+    setDays(null);
+    setMonths(null);
+    setFirstChange(undefined);
+    loadFirstChange();
+  }, [loadFirstChange]);
+
   /// `silent` = 后台补完官方明细后的重绘：保留旧图，不出现「正在读取」的空白。
   const loadDays = useCallback(
     (silent: boolean) => {
+      if (firstChange === undefined) return;
+      if (firstChange === null) {
+        if (!silent) {
+          setDays([]);
+          setDayError(null);
+          setUpdated(false);
+        }
+        return;
+      }
       const seq = ++daySeq.current;
-      const key = monthKey(cursor.year, cursor.month);
+      const now = new Date();
+      const isCurrent = cursor.year === curYear && cursor.month === curMonth;
+      const monthStart = new Date(cursor.year, cursor.month - 1, 1);
+      // 当前月看「首次变化 → 今天」的连续曲线；切到历史月份只看该月。
+      const start = isCurrent && firstChange ? parseYmd(firstChange) : monthStart;
+      const end = isCurrent ? now : new Date(cursor.year, cursor.month, 0);
+      const from = ymd(start);
+      const span = Math.max(1, diffDays(start, end) + 1);
+      const cut = firstChange ? Math.max(0, diffDays(start, parseYmd(firstChange))) : 0;
       if (!silent) {
         setDays(null);
         setDayError(null);
         setUpdated(false);
       }
       api
-        .creditDays(scope, `${key}-01`, daysInMonth(cursor.year, cursor.month))
+        .creditDays(scope, from, span)
         .then((rows) => {
           if (seq !== daySeq.current) return;
-          setDays(rows);
+          setDays(rows.slice(Math.min(cut, rows.length)));
           setDayError(null);
           if (silent) setUpdated(true);
         })
@@ -95,12 +160,28 @@ export function TrendsScreen({
           if (seq === daySeq.current) setDayError(String(e));
         });
     },
-    [scope, cursor.year, cursor.month],
+    [scope, cursor.year, cursor.month, curYear, curMonth, firstChange],
   );
 
   const loadMonths = useCallback(
     (silent: boolean) => {
+      if (firstChange === undefined) return;
+      if (firstChange === null) {
+        if (!silent) {
+          setMonths([]);
+          setMonthError(null);
+          setUpdated(false);
+        }
+        return;
+      }
       const seq = ++monthSeq.current;
+      // 首次变化的年份/月份决定从哪一格起画；更早的年份整年为空。
+      let cut = 0;
+      if (firstChange) {
+        const [fy, fm] = firstChange.split("-").map(Number);
+        if (fy > year) cut = 12;
+        else if (fy === year) cut = fm - 1;
+      }
       if (!silent) {
         setMonths(null);
         setMonthError(null);
@@ -110,7 +191,7 @@ export function TrendsScreen({
         .creditYearMonths(scope, year)
         .then((rows) => {
           if (seq !== monthSeq.current) return;
-          setMonths(rows);
+          setMonths(rows.slice(Math.min(cut, rows.length)));
           setMonthError(null);
           if (silent) setUpdated(true);
         })
@@ -118,7 +199,7 @@ export function TrendsScreen({
           if (seq === monthSeq.current) setMonthError(String(e));
         });
     },
-    [scope, year],
+    [scope, year, firstChange],
   );
 
   useEffect(() => {
@@ -142,6 +223,8 @@ export function TrendsScreen({
     if (coversDay) loadDays(true);
     const payloadYear = p?.from ? Number(p.from.slice(0, 4)) : null;
     if (payloadYear === null || payloadYear === year) loadMonths(true);
+    // 补到更早的官方数据时，首次变化可能前移，起点也要跟着刷新。
+    loadFirstChange();
   };
   useEffect(() => {
     let alive = true;
@@ -173,6 +256,7 @@ export function TrendsScreen({
       try {
         const { listen } = await import("@tauri-apps/api/event");
         const off = await listen("ph://web-login", () => {
+          loadFirstChange();
           loadDays(false);
           loadMonths(false);
         });
@@ -186,7 +270,7 @@ export function TrendsScreen({
       alive = false;
       unlisten?.();
     };
-  }, [loadDays, loadMonths]);
+  }, [loadDays, loadMonths, loadFirstChange]);
 
   const atCurMonth = cursor.year === curYear && cursor.month === curMonth;
   const canPrevMonth = !(cursor.year <= MIN_YEAR && cursor.month === 1);
@@ -214,8 +298,8 @@ export function TrendsScreen({
     });
   };
 
-  const dPoints = days === null ? [] : dayTrendPoints(days);
-  const mPoints = months === null ? [] : monthTrendPoints(months);
+  const dPoints = days === null ? [] : fillTrend(dayTrendPoints(days));
+  const mPoints = months === null ? [] : fillTrend(monthTrendPoints(months));
   const dHasAny = (days ?? []).some((d) => d.known > 0 || d.up !== null || d.down !== null);
   const mHasAny = (months ?? []).some((m) => m.days > 0 || m.has_flow);
 
@@ -229,7 +313,9 @@ export function TrendsScreen({
       <div className="head">
         <div>
           <h1>统计</h1>
-          <p className="sub">本月每日与本年度每月的积分变化；切换平台只看该平台。</p>
+          <p className="sub">
+            从首次积分变化开始；切换月份/年份只看该时段，切换平台只看该平台。
+          </p>
           {updated && <p className="sub">已按官方明细更新</p>}
         </div>
       </div>
@@ -261,7 +347,7 @@ export function TrendsScreen({
       <section className="bcard">
         <div className="tsec">
           <div className="tsec-head">
-            <h4>本月 · {scopeDisplay}</h4>
+            <h4>月度统计 · {scopeDisplay}</h4>
             <div className="seg">
               <button
                 className="seg-item"
@@ -289,7 +375,7 @@ export function TrendsScreen({
           {days === null ? (
             <p className="panel-empty">正在读取…</p>
           ) : !dHasAny ? (
-            <p className="panel-empty">这个月还没有采样数据</p>
+            <p className="panel-empty">所选时段还没有官方数据</p>
           ) : (
             <TrendChart points={dPoints} visible={monthVisible} height={250} />
           )}
@@ -299,7 +385,7 @@ export function TrendsScreen({
       <section className="bcard" style={{ marginTop: 12 }}>
         <div className="tsec">
           <div className="tsec-head">
-            <h4>本年度 · {scopeDisplay}</h4>
+            <h4>年度统计 · {scopeDisplay}</h4>
             <div className="seg">
               <button
                 className="seg-item"
@@ -327,7 +413,7 @@ export function TrendsScreen({
           {months === null ? (
             <p className="panel-empty">正在读取…</p>
           ) : !mHasAny ? (
-            <p className="panel-empty">这一年还没有采样数据</p>
+            <p className="panel-empty">所选年份还没有官方数据</p>
           ) : (
             // labelAll：12 个月必须逐点标注，横轴缺哪个月都得看得见
             <TrendChart points={mPoints} visible={yearVisible} height={230} labelAll />

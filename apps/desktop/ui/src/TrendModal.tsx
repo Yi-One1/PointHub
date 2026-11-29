@@ -1,7 +1,7 @@
 /**
  * 平台面板的「趋势」弹窗：只显示近 7 日。
  *
- * 整月每日、本年度 12 个月已经搬到左侧「统计」页（那是两个完整坐标系，
+ * 整月每日、年度 12 个月已经搬到左侧「统计」页（那是两个完整坐标系，
  * 弹窗里塞不下），这里只保留一眼能读的 7 个点，并把用户带到统计页。
  *
  * 数据按需从后端取（`credit_days`），不进 bootstrap：一年 365 个点跟着每次
@@ -29,7 +29,7 @@ export function TrendModal({
   vendor: string | null;
   display: string;
   onClose: () => void;
-  /** 跳到「统计」页看本月与本年度（由 App 负责切页并关掉弹窗） */
+  /** 跳到「统计」页看月度统计与年度统计（由 App 负责切页并关掉弹窗） */
   onOpenTrends: () => void;
 }) {
   const [days, setDays] = useState<DayPoint[] | null>(null);
@@ -100,7 +100,7 @@ export function TrendModal({
 
         <div className="modal-actions" style={{ marginTop: 14 }}>
           <button className="btn" onClick={onOpenTrends}>
-            查看本月与本年度 →
+            查看月度统计与年度统计 →
           </button>
         </div>
       </div>

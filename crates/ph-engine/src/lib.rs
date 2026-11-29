@@ -1324,9 +1324,13 @@ impl Engine {
                                     r.extend(grants);
                                     grants_ok = true;
                                 }
-                                Err(_) => {
+                                Err(e) => {
                                     // 发放接口失败不能连累已经拿到的消耗数据；
                                     // 回写缓存时保留旧的获得，不能把官方发放抹成 0。
+                                    if note.is_none() {
+                                        note =
+                                            Some(format!("官方获得读取失败：{}", e.user_message()));
+                                    }
                                 }
                             }
                         }
@@ -1512,6 +1516,17 @@ impl Engine {
     ) -> Result<UsagePage> {
         // 旧版本缓存里可能混过本机签到行；官方唯一之后统一剔掉。
         official_rows.retain(|i| i.source == "official");
+        let mut filled_gains = false;
+        if official_ok {
+            let before = official_rows.len();
+            official_rows.extend(self.cached_gain_rows(
+                &plan.account.id,
+                plan.from,
+                plan.to,
+                &official_rows,
+            ));
+            filled_gains = official_rows.len() > before;
+        }
         official_rows.sort_by(|a, b| b.at.unwrap_or(0).cmp(&a.at.unwrap_or(0)));
         let total = official_rows.len();
         let spent = official_rows
@@ -1536,7 +1551,8 @@ impl Engine {
             spent,
             gained,
             note,
-            stale,
+            // 本次用每日汇总补过获得：说明行缓存不完整，让界面后台再拉一次。
+            stale: stale || filled_gains,
         })
     }
 
@@ -1653,10 +1669,16 @@ impl Engine {
                         match Self::fetch_usage_rows(&account, &cred, from, to).await {
                             Ok((mut rows, daily)) => {
                                 // 发放行并入同一份缓存：否则每翻一页都要再请求一次发放接口。
-                                if let Ok(grants) =
-                                    provider.usage_grants(&account, &cred, from, to).await
-                                {
-                                    rows.extend(grants);
+                                match provider.usage_grants(&account, &cred, from, to).await {
+                                    Ok(grants) => rows.extend(grants),
+                                    Err(e) => {
+                                        if note.is_none() {
+                                            note = Some(format!(
+                                                "官方获得读取失败：{}",
+                                                e.user_message()
+                                            ));
+                                        }
+                                    }
                                 }
                                 official_ok = true;
                                 official_rows = rows.clone();
@@ -1716,6 +1738,12 @@ impl Engine {
         // 只保留官方行；旧版本缓存里混过的本机签到行在这里统一剔掉。
         let mut all = official_rows;
         all.retain(|i| i.source == "official");
+        let mut filled_gains = false;
+        if official_ok {
+            let before = all.len();
+            all.extend(self.cached_gain_rows(account_id, from, to, &all));
+            filled_gains = all.len() > before;
+        }
         all.sort_by(|a, b| b.at.unwrap_or(0).cmp(&a.at.unwrap_or(0)));
         let total = all.len();
         let spent = all
@@ -1740,7 +1768,7 @@ impl Engine {
             spent,
             gained,
             note,
-            stale,
+            stale: stale || filled_gains,
         })
     }
 
@@ -1897,6 +1925,64 @@ impl Engine {
             page = end;
         }
         Ok((rows, daily_aggregate))
+    }
+
+    /// 官方每日汇总里已有获得、但明细行没带回来的那些天，补一条汇总行。
+    ///
+    /// 发放接口失败或行缓存还是旧版本时，明细页不能只剩消耗；用同一份官方
+    /// 每日缓存补差额，保证「明细获得合计」与「统计新增」始终一致。
+    fn cached_gain_rows(
+        &self,
+        account_id: &str,
+        from: chrono::NaiveDate,
+        to: chrono::NaiveDate,
+        rows: &[UsageItem],
+    ) -> Vec<UsageItem> {
+        use std::collections::BTreeMap;
+        let cache = self.store.load_usage_cache().unwrap_or_default();
+        let Some(days) = cache.days.get(account_id) else {
+            return Vec::new();
+        };
+        // 明细行里已有的官方获得，按天累加；缺的差额才补汇总行。
+        let mut present: BTreeMap<chrono::NaiveDate, f64> = BTreeMap::new();
+        for row in rows.iter().filter(|r| r.delta > 0.0) {
+            let Some(at) = row.at else { continue };
+            let Some(dt) = ph_core::schedule::local_from_epoch(at) else {
+                continue;
+            };
+            *present.entry(dt.date()).or_default() += row.delta;
+        }
+        let mut out = Vec::new();
+        for (day, usage) in days {
+            if usage.gained <= 0.0 {
+                continue;
+            }
+            let Ok(date) = chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d") else {
+                continue;
+            };
+            if date < from || date > to {
+                continue;
+            }
+            let missing = usage.gained - present.get(&date).copied().unwrap_or(0.0);
+            if missing <= 0.01 {
+                continue;
+            }
+            let Some(noon) = date.and_hms_opt(12, 0, 0) else {
+                continue;
+            };
+            let at = local_epoch(noon);
+            out.push(UsageItem {
+                id: format!("cache-grant-{account_id}-{day}"),
+                at: Some(at),
+                time_text: None,
+                delta: missing,
+                kind: "grant".into(),
+                title: "官方发放".into(),
+                detail: Some("官方每日汇总".into()),
+                source: "official".into(),
+            });
+        }
+        out
     }
 
     /// 批量刷新官方明细的每日汇总缓存。
@@ -2673,6 +2759,42 @@ impl Engine {
         self.store.latest_by_account().unwrap_or_default()
     }
 
+    /// 指定平台（`None` 为全部）第一条官方积分变化（获得或消耗）的日期。
+    ///
+    /// 统计页把它当作曲线起点：起点之前不画，起点之后三条线同时存在。
+    /// 只看官方每日汇总，口径与积分明细一致；没有官方数据时返回 None。
+    pub fn first_flow_date(&self, vendor: Option<Vendor>) -> Option<chrono::NaiveDate> {
+        let ids: Vec<&str> = self
+            .accounts
+            .iter()
+            .filter(|a| vendor.is_none_or(|v| a.vendor == v))
+            .map(|a| a.id.as_str())
+            .collect();
+        if ids.is_empty() {
+            return None;
+        }
+        let cache = self.store.load_usage_cache().unwrap_or_default();
+        let mut first: Option<chrono::NaiveDate> = None;
+        for (account_id, days) in &cache.days {
+            if !ids.iter().any(|id| *id == account_id.as_str()) {
+                continue;
+            }
+            for (day, usage) in days {
+                if usage.gained <= 0.0 && usage.spent <= 0.0 {
+                    continue;
+                }
+                let Ok(date) = chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d") else {
+                    continue;
+                };
+                first = Some(match first {
+                    Some(current) => current.min(date),
+                    None => date,
+                });
+            }
+        }
+        first
+    }
+
     /// 近 `days` 天的每日余额合计（含今天，按日期升序）。
     ///
     /// 规则：取每天最后一次采样；只统计**当前仍纳管**的账号——
@@ -3438,6 +3560,59 @@ mod tests {
     }
 
     #[test]
+    fn first_flow_date_uses_official_rows_and_vendor_scope() {
+        let dir = tmpdir("first-flow");
+        let mut e = Engine::open(Some(dir.clone())).unwrap();
+        let wb = e
+            .add_account(
+                Vendor::WorkBuddy,
+                "WB",
+                Credential::from_refresh_token("tok-first-flow-wb"),
+            )
+            .unwrap();
+        let qoder = e
+            .add_account(
+                Vendor::QoderCn,
+                "Qoder",
+                Credential::from_refresh_token("tok-first-flow-q"),
+            )
+            .unwrap();
+        let day = |s: &str| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap();
+
+        let mut cache = ph_core::UsageCache::default();
+        let wb_days = cache.days.entry(wb.id.clone()).or_default();
+        // 只有余额、没有获得/消耗的日子不算「积分变化」。
+        wb_days.insert("2026-10-18".into(), ph_core::UsageDay::default());
+        wb_days.insert(
+            "2026-10-19".into(),
+            ph_core::UsageDay {
+                spent: 0.06,
+                gained: 2900.0,
+            },
+        );
+        cache.days.entry(qoder.id.clone()).or_default().insert(
+            "2026-11-20".into(),
+            ph_core::UsageDay {
+                spent: 0.0,
+                gained: 400.0,
+            },
+        );
+        e.store.save_usage_cache(&cache).unwrap();
+
+        assert_eq!(e.first_flow_date(None), Some(day("2026-10-19")));
+        assert_eq!(
+            e.first_flow_date(Some(Vendor::WorkBuddy)),
+            Some(day("2026-10-19"))
+        );
+        assert_eq!(
+            e.first_flow_date(Some(Vendor::QoderCn)),
+            Some(day("2026-11-20"))
+        );
+        assert_eq!(e.first_flow_date(Some(Vendor::TraeCn)), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn daily_series_ignores_local_claims_without_official_data() {
         // 只有本机签到、没有官方每日汇总时，新增与消耗都留空；
         // 净值仍然来自余额差，用来画总额曲线。
@@ -4147,6 +4322,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn usage_detail_fills_cached_official_gains_when_rows_lack_them() {
+        // 旧行缓存只有消耗，但官方每日汇总里已经有 400 获得：
+        // 明细页要补一条汇总行，不能只显示消耗。
+        let dir = tmpdir("usage-cached-gain-fill");
+        let mut e = Engine::open(Some(dir.clone())).unwrap();
+        let cred = Credential::from_refresh_token("tok-cached-gain-fill");
+        let acc = e.add_account(Vendor::TraeCn, "Trae", cred.clone()).unwrap();
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 11, 20).unwrap();
+        let at = local_epoch(day.and_hms_opt(10, 0, 0).unwrap());
+        let mut cache = ph_core::UsageCache::default();
+        cache.days.entry(acc.id.clone()).or_default().insert(
+            "2026-11-20".into(),
+            ph_core::UsageDay {
+                spent: 12.0,
+                gained: 400.0,
+            },
+        );
+        e.store.save_usage_cache(&cache).unwrap();
+        let spend = UsageItem {
+            id: "s1".into(),
+            at: Some(at),
+            time_text: None,
+            delta: -12.0,
+            kind: "usage".into(),
+            title: "模型".into(),
+            detail: None,
+            source: "official".into(),
+        };
+        let plan = UsageDetailPlan {
+            account: acc.clone(),
+            stored: cred.clone(),
+            from: day,
+            to: day,
+            key: format!("{}|{}|{}", acc.id, day, day),
+            page: 1,
+            page_size: 10,
+            official: true,
+            cached: Some((chrono::Local::now().timestamp(), vec![spend], false)),
+            previous: None,
+            need_web_identity: false,
+            now: chrono::Local::now().timestamp(),
+        };
+        let fetched = UsageDetailFetched {
+            cred,
+            identity: None,
+            rows: None,
+            error: None,
+            note: None,
+            auth_failed: false,
+            grants_ready: true,
+            grants_ok: false,
+        };
+
+        let page = e.apply_usage_detail(plan, fetched).unwrap();
+        assert_eq!(page.gained, 400.0, "明细获得要与官方每日汇总一致");
+        assert_eq!(page.spent, 12.0);
+        assert_eq!(page.total, 2);
+        let grant = page.items.iter().find(|i| i.delta > 0.0).unwrap();
+        assert_eq!(grant.delta, 400.0);
+        assert_eq!(grant.source, "official");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn usage_detail_heatmap_without_web_session_keeps_cached_grants() {
         // 没有网页登录态时，官方发放接口只能返回空；这个空不能覆盖
         // 之前已经缓存的官方获得，否则统计页会把真实发放抹成 0。
@@ -4206,7 +4445,9 @@ mod tests {
         };
 
         let page = e.apply_usage_detail(plan, fetched).unwrap();
-        assert_eq!(page.gained, 0.0, "没有网页登录态时明细页只有消耗");
+        assert_eq!(page.gained, 400.0, "没有网页登录态时用已缓存的官方获得补齐");
+        assert_eq!(page.spent, 12.0);
+        assert!(page.items.iter().any(|i| i.delta > 0.0));
         let cache = e.store.load_usage_cache().unwrap();
         assert_eq!(
             cache.gained_on(&acc.id, "2026-11-20"),

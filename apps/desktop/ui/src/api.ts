@@ -36,6 +36,9 @@ export const api = {
   /** 指定平台（null 为全部）与区间的每日积分序列；趋势页「本月」传该月 1 号与天数 */
   creditDays: (vendor: string | null, from: string, days: number) =>
     invoke<DayPoint[]>("credit_days", { vendor, from, days }),
+  /** 指定平台第一笔官方积分变化的日期；统计图从这天开始画 */
+  creditFirstChange: (vendor: string | null) =>
+    invoke<string | null>("credit_first_change", { vendor }),
   /** 某一年 1~12 月的三项汇总，固定 12 条（没采样的月 days 为 0） */
   creditYearMonths: (vendor: string | null, year: number) =>
     invoke<MonthPoint[]>("credit_year_months", { vendor, year }),

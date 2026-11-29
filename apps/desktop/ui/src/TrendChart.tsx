@@ -64,6 +64,28 @@ export function dayTrendPoints(rows: DayPoint[]): TrendPoint[] {
   );
 }
 
+/**
+ * 统计页从「首次积分变化」起画：三条线必须同时存在。
+ *
+ * - 新增/消耗没有官方数据时补 0（起点之后不再断线）；
+ * - 总额没有采样时沿用前一个已知值；开头没有已知值时用第一个已知值回填。
+ *
+ * 只在统计页调用；总览卡片与平台弹窗仍保留「缺数据断线」的原始口径。
+ */
+export function fillTrend(points: TrendPoint[]): TrendPoint[] {
+  if (points.length === 0) return points;
+  const out = points.map((p) => ({ ...p }));
+  const firstKnown = out.find((p) => p.total !== null)?.total ?? null;
+  let last = firstKnown;
+  for (const p of out) {
+    if (p.up === null) p.up = 0;
+    if (p.down === null) p.down = 0;
+    if (p.total !== null) last = p.total;
+    else if (last !== null) p.total = last;
+  }
+  return out;
+}
+
 /** 月度序列 → 曲线点（`days` 为 0 表示整月没有余额数据；标签 `1月`…`12月`）。 */
 export function monthTrendPoints(rows: MonthPoint[]): TrendPoint[] {
   const points = toTrendPoints(

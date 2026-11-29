@@ -474,7 +474,7 @@ function Overview({
 
   const lastSample = view.aggregate.last_sampled_at ? clock(view.aggregate.last_sampled_at) : null;
   // null 表示没开弹窗；vendor 为 null 时看全部平台。弹窗只放近 7 日，
-  // 本月/本年度在左侧「统计」页（`onOpenTrends`）。
+  // 月度统计/年度统计在左侧「统计」页（`onOpenTrends`）。
   const [modalScope, setModalScope] = useState<{ vendor: string | null; display: string } | null>(null);
 
   return (
@@ -761,7 +761,7 @@ function TrendCard({ trend, onOpenMonths }: { trend: DayPoint[]; onOpenMonths?: 
       <div className="btitle">
         <span>近 7 日积分变化</span>
         {onOpenMonths && (
-          <button className="btitle-btn" onClick={onOpenMonths} title="去统计页看本月每日与本年度 12 个月">
+          <button className="btitle-btn" onClick={onOpenMonths} title="去统计页看月度统计与年度统计">
             月度 ›
           </button>
         )}

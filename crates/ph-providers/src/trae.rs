@@ -331,6 +331,39 @@ impl TraeCnProvider {
         Ok((status, body))
     }
 
+    /// 只带网页 Cookie 调 API。
+    ///
+    /// IDE 令牌过期后，余额/积分包接口会返回 1001；此时同一份 Cookie 仍可能
+    /// 有效（网页明细就是靠它读的）。这里刻意不带 `Authorization`，避免服务端
+    /// 优先校验过期的 JWT。
+    async fn post_cookie_json(&self, cred: &Credential, path: &str) -> Result<(u16, Value)> {
+        let cookie = cred
+            .cookie
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                Error::Auth("Trae 官方明细需要网页登录态，请点「登录网页读取官方明细」".into())
+            })?;
+        let url = format!("{}{}", Self::base(cred), path);
+        let mut rb = self
+            .client
+            .post(&url)
+            .header("Accept", "application/json, text/plain, */*")
+            .header("Content-Type", "application/json")
+            .header("X-User-Region", "CN")
+            .header("Origin", WEB_BASE)
+            .header("Referer", format!("{WEB_BASE}/profile/plans-usage"))
+            .header("Cookie", cookie);
+        if let Some(dev) = cred.device_id.as_deref().filter(|s| !s.is_empty()) {
+            rb = rb.header("X-Device-Id", dev);
+        }
+        let resp = rb.json(&json!({})).send().await?;
+        let status = resp.status().as_u16();
+        let body: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+        Ok((status, body))
+    }
+
     /// 调用网页端接口。网页会话只认 Cookie，不认 IDE 令牌，
     /// 因此这里不复用 `headers()`（那会带上 Authorization 并失去浏览器特征）。
     async fn post_web_json(
@@ -469,10 +502,34 @@ impl Provider for TraeCnProvider {
         to: chrono::NaiveDate,
     ) -> Result<Vec<UsageItem>> {
         let (status, body) = self.post_json(cred, BALANCE_PATH).await?;
-        if let Some(e) = Self::surface(status, &body) {
-            return Err(e);
+        let token_error = Self::surface(status, &body);
+        if token_error.is_none() {
+            let rows = parse_entitlement_grants(&body, from, to);
+            if !rows.is_empty() {
+                return Ok(rows);
+            }
         }
-        Ok(parse_entitlement_grants(&body, from, to))
+        // IDE 令牌过期（常见于旧的本机导入）时，余额接口会返回 1001；
+        // 只要网页登录态还在，就用 Cookie 再试一次，别让明细只剩消耗。
+        if cred
+            .cookie
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty())
+        {
+            if let Ok((status, body)) = self.post_cookie_json(cred, BALANCE_PATH).await {
+                if Self::surface(status, &body).is_none() {
+                    let rows = parse_entitlement_grants(&body, from, to);
+                    if !rows.is_empty() {
+                        return Ok(rows);
+                    }
+                }
+            }
+        }
+        match token_error {
+            Some(e) => Err(e),
+            None => Ok(Vec::new()),
+        }
     }
 
     async fn identity(&self, cred: &Credential) -> Result<Option<String>> {
@@ -1482,6 +1539,48 @@ mod tests {
         assert_eq!(rows[0].title, "签到奖励");
         assert_eq!(rows[0].detail.as_deref(), Some("每日签到"));
         assert_eq!(rows[0].source, "official");
+    }
+
+    #[test]
+    fn entitlement_packs_keep_two_daily_checkin_grants() {
+        // 11/28、11/29 各有一笔 100 的每日签到包；明细页必须两笔都能看到。
+        use chrono::TimeZone;
+        let at = |d: u32| {
+            chrono::Local
+                .with_ymd_and_hms(2026, 11, d, 9, 0, 0)
+                .unwrap()
+                .timestamp()
+        };
+        let body = json!({
+            "user_entitlement_pack_list": [
+                {
+                    "display_desc": "签到奖励",
+                    "group_name": "每日签到",
+                    "is_hide": false,
+                    "entitlement_base_info": {
+                        "product_type": 2,
+                        "quota": {"credits_limit": 100},
+                        "start_time": at(28)
+                    }
+                },
+                {
+                    "display_desc": "签到奖励",
+                    "group_name": "每日签到",
+                    "is_hide": false,
+                    "entitlement_base_info": {
+                        "product_type": 2,
+                        "quota": {"credits_limit": 100},
+                        "start_time": at(29)
+                    }
+                }
+            ]
+        });
+        let from = chrono::NaiveDate::from_ymd_opt(2026, 11, 23).unwrap();
+        let to = chrono::NaiveDate::from_ymd_opt(2026, 11, 29).unwrap();
+        let rows = parse_entitlement_grants(&body, from, to);
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|r| r.delta == 100.0));
+        assert!(rows.iter().all(|r| r.title == "签到奖励"));
     }
 
     #[test]

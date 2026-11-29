@@ -5,7 +5,7 @@
  * - 三条曲线（总额/新增/消耗）都在，且各有独立取值域（总额与增减量纲差 10 倍以上）；
  * - 图例是按钮，能逐条隐藏/显示，且不允许把三条全关掉；
  * - 缺数据的点断线，不补 0；
- * - 平台弹窗只保留近 7 日——本月每日与本年度 12 个月归左侧「趋势」页
+ * - 平台弹窗只保留近 7 日——月度统计与年度统计归左侧「统计」页
  *   （趋势页自身的断言见 trends.test.mjs）。
  */
 import assert from "node:assert/strict";
@@ -55,7 +55,7 @@ test("缺数据断线，不补 0", () => {
   assert.match(CHART, /down: r\.down,/);
   assert.ok(APP.includes("dayTrendPoints(trend)"), "总览卡片走共用映射");
   assert.ok(MODAL.includes("dayTrendPoints(days)"), "平台弹窗走共用映射");
-  assert.ok(TRENDS.includes("dayTrendPoints(days)"), "趋势页本月走共用映射");
+  assert.ok(TRENDS.includes("dayTrendPoints(days)"), "统计页月度走共用映射");
 });
 
 test("平台弹窗只保留近 7 日，月度/年度下钻已迁到趋势页", () => {
@@ -68,7 +68,7 @@ test("平台弹窗只保留近 7 日，月度/年度下钻已迁到趋势页", (
   assert.ok(!MODAL.includes("mlist"), "月度列表已删除");
   // 底部保留去趋势页的入口
   assert.ok(MODAL.includes("onOpenTrends"));
-  assert.ok(MODAL.includes("查看本月与本年度"));
+  assert.ok(MODAL.includes("查看月度统计与年度统计"));
 });
 
 test("每个平台面板都能打开自己的趋势，总览卡片跳到趋势页", () => {

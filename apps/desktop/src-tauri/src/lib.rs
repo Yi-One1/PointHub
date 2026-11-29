@@ -126,6 +126,7 @@ pub fn run() {
             commands::remove_account,
             commands::rename_account,
             commands::credit_days,
+            commands::credit_first_change,
             commands::credit_year_months,
             commands::usage_detail,
             web_login::web_login,

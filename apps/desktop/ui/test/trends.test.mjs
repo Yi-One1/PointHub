@@ -1,5 +1,5 @@
 /**
- * 统计页（上一版叫「趋势」）：本月每日 + 本年度 12 个月两张曲线图 + 平滑曲线。
+ * 统计页（上一版叫「趋势」）：月度统计 + 年度统计两张曲线图 + 平滑曲线。
  *
  * 用户验收的问题逐条落成断言：
  * 1. 曲线要平滑（单调三次插值，不过冲）；
@@ -7,7 +7,7 @@
  * 3. 平台弹窗只留近 7 日；
  * 4. 总览「近 7 日积分变化」卡片保留，按钮改成跳转；
  * 5. 图例按图独立，不能共用一份 state；
- * 6. 菜单与平台按钮不再叫「趋势」，本年度 12 个月全部标注，页面字号放大，
+ * 6. 菜单与平台按钮不再叫「趋势」，年度图逐月标注，页面字号放大，
  *    右上角「返回总览」删除。
  *
  * 这些都是「源码里看得见的结构约束」，跑不了组件就守源码：一次改动把某条
@@ -62,9 +62,9 @@ test("「趋势」这个说法在两处用户可见位置都换掉（菜单 / �
   assert.ok(!/>\s*趋势\s*</.test(APP), "总览里不该再有「趋势」按钮字样");
 });
 
-test("趋势页有「本月」与「本年度」两个区块，各取各的数据", () => {
-  assert.ok(TRENDS.includes("本月"));
-  assert.ok(TRENDS.includes("本年度"));
+test("统计页有「月度统计」与「年度统计」两个区块，各取各的数据", () => {
+  assert.ok(TRENDS.includes("月度统计"));
+  assert.ok(TRENDS.includes("年度统计"));
   assert.match(TRENDS, /\.creditDays\(scope,/, "本月每日走 creditDays");
   assert.match(TRENDS, /\.creditYearMonths\(scope, year\)/, "本年度走 creditYearMonths");
   // 两条曲线都走共用映射（唯一口径在 TrendChart.toTrendPoints）
@@ -73,19 +73,19 @@ test("趋势页有「本月」与「本年度」两个区块，各取各的数�
   // 年度图必须是 12 个点：接口固定返回 12 条，标签用 1月…12月
   assert.ok(CHART.includes("`${Number(m.month.slice(5))}月`"));
   // 没数据的月/年给空状态，不画空白坐标轴
-  assert.ok(TRENDS.includes("这个月还没有采样数据"));
-  assert.ok(TRENDS.includes("这一年还没有采样数据"));
+  assert.ok(TRENDS.includes("所选时段还没有官方数据"));
+  assert.ok(TRENDS.includes("所选年份还没有官方数据"));
 });
 
 test("两张图的请求错误各记各的，不互相抹掉", () => {
   assert.ok(TRENDS.includes("const [dayError, setDayError]"));
   assert.ok(TRENDS.includes("const [monthError, setMonthError]"));
   assert.ok(!/const \[error, setError\] = useState/.test(TRENDS), "不该再共用一个 error");
-  // 本月卡片只渲染 dayError，本年度卡片只渲染 monthError
-  const dayCard = TRENDS.slice(TRENDS.indexOf("本月 ·"), TRENDS.indexOf("本年度 ·"));
+  // 月度卡片只渲染 dayError，年度卡片只渲染 monthError
+  const dayCard = TRENDS.slice(TRENDS.indexOf("月度统计 ·"), TRENDS.indexOf("年度统计 ·"));
   assert.ok(dayCard.includes("{dayError &&"), "本月区块应只显示 dayError");
   assert.ok(!dayCard.includes("monthError"), "本月区块不该显示年份请求的错误");
-  const yearCard = TRENDS.slice(TRENDS.indexOf("本年度 ·"));
+  const yearCard = TRENDS.slice(TRENDS.indexOf("年度统计 ·"));
   assert.ok(yearCard.includes("{monthError &&"), "本年度区块应只显示 monthError");
   assert.ok(!yearCard.includes("dayError"), "本年度区块不该显示月份请求的错误");
 });
@@ -135,7 +135,7 @@ test("平台弹窗里不再有月度/年度两级的任何残留", () => {
   assert.ok(!MODAL.includes("mlist"));
   // 只保留近 7 日 + 去趋势页的入口
   assert.ok(MODAL.includes("近 7 日"));
-  assert.ok(MODAL.includes("查看本月与本年度"));
+  assert.ok(MODAL.includes("查看月度统计与年度统计"));
 });
 
 test("总览卡片按钮触发切页，而不是开弹窗", () => {
@@ -167,6 +167,51 @@ test("平滑曲线的接线：贝塞尔、双条件免过冲、按空值切段",
   assert.ok(!/drawn\.map\(\(pt, i\) => `\$\{i === 0 \? "M" : "L"\}/.test(CHART), "旧的折线直连应已删除");
 });
 
+test("统计起点：首次官方积分变化；起点后三条线同时存在", () => {
+  // 后端给出当前平台范围的第一条官方变化。
+  assert.ok(ENGINE.includes("pub fn first_flow_date("));
+  assert.ok(COMMANDS.includes("pub async fn credit_first_change("));
+  assert.ok(API.includes('"credit_first_change"'));
+  assert.ok(TRENDS.includes("creditFirstChange(scope)"));
+  // 命令必须在 Tauri 里注册，否则前端调用会直接报错。
+  const LIB = readFileSync(
+    path.join(UI_DIR, "..", "src-tauri", "src", "lib.rs"),
+    "utf8"
+  );
+  assert.ok(LIB.includes("commands::credit_first_change"));
+
+  // 当前月看「首次变化 → 今天」；切到历史月份只看该月，并按首次变化裁掉前面的空白。
+  assert.ok(TRENDS.includes("isCurrent && firstChange ? parseYmd(firstChange) : monthStart"));
+  assert.ok(TRENDS.includes("rows.slice(Math.min(cut, rows.length))"));
+  assert.ok(TRENDS.includes("rows.slice(Math.min(cut, rows.length))"));
+  assert.ok(TRENDS.includes("fillTrend(dayTrendPoints(days))"));
+  assert.ok(TRENDS.includes("fillTrend(monthTrendPoints(months))"));
+
+  // fillTrend 的数值口径：新增/消耗补 0，总额向前沿用/回填。
+  const start = CHART.indexOf("export function fillTrend");
+  assert.ok(start >= 0, "fillTrend 必须存在");
+  const bodyStart = CHART.indexOf("{", start);
+  const bodyEnd = CHART.indexOf("\n}", bodyStart);
+  assert.ok(bodyStart > 0 && bodyEnd > bodyStart, "取不到 fillTrend 函数体");
+  const fillTrend = new Function("points", CHART.slice(bodyStart + 1, bodyEnd));
+  const got = fillTrend([
+    { label: "10-19", total: null, up: null, down: null },
+    { label: "10-20", total: null, up: 100, down: null },
+    { label: "10-21", total: 500, up: null, down: 20 },
+    { label: "10-22", total: null, up: null, down: null },
+  ]);
+  assert.deepEqual(
+    got.map((p) => [p.total, p.up, p.down]),
+    [
+      [500, 0, 0],
+      [500, 100, 0],
+      [500, 0, 20],
+      [500, 0, 0],
+    ],
+    "起点后新增/消耗不能断线，总额要连续",
+  );
+});
+
 test("缺数据的口径只有一处：三张图共用 toTrendPoints", () => {
   // 三个量各按各的可用性断线：总额要有余额，新增/消耗有值就画
   assert.match(CHART, /export function toTrendPoints\(/);
@@ -180,7 +225,7 @@ test("缺数据的口径只有一处：三张图共用 toTrendPoints", () => {
   // 三个调用点都不许再各写一份
   for (const [name, src] of [
     ["App.tsx 总览卡片", APP],
-    ["TrendsScreen 本月", TRENDS],
+    ["TrendsScreen 月度统计", TRENDS],
     ["TrendModal 近 7 日", MODAL],
   ]) {
     assert.ok(
@@ -214,7 +259,7 @@ function compileLabelStep(src) {
   return new Function("count", "all", m[1]);
 }
 
-test("本年度横轴显示全部 12 个月（本月每日仍按 6 档抽稀）", () => {
+test("年度图逐月标注（日线仍按 6 档抽稀）", () => {
   const step = compileLabelStep(CHART);
   assert.equal(step(12, true), 1, "12 个月必须逐点标注，缺哪个月一眼看得出");
   assert.equal(step(31), 6, "31 天仍要抽稀，否则标签糊成一团");
@@ -222,7 +267,7 @@ test("本年度横轴显示全部 12 个月（本月每日仍按 6 档抽稀）"
   assert.equal(step(7), 2);
   assert.equal(step(1), 1, "只有一个点时不能除出 0 步长");
 
-  // 本年度那张图要真的把 labelAll 打开，本月那张不能打开
+  // 年度那张图要真的把 labelAll 打开，日线那张不能打开
   assert.match(TRENDS, /points=\{mPoints\}[\s\S]{0,120}labelAll/);
   assert.ok(!/points=\{dPoints\}[^\n]*labelAll/.test(TRENDS), "本月每日不该逐日标注");
   // 组件侧确实用 labelStep 决定抽稀，而不是另写一份取整
@@ -284,8 +329,8 @@ test("统计页字号与图高放大，且不波及总览卡片与平台弹窗",
   assert.match(CSS, /\.trends-page \.tsec-head h4\s*\{\s*font-size: 15px/);
   assert.match(CSS, /\.trends-page \.taxis\s*\{\s*font-size: 11\.5px/);
   assert.match(CSS, /\.trends-page \.tlegend-item\s*\{[^}]*font-size: 12\.5px/);
-  assert.match(TRENDS, /height=\{250\}/, "本月图要加高");
-  assert.match(TRENDS, /height=\{230\}/, "本年度图要加高");
+  assert.match(TRENDS, /height=\{250\}/, "月度图要加高");
+  assert.match(TRENDS, /height=\{230\}/, "年度图要加高");
   // 全局仍是原来的紧凑尺寸——否则总览卡片、弹窗会被一起顶大
   assert.match(CSS, /\.tsec-head h4 \{\s*margin: 0 auto 0 0;\s*font-size: 12px/, "全局小节标题保持 12px");
   assert.match(CSS, /^\.taxis \{\s*font-size: 9\.5px/m, "全局坐标轴保持 9.5px");
@@ -301,7 +346,7 @@ test("网页登录成功后统计页立即重载，并作废旧每日汇总缓�
     /usage_backfill_at[\s\S]{0,120}retain\(\|k, _\| !k\.starts_with\(&prefix\)\)/,
   );
   assert.ok(ENGINE.includes("sync_usage_cache_from_official"));
-  // 前端：统计页监听网页登录事件，立即重载本月每日与本年度两张图。
+  // 前端：统计页监听网页登录事件，立即重载月度/年度两张图。
   assert.match(
     TRENDS,
     /listen\("ph:\/\/web-login"[\s\S]{0,120}loadDays\(false\)[\s\S]{0,80}loadMonths\(false\)/,

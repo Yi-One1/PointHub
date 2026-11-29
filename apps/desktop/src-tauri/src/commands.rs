@@ -528,6 +528,34 @@ pub async fn credit_days(
     Ok(rows)
 }
 
+/// 指定平台（`None` 为全部）第一条官方积分变化的日期。
+///
+/// 统计页用它决定曲线起点；没有官方数据时返回 null。
+#[tauri::command]
+pub async fn credit_first_change(
+    app: AppHandle,
+    state: State<'_, SharedState>,
+    vendor: Option<String>,
+) -> Result<Option<String>, String> {
+    use chrono::Datelike;
+
+    remote_guard(state.inner()).await?;
+    let vendor = parse_vendor_filter(vendor)?;
+    let first = {
+        let engine = state.engine.lock().await;
+        engine.first_flow_date(vendor)
+    };
+    // 还没有任何官方数据时，顺手补拉当前年份：否则统计页会一直空着，
+    // 因为没有起点就不会触发 credit_days 的按需补拉。
+    if first.is_none() {
+        let today = chrono::Local::now().date_naive();
+        let start = chrono::NaiveDate::from_ymd_opt(today.year(), 1, 1)
+            .unwrap_or(today - chrono::Duration::days(365));
+        spawn_usage_backfill(&app, vendor, start, today);
+    }
+    Ok(first.map(|d| d.format("%Y-%m-%d").to_string()))
+}
+
 /// 某一年 1~12 月的三项汇总（口径见 `Engine::monthly_series_of_year`）。
 ///
 /// 固定返回 12 条：没采样的月 `days == 0`，由前端决定断线还是空状态。

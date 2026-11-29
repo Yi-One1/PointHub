@@ -13,8 +13,9 @@
 //! 免费账号也能领：用户 2026-11-26 的实测账号就是新注册的免费号（D07 已修正）。
 //! 因此**不按套餐猜资格**，一律以接口返回为准。
 //!
-//! 鉴权用 `Authorization: Bearer <access_token>`，令牌来自客户端登录态，
-//! 本版不做刷新（客户端登录态有效期约 30 天），过期后重新导入即可。
+//! 鉴权用 `Authorization: Bearer <access_token>`，令牌来自客户端登录态。
+//! 带 `refresh_token` 时走 `POST /api/v1/deviceToken/refresh` 续期（capabilities
+//! 里 `token_refresh = true`）；本机导入拿不到 refresh token 的，约 30 天后重新导入。
 //!
 //! ## 积分明细（G3）
 //!

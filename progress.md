@@ -93,10 +93,14 @@
 
 ## 未完成的待办
 
-- [ ] **Qoder CN 官方明细**：优先用导入凭据直接读取；接口不支持再退回网页 Cookie + CSRF。
 - [ ] **Windows 静默自替换**：需接 Tauri updater 签名链，暂不做（D08）；仍由安装向导确认。
 - [ ] **`snapshot_all` 仍在锁内**：手动刷新余额采样仍持锁；若后续仍感卡顿可再拆。
 - [ ] **历史套餐期无 remain 数据时按全额近似**：接口只返回最近一期剩余 / 已用。
+- [ ] **真机与双机验证欠账**：0.18.0 安卓包真机安装与运行、跨设备 `sync_merge` 双机实测、
+      局域网端到端（均只有单测或模拟验证）。
+
+> 已收口（2026-11-29）：**Qoder CN 官方明细**不再是待办——令牌侧读 `credits-heatmap`
+> 每日消耗合计，网页登录后读按对话流水与官方发放，无网页登录态时获得由本机签到补齐。
 
 ---
 
@@ -112,12 +116,23 @@
   `PointHub_v0.18.0.exe`、`PointHub_v0.18.0_Setup.exe` 与 `PointHub_v0.18.0.apk`。
 - 0.17.0 收尾：`2ba8f9d`，tag `v0.17.0`。
 - 网络备注：`github.com` 偶发解析到不可达 IP；`api.github.com` 通常仍可用。
+- 2026-11-29 17:50 复核：`git fetch` / `ls-remote` 均被代理挡回 `502`，Release 资产
+  未能在本地核实；本地 `origin/master` 引用停在当日 00:52（v0.16.0 时代），
+  领先 62 个提交——**引用可能过期，不能据此判断是否已推**。
+
+### 文档校订（2026-11-29，只改文档与注释，不动逻辑）
+
+- Qoder 官方明细从待办移除（代码已实现两级读取），SPEC「下一步」同步。
+- README 能力表 Qoder 明细口径改成实际行为；SPEC 需求 #17 体积更新为 5.7 / 8.8 MB。
+- 产物命名规则写清：本地交付名带中文前缀，Release 用逐字节相同的 ASCII 副本。
+- 补记前端测试的 Python + Pillow 前置条件（缺它表现为 146/149）。
+- `qoder.rs` 顶部注释从「本版不做刷新」改为实际的 deviceToken/refresh 续期。
 
 ### 路径与命令
 
 | 项 | 值 |
 |---|---|
-| Windows 正式包 | `dist/积分枢纽PointHub_v0.18.0.exe`（便携）+ `_Setup.exe`（安装版）；历史版本均在 `dist/` |
+| Windows 正式包 | `dist/积分枢纽PointHub_v0.18.0.exe`（便携）+ `_Setup.exe`（安装版）；历史版本均在 `dist/`。GitHub Release 另用同内容 ASCII 副本 `PointHub_v0.18.0.exe`（MD5 与中文名一致，只为避开 URL 编码） |
 | Android 正式包 | `dist/积分枢纽PointHub_v0.18.0.apk`（arm64，8.8 MB，versionCode 18000） |
 | 数据目录 | 发行版 `<exe 所在目录>\data`；预览 `dist\data`（D20） |
 | 用户真机安装 | `D:\APP\积分枢纽PointHub\PointHub`，数据在 `D:\...\PointHub\data`——**不要动** |
@@ -143,7 +158,9 @@
   debug 签名，`aapt` 与 `apksigner` 校验通过）。
 - 真实账号：Trae 网页 `GetUserInfo.UserID` 与导入账号 `platform_uid` 一致；
   WorkBuddy 网页「套餐与积分」与软件数据一致。
-- **未验证**：G6 真机局域网端到端、跨设备 `sync_merge` 实测、0.18.0 安卓包真机安装与运行。
+- **未验证**：局域网端到端、跨设备 `sync_merge` 实测、0.18.0 安卓包真机安装与运行。
+- **环境依赖**：前端 3 条图标断言会调 `scripts/gen-app-icons.py`，需要 Python 3 + Pillow；
+  缺 Pillow 时是 146/149（报 `No module named 'PIL'`），不是代码回归。
 
 ### 隐私与仓库卫生
 

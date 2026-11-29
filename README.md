@@ -17,7 +17,7 @@ Windows 桌面端 + Android 手机端，数据只在本机。
 | 积分余额 | 已实机验证 | 已实机验证 | 已实机验证 |
 | 长效令牌自动续期 | 已实机验证 | 已实机验证（浏览器授权） | 已实机验证（浏览器授权） |
 | 派猫猫旅行 | 签到后自动执行，也可手动 | — | — |
-| 积分明细 | 官方消耗 + 官方发放（活动 / 礼包） | 官方消耗 + 官方发放（网页登录） | 本机签到（官方接入中） |
+| 积分明细 | 官方消耗 + 官方发放（活动 / 礼包） | 官方消耗 + 官方发放（网页登录） | 官方消耗（每日合计，令牌即可读）+ 网页登录后按对话明细与官方发放 |
 | 多账号 | 支持 | 支持 | 支持 |
 
 **能力矩阵在设置页里可见**，界面上不会给你一个点了就报错的按钮。
@@ -164,6 +164,9 @@ PointHub/
 
 需要：**Rust 1.80+**、**Node 18+**、Windows 10/11（自带 WebView2）。
 
+跑前端测试另需 **Python 3 + Pillow**（`pip install pillow`）：其中 3 条图标断言会调用
+`scripts/gen-app-icons.py`，缺 Pillow 时报 `No module named 'PIL'`，表现为 146/149 而不是全绿。
+
 ### 只想验收、还不打包：双击 `1. 一键启动预览.bat`
 
 项目根目录下的 `1. 一键启动预览.bat` 用**当前源码**启动，不产出发布包；
@@ -200,6 +203,9 @@ powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1 -Installer
 
 产物在 `dist/`，命名格式 `积分枢纽PointHub_v<版本>.exe`；安卓包见 `docs/ANDROID.md`
 （targetSdk 固定 36，绕开 Android 17 本地网络保护）。
+
+上传 GitHub Release 时另存一份 ASCII 名副本（`PointHub_v<版本>.exe` / `.apk`），
+与中文名文件**逐字节相同**，只为避开下载链接的 URL 编码问题；两套并存不是命名漂移。
 
 ### 图标
 

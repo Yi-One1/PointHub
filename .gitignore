@@ -44,6 +44,10 @@ scripts/dev/
 # Python 缓存（测试会 import 生成脚本）
 __pycache__/
 
+# JVM / Gradle 崩溃日志（Android 构建失败时生成）
+hs_err_pid*.log
+replay_pid*.log
+
 
 # 本地运行产生的数据（调试版从仓库根启动时会出现）
 /debug.log

@@ -2107,10 +2107,48 @@ impl Engine {
         // 官方明细的每日汇总：有就在那一天优先用它，没有才退回余额反推。
         let usage = self.store.load_usage_cache().unwrap_or_default();
 
+        // 每个账号「最早有动静的日期」：有获得/消耗、有本机签到，或有余额采样。
+        //
+        // 反推总额不能越过这一天。WorkBuddy 账号 10 月才创建，官方明细缓存
+        // 却把整年都回填成 0：一路反推下去，会把「创建前」的余额算成 5000 多。
+        // 账号还没数据的日子只该是空白，不能凭空给数字。
+        let mut active_from: BTreeMap<&str, chrono::NaiveDate> = BTreeMap::new();
+        for id in &ids {
+            let mut first: Option<chrono::NaiveDate> = None;
+            if let Some(days) = usage.days.get(*id) {
+                for (key, day) in days {
+                    if day.gained <= 0.0 && day.spent <= 0.0 {
+                        continue;
+                    }
+                    if let Ok(d) = chrono::NaiveDate::parse_from_str(key, "%Y-%m-%d") {
+                        first = Some(first.map_or(d, |f| f.min(d)));
+                    }
+                }
+            }
+            for (d, m) in &per_day {
+                if m.contains_key(*id) {
+                    first = Some(first.map_or(*d, |f| f.min(*d)));
+                }
+            }
+            for (d, m) in &claimed {
+                if m.get(*id).copied().unwrap_or(0.0) > 0.0 {
+                    first = Some(first.map_or(*d, |f| f.min(*d)));
+                }
+            }
+            if let Some(f) = first {
+                active_from.insert(*id, f);
+            }
+        }
+
         // 每个账号每天的「获得 / 消耗」先算好：
         // 1. 口径与明细页一致（官方获得优先，缺失用本机签到；消耗官方优先，缺失按余额反推）；
         // 2. 余额采样缺失的日子要靠它反推总额。
         let flow_of = |id: &str, d: chrono::NaiveDate| -> (Option<f64>, Option<f64>) {
+            // 账号最早有数据之前：这段时间它根本不存在，不参与统计。
+            match active_from.get(id) {
+                Some(first) if d >= *first => {}
+                _ => return (None, None),
+            }
             let key = d.format("%Y-%m-%d").to_string();
             let claim = claimed
                 .get(&d)
@@ -2159,9 +2197,17 @@ impl Engine {
         // 这是「只拿明细也要画总额」的代价；没有锚点可循的日子保持未知。
         let mut balance = per_day.clone();
         for id in &ids {
+            // 没有任何动静的账号没有锚点，也无从反推。
+            let Some(first) = active_from.get(*id).copied() else {
+                continue;
+            };
             let mut d = to;
             while d > scan_from {
                 let prev_day = d - chrono::Duration::days(1);
+                // 不越过账号最早有数据的那天：再往前它还不存在。
+                if prev_day < first {
+                    break;
+                }
                 let has_prev = balance
                     .get(&prev_day)
                     .map(|m| m.contains_key(*id))
@@ -2944,6 +2990,11 @@ mod tests {
             )
             .unwrap();
         let today = chrono::Local::now().date_naive();
+        let at = |h: u32| local_epoch(today.and_hms_opt(h, 0, 0).unwrap());
+        // 当天有余额采样，证明账号存在（否则「整年 0 的缓存」会被当成创建前的空档）。
+        let mut snap = ph_core::VendorSnapshot::empty(&acc, at(18));
+        snap.balance = Some(500.0);
+        e.store.append_snapshot(&snap).unwrap();
         let mut cache = ph_core::UsageCache::default();
         cache.days.entry(acc.id.clone()).or_default().insert(
             today.format("%Y-%m-%d").to_string(),
@@ -2953,6 +3004,7 @@ mod tests {
 
         let last = e.daily_series(1).pop().unwrap();
         assert_eq!(last.down, Some(0.0));
+        assert_eq!(last.up, Some(0.0));
         assert_eq!(last.gain, None, "没有前一天余额时净值仍未知");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -3186,6 +3238,64 @@ mod tests {
             .unwrap();
         assert!(m.has_flow, "有获得/消耗的月份必须标 has_flow");
         assert!(m.days >= 1, "反推出来的日子要计入天数");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn series_does_not_invent_balance_before_account_existed() {
+        // WorkBuddy 账号 10 月才创建，官方明细却被按年回填成整段 0：
+        // 反推不能越过「最早有数据的那天」，否则创建前会凭空多出几千分。
+        let dir = tmpdir("trend-before-exists");
+        let mut e = Engine::open(Some(dir.clone())).unwrap();
+        let acc = e
+            .add_account(
+                Vendor::WorkBuddy,
+                "主号",
+                Credential::from_refresh_token("tok-before-exists"),
+            )
+            .unwrap();
+
+        let today = chrono::Local::now().date_naive();
+        let at = |d: chrono::NaiveDate, h: u32| local_epoch(d.and_hms_opt(h, 0, 0).unwrap());
+        let mut snap = ph_core::VendorSnapshot::empty(&acc, at(today, 18));
+        snap.balance = Some(500.0);
+        e.store.append_snapshot(&snap).unwrap();
+
+        let mut cache = ph_core::UsageCache::default();
+        let days = cache.days.entry(acc.id.clone()).or_default();
+        // 最近三天每天消耗 100：反推得昨天 600、前天 700。
+        for back in 0..=2 {
+            let d = today - chrono::Duration::days(back);
+            days.insert(
+                d.format("%Y-%m-%d").to_string(),
+                ph_core::UsageDay {
+                    spent: 100.0,
+                    gained: 0.0,
+                },
+            );
+        }
+        // 更早的 30 天是回填出来的整段 0：不能当作「账号存在且没动过」。
+        for back in 3..=32 {
+            let d = today - chrono::Duration::days(back);
+            days.insert(
+                d.format("%Y-%m-%d").to_string(),
+                ph_core::UsageDay::default(),
+            );
+        }
+        e.store.save_usage_cache(&cache).unwrap();
+
+        let series = e.daily_series(30);
+        assert_eq!(series.len(), 30);
+        // 最早有数据那天之前（前 27 格）必须是空白，不能反推出数字。
+        for p in &series[..27] {
+            assert_eq!(p.known, 0, "{} 不该有余额", p.date);
+            assert_eq!(p.up, None, "{} 不该有新增", p.date);
+            assert_eq!(p.down, None, "{} 不该有消耗", p.date);
+        }
+        assert_eq!(series[27].total, 700.0);
+        assert_eq!(series[28].total, 600.0);
+        assert_eq!(series[29].total, 500.0);
+        assert_eq!(series[27].down, Some(100.0));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

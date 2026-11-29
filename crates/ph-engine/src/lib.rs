@@ -50,8 +50,11 @@ pub struct DayPoint {
     /// 本地日期，形如 `11-25`。
     pub date: String,
     /// 当天最后一次采样时各账号余额之和。
+    ///
+    /// 没有采样的日子会用官方明细的净变化从相邻采样反推，保证曲线连续；
+    /// 完全找不到锚点时为 0（`known == 0`，界面不画）。
     pub total: f64,
-    /// 当天有余额数据的账号数（用于提示合计覆盖了几个号）。
+    /// 当天有余额数据的账号数（采样或反推）。
     pub known: usize,
     /// 相对前一天的新增（余额差）。前一天没有数据时为 None，**不要填 0**。
     pub gain: Option<f64>,
@@ -81,12 +84,18 @@ pub struct MonthPoint {
     pub month: String,
     /// 该月最后一个有数据日的余额合计。
     pub total: f64,
-    /// 该月有余额数据的天数（0 表示整月没采样，这种月在年度视图里占位、三项为 0）。
+    /// 该月有余额数据的天数（采样或按明细反推；0 表示整月没有锚点）。
     pub days: usize,
     /// 该月获得之和（日口径逐日累加）。
     pub up: f64,
     /// 该月消耗之和（正数）。
     pub down: f64,
+    /// 该月是否有获得/消耗数据（含官方明细）。
+    ///
+    /// 只有明细、没有余额采样的月份 `days == 0` 但这里为 true：
+    /// 界面据此只画「新增/消耗」两条线，总额线断开。
+    #[serde(default)]
+    pub has_flow: bool,
 }
 
 /// 明细行缓存的新鲜期：超过这个时间只标记「过期」，由界面在后台静默刷新。
@@ -2098,73 +2107,131 @@ impl Engine {
         // 官方明细的每日汇总：有就在那一天优先用它，没有才退回余额反推。
         let usage = self.store.load_usage_cache().unwrap_or_default();
 
-        // 首日基线：区间前一天的合计，以及每个账号自己的余额。
-        let mut prev: Option<f64> = per_day.get(&scan_from).map(|m| {
-            ids.iter()
-                .filter_map(|id| m.get(*id))
-                .fold(0f64, |acc, b| acc + *b)
-        });
-        let mut prev_bal: BTreeMap<String, f64> = BTreeMap::new();
-        if let Some(m) = per_day.get(&scan_from) {
-            for id in &ids {
-                if let Some(b) = m.get(*id) {
-                    prev_bal.insert((*id).to_string(), *b);
+        // 每个账号每天的「获得 / 消耗」先算好：
+        // 1. 口径与明细页一致（官方获得优先，缺失用本机签到；消耗官方优先，缺失按余额反推）；
+        // 2. 余额采样缺失的日子要靠它反推总额。
+        let flow_of = |id: &str, d: chrono::NaiveDate| -> (Option<f64>, Option<f64>) {
+            let key = d.format("%Y-%m-%d").to_string();
+            let claim = claimed
+                .get(&d)
+                .and_then(|m| m.get(id))
+                .copied()
+                .unwrap_or(0.0);
+            let up = match usage.gained_on(id, &key) {
+                // 官方有获得就以官方为准，不再叠加本机签到。
+                Some(g) if g > 0.0 => Some(g),
+                _ if claim > 0.0 => Some(claim),
+                // 官方覆盖了当天但没有获得：0 是事实，不是缺失。
+                Some(_) => Some(0.0),
+                None => None,
+            };
+            let down = match usage.spent_on(id, &key) {
+                Some(spent) => Some(spent.max(0.0)),
+                None => {
+                    let today = per_day.get(&d).and_then(|m| m.get(id)).copied();
+                    let prev = per_day
+                        .get(&(d - chrono::Duration::days(1)))
+                        .and_then(|m| m.get(id))
+                        .copied();
+                    match (today, prev) {
+                        (Some(tb), Some(pb)) => Some((claim - (tb - pb)).max(0.0)),
+                        _ => None,
+                    }
                 }
+            };
+            (up, down)
+        };
+
+        let mut flow: BTreeMap<(chrono::NaiveDate, String), (Option<f64>, Option<f64>)> =
+            BTreeMap::new();
+        let mut day = scan_from;
+        while day <= to {
+            for id in &ids {
+                flow.insert((day, (*id).to_string()), flow_of(id, day));
+            }
+            day += chrono::Duration::days(1);
+        }
+
+        // 余额序列：真实采样为锚点，缺的日子用「次日余额 − 次日净变化」反推。
+        //
+        // 账号重新导入过（历史快照挂在旧 id 上）时，采样只剩今天，靠这一步
+        // 让总额曲线仍能跟着官方明细连续起来。反推值可能与当时真实余额有偏差，
+        // 这是「只拿明细也要画总额」的代价；没有锚点可循的日子保持未知。
+        let mut balance = per_day.clone();
+        for id in &ids {
+            let mut d = to;
+            while d > scan_from {
+                let prev_day = d - chrono::Duration::days(1);
+                let has_prev = balance
+                    .get(&prev_day)
+                    .map(|m| m.contains_key(*id))
+                    .unwrap_or(false);
+                if !has_prev {
+                    if let Some(cur) = balance.get(&d).and_then(|m| m.get(*id)).copied() {
+                        if let Some((Some(up), Some(down))) = flow.get(&(d, (*id).to_string())) {
+                            balance
+                                .entry(prev_day)
+                                .or_default()
+                                .insert((*id).to_string(), cur - (up - down));
+                        }
+                    }
+                }
+                d = prev_day;
             }
         }
+
+        let total_of = |d: chrono::NaiveDate| -> (f64, usize) {
+            let mut total = 0f64;
+            let mut known = 0usize;
+            if let Some(m) = balance.get(&d) {
+                for id in &ids {
+                    if let Some(b) = m.get(*id) {
+                        total += *b;
+                        known += 1;
+                    }
+                }
+            }
+            (total, known)
+        };
+
+        // 首日基线：区间前一天的合计（可能是反推出来的）。
+        let (prev_total, prev_known) = total_of(scan_from);
+        let mut prev: Option<f64> = (prev_known > 0).then_some(prev_total);
 
         let mut out = Vec::new();
         let mut d = from;
         while d <= to {
-            let date_key = d.format("%Y-%m-%d").to_string();
-            let mut total = 0f64;
-            let mut known = 0usize;
-            let mut claimed_today = 0f64;
+            let (total, known) = total_of(d);
+            let mut up_sum = 0f64;
+            let mut up_known = false;
             let mut down_sum = 0f64;
             let mut down_known = false;
             for id in &ids {
-                let claim = claimed
-                    .get(&d)
-                    .and_then(|m| m.get(*id))
-                    .copied()
-                    .unwrap_or(0.0);
-                // 「新增」与明细页同一口径：官方当天有获得行就以官方为准，
-                // 不再叠加本机签到（WorkBuddy 的每日签到本身就在官方明细里）。
-                // 官方抓取会把窗口内每一天都写成一行（没获得记 0），所以必须
-                // 用「> 0」判断——只看有没有这一天，会把本机签到抹成 0。
-                let official_gain = usage.gained_on(id, &date_key).unwrap_or(0.0);
-                claimed_today += if official_gain > 0.0 {
-                    official_gain
-                } else {
-                    claim
-                };
-                let today_bal = per_day.get(&d).and_then(|m| m.get(*id)).copied();
-                if let Some(b) = today_bal {
-                    total += b;
-                    known += 1;
-                }
-                if let Some(spent) = usage.spent_on(id, &date_key) {
-                    // 官方明细覆盖了这一天：直接采信，不再反推。
-                    down_sum += spent.max(0.0);
-                    down_known = true;
-                } else if let (Some(tb), Some(pb)) = (today_bal, prev_bal.get(*id).copied()) {
-                    // 兜底口径：昨日余额 + 今日领取 − 今日余额。
-                    down_sum += (claim - (tb - pb)).max(0.0);
-                    down_known = true;
+                if let Some((up, down)) = flow.get(&(d, (*id).to_string())) {
+                    if let Some(u) = up {
+                        up_sum += *u;
+                        up_known = true;
+                    }
+                    if let Some(dn) = down {
+                        down_sum += *dn;
+                        down_known = true;
+                    }
                 }
             }
             let gain = match prev {
                 Some(pt) if known > 0 => Some(total - pt),
                 _ => None,
             };
-            let down = down_known.then_some(down_sum);
+            // 有余额采样却没有获得证据：新增就是 0，不能让线断掉。
+            let up = if up_known {
+                Some(up_sum)
+            } else if known > 0 {
+                Some(0.0)
+            } else {
+                None
+            };
             if known > 0 {
                 prev = Some(total);
-            }
-            for id in &ids {
-                if let Some(b) = per_day.get(&d).and_then(|m| m.get(*id)) {
-                    prev_bal.insert((*id).to_string(), *b);
-                }
             }
             out.push((
                 d,
@@ -2173,8 +2240,8 @@ impl Engine {
                     total,
                     known,
                     gain,
-                    up: Some(claimed_today),
-                    down,
+                    up,
+                    down: down_known.then_some(down_sum),
                 },
             ));
             d += chrono::Duration::days(1);
@@ -2211,16 +2278,24 @@ impl Engine {
         }
 
         for (d, p) in self.series_dated(vendor, first, to) {
-            // 整天没采样：不建条目，该月保持 days == 0。
-            if p.known == 0 {
+            // 整天既没有余额也没有明细：不建条目，该月保持空占位。
+            if p.known == 0 && p.up.is_none() && p.down.is_none() {
                 continue;
             }
             let slot = &mut out[d.month() as usize - 1];
             // 日期升序覆盖写，最后一次写到的就是「该月最后一个有数据日」。
-            slot.total = p.total;
-            slot.days += 1;
-            slot.up += p.up.unwrap_or(0.0);
-            slot.down += p.down.unwrap_or(0.0);
+            if p.known > 0 {
+                slot.total = p.total;
+                slot.days += 1;
+            }
+            if let Some(u) = p.up {
+                slot.up += u;
+                slot.has_flow = true;
+            }
+            if let Some(dn) = p.down {
+                slot.down += dn;
+                slot.has_flow = true;
+            }
         }
         out
     }
@@ -3056,6 +3131,62 @@ mod tests {
             "缺一天也算没覆盖"
         );
         assert!(!usage_range_covered(&cache, "b", from, to), "没有该账号的缓存");
+    }
+
+    #[test]
+    fn daily_series_derives_balance_from_official_detail() {
+        // 账号今天才重新导入，只有今天有余额采样；更早的日子靠官方明细反推总额，
+        // 这样「统计」与「近 7 日」不会只剩今天一个点。
+        let dir = tmpdir("trend-derived-balance");
+        let mut e = Engine::open(Some(dir.clone())).unwrap();
+        let acc = e
+            .add_account(
+                Vendor::WorkBuddy,
+                "主号",
+                Credential::from_refresh_token("tok-derived-balance"),
+            )
+            .unwrap();
+
+        let today = chrono::Local::now().date_naive();
+        let at = |h: u32| local_epoch(today.and_hms_opt(h, 0, 0).unwrap());
+        let mut snap = ph_core::VendorSnapshot::empty(&acc, at(18));
+        snap.balance = Some(1000.0);
+        e.store.append_snapshot(&snap).unwrap();
+
+        let mut cache = ph_core::UsageCache::default();
+        for back in 0..3 {
+            let d = today - chrono::Duration::days(back);
+            cache.days.entry(acc.id.clone()).or_default().insert(
+                d.format("%Y-%m-%d").to_string(),
+                ph_core::UsageDay {
+                    spent: 20.0,
+                    gained: 100.0,
+                },
+            );
+        }
+        e.store.save_usage_cache(&cache).unwrap();
+
+        let series = e.daily_series(3);
+        assert_eq!(series.len(), 3);
+        // 今天 1000，昨天 = 1000 − (100 − 20) = 920，前天 = 840
+        assert_eq!(series[2].total, 1000.0);
+        assert_eq!(series[1].total, 920.0);
+        assert_eq!(series[0].total, 840.0);
+        assert!(series.iter().all(|p| p.known == 1), "反推出来的日子也算有余额");
+        assert!(series.iter().all(|p| p.up == Some(100.0)));
+        assert!(series.iter().all(|p| p.down == Some(20.0)));
+
+        // 年度图同一口径：有明细但没采样的月也要标出有数据
+        let key = today.format("%Y-%m").to_string();
+        let year = key[..4].parse::<i32>().unwrap();
+        let m = e
+            .monthly_series_of_year(None, year)
+            .into_iter()
+            .find(|x| x.month == key)
+            .unwrap();
+        assert!(m.has_flow, "有获得/消耗的月份必须标 has_flow");
+        assert!(m.days >= 1, "反推出来的日子要计入天数");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

@@ -72,7 +72,7 @@ test("刷新积分时顺带刷新官方明细缓存，统计消耗优先采信�
   assert.match(ENGINE, /let usage = self\.store\.load_usage_cache\(\)\.unwrap_or_default\(\);/);
   assert.match(
     ENGINE,
-    /if let Some\(spent\) = usage\.spent_on\(id, &date_key\) \{[\s\S]*down_sum \+= spent\.max\(0\.0\);/,
+    /let down = match usage\.spent_on\(id, &key\) \{[\s\S]{0,120}Some\(spent\) => Some\(spent\.max\(0\.0\)\)/,
   );
   // 官方缺失才退回原来的余额反推公式
   assert.match(ENGINE, /\(claim - \(tb - pb\)\)\.max\(0\.0\)/);

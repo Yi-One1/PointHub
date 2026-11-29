@@ -182,8 +182,8 @@ export function TrendsScreen({
 
   const dPoints = days === null ? [] : dayTrendPoints(days);
   const mPoints = months === null ? [] : monthTrendPoints(months);
-  const dHasAny = (days ?? []).some((d) => d.known > 0);
-  const mHasAny = (months ?? []).some((m) => m.days > 0);
+  const dHasAny = (days ?? []).some((d) => d.known > 0 || d.up !== null || d.down !== null);
+  const mHasAny = (months ?? []).some((m) => m.days > 0 || m.has_flow);
 
   const scopeDisplay =
     scope === null

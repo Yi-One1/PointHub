@@ -747,9 +747,9 @@ function Overview({
 function TrendCard({ trend, onOpenMonths }: { trend: DayPoint[]; onOpenMonths?: () => void }) {
   // 这一张图自己一份图例 state，与统计页的两张图互不影响。
   const [visible, toggle] = useTrendVisible();
-  // 总额、新增、消耗都画成曲线；当天没有采样就断线，不补 0（口径见 dayTrendPoints）。
+  // 总额、新增、消耗都会画；哪一项没数据就单独断线（口径见 dayTrendPoints）。
   const points: TrendPoint[] = dayTrendPoints(trend);
-  const hasAny = trend.some((d) => d.known > 0);
+  const hasAny = trend.some((d) => d.known > 0 || d.up !== null || d.down !== null);
 
   return (
     <div className="bcard">

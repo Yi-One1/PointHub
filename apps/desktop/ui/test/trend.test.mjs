@@ -48,10 +48,11 @@ test("图例就是开关：可逐条隐藏，但至少留一条", () => {
 
 test("缺数据断线，不补 0", () => {
   // 补 0 会让曲线凭空掉到底，看起来像「积分被清空」。
-  // 规则只在 TrendChart 里写一次（toTrendPoints），三张图共用。
-  assert.match(CHART, /total: r\.has \? r\.total : null/);
-  assert.match(CHART, /up: r\.has \? r\.up : null/);
-  assert.match(CHART, /down: r\.has \? r\.down : null/);
+  // 规则只在 TrendChart 里写一次（toTrendPoints），三张图共用；
+  // 三个量各按各的可用性断线（有明细没余额时，新增/消耗照样画）。
+  assert.match(CHART, /total: r\.hasTotal \? r\.total : null/);
+  assert.match(CHART, /up: r\.up,/);
+  assert.match(CHART, /down: r\.down,/);
   assert.ok(APP.includes("dayTrendPoints(trend)"), "总览卡片走共用映射");
   assert.ok(MODAL.includes("dayTrendPoints(days)"), "平台弹窗走共用映射");
   assert.ok(TRENDS.includes("dayTrendPoints(days)"), "趋势页本月走共用映射");

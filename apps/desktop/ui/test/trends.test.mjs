@@ -168,12 +168,15 @@ test("平滑曲线的接线：贝塞尔、双条件免过冲、按空值切段",
 });
 
 test("缺数据的口径只有一处：三张图共用 toTrendPoints", () => {
-  // 只判 total 会让「新增」线从今天一直平拖到月末（后端每天 up 恒为 0）
+  // 三个量各按各的可用性断线：总额要有余额，新增/消耗有值就画
   assert.match(CHART, /export function toTrendPoints\(/);
-  assert.match(CHART, /up: r\.has \? r\.up : null/, "up 也要跟着 has 断线");
-  assert.match(CHART, /down: r\.has \? r\.down : null/, "down 也要跟着 has 断线");
+  assert.match(CHART, /total: r\.hasTotal \? r\.total : null/);
+  assert.match(CHART, /up: r\.up,/, "新增按自己的 null 断线");
+  assert.match(CHART, /down: r\.down,/, "消耗按自己的 null 断线");
   assert.ok(CHART.includes("export function dayTrendPoints("));
   assert.ok(CHART.includes("export function monthTrendPoints("));
+  assert.ok(CHART.includes("hasTotal: d.known > 0"), "总额仍要求余额采样/反推");
+  assert.ok(CHART.includes("has_flow ? m.up : null"), "年度图按 has_flow 画新增");
   // 三个调用点都不许再各写一份
   for (const [name, src] of [
     ["App.tsx 总览卡片", APP],
@@ -251,6 +254,16 @@ test("统计页按需补拉官方明细：先秒开，补完静默重绘", () =>
   assert.ok(TRENDS.includes("loadDays(true)"));
   assert.ok(TRENDS.includes("loadMonths(true)"));
   assert.ok(TRENDS.includes("已按官方明细更新"));
+});
+
+test("有明细但当天没有余额采样：总额反推，新增/消耗照画", () => {
+  // 后端：以采样为锚点，用「次日余额 − 次日净变化」向前补齐
+  assert.ok(ENGINE.includes("let mut balance = per_day.clone();"));
+  assert.ok(ENGINE.includes("insert((*id).to_string(), cur - (up - down))"));
+  // 空状态不能只看余额采样，否则只有明细的月份会被判成「没有数据」
+  assert.ok(TRENDS.includes("d.known > 0 || d.up !== null || d.down !== null"));
+  assert.ok(TRENDS.includes("m.days > 0 || m.has_flow"));
+  assert.ok(APP.includes("d.known > 0 || d.up !== null || d.down !== null"));
 });
 
 test("统计页字号与图高放大，且不波及总览卡片与平台弹窗", () => {

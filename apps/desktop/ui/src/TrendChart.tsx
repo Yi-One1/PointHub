@@ -31,43 +31,48 @@ export const TREND_LABEL: Record<TrendKey, string> = {
 /**
  * 后端一行数据 → 一个曲线点。**全应用只有这里决定「哪一项该断线」**。
  *
- * 规则只有一条：这一格没有采样（`has === false`）时三项全部给 null。
- * 不能只判 `total`——后端每天的 `up` 恒为 `Some(0.0)`，只判 total 会让
- * 「新增」线从今天往后平拖到月末，画出一条根本没发生过的 0。
+ * 三个量各按各的可用性断线：没有余额采样时总额断开，但当天若有官方明细，
+ * 「新增/消耗」仍要照画——账号重导过、采样只剩今天时，明细照样能成图。
  */
 export function toTrendPoints(
-  rows: { label: string; has: boolean; total: number; up: number | null; down: number | null }[],
+  rows: {
+    label: string;
+    hasTotal: boolean;
+    total: number;
+    up: number | null;
+    down: number | null;
+  }[],
 ): TrendPoint[] {
   return rows.map((r) => ({
     label: r.label,
-    total: r.has ? r.total : null,
-    up: r.has ? r.up : null,
-    down: r.has ? r.down : null,
+    total: r.hasTotal ? r.total : null,
+    up: r.up,
+    down: r.down,
   }));
 }
 
-/** 每日序列 → 曲线点（`known` 为 0 表示当天没有任何余额采样）。 */
+/** 每日序列 → 曲线点（`known` 为 0 表示当天没有余额数据）。 */
 export function dayTrendPoints(rows: DayPoint[]): TrendPoint[] {
   return toTrendPoints(
     rows.map((d) => ({
       label: d.date,
-      has: d.known > 0,
+      hasTotal: d.known > 0,
       total: d.total,
-      up: d.up,
-      down: d.down,
+      up: d.up ?? null,
+      down: d.down ?? null,
     })),
   );
 }
 
-/** 月度序列 → 曲线点（`days` 为 0 表示整月没采样；标签 `1月`…`12月`）。 */
+/** 月度序列 → 曲线点（`days` 为 0 表示整月没有余额数据；标签 `1月`…`12月`）。 */
 export function monthTrendPoints(rows: MonthPoint[]): TrendPoint[] {
   return toTrendPoints(
     rows.map((m) => ({
       label: `${Number(m.month.slice(5))}月`,
-      has: m.days > 0,
+      hasTotal: m.days > 0,
       total: m.total,
-      up: m.up,
-      down: m.down,
+      up: m.has_flow ? m.up : null,
+      down: m.has_flow ? m.down : null,
     })),
   );
 }

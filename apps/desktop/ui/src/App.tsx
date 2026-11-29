@@ -356,7 +356,11 @@ export default function App() {
         )}
 
         {tab === "usage" && view.mode !== "remote" && (
-          <UsageScreen view={view} initialAccountId={usageAccount} />
+          <UsageScreen
+            view={view}
+            initialAccountId={usageAccount}
+            onRefresh={refresh}
+          />
         )}
       </main>
 
@@ -365,6 +369,7 @@ export default function App() {
           account={usageAccountView}
           onClose={() => setUsageModalId(null)}
           onOpenPage={() => openUsage(usageAccountView.id)}
+          onRefresh={refresh}
         />
       )}
 
@@ -499,7 +504,7 @@ function Overview({
             </button>
           )}
           <button className="btn" onClick={onRefresh} disabled={busy !== null}>
-            {busy === "refresh" ? "刷新中…" : "刷新积分"}
+            {busy === "refresh" ? "刷新中…" : "刷新"}
           </button>
           <button className="btn primary" onClick={onCheckinAll} disabled={busy !== null || enabled.length === 0}>
             {busy === "checkin-all" ? "签到中…" : "一键全部签到"}
@@ -762,7 +767,7 @@ function TrendCard({ trend, onOpenMonths }: { trend: DayPoint[]; onOpenMonths?: 
         )}
       </div>
       {!hasAny ? (
-        <div className="ev-empty">还没有采样数据，点右上「刷新积分」跑一次就有</div>
+        <div className="ev-empty">还没有采样数据，点右上「刷新」跑一次就有</div>
       ) : (
         <>
           <TrendLegend visible={visible} onToggle={toggle} />

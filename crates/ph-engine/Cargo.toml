@@ -15,6 +15,7 @@ thiserror.workspace = true
 chrono.workspace = true
 rand.workspace = true
 tokio.workspace = true
+futures.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]

@@ -241,19 +241,32 @@ test("统计页右上角不再有「返回总览」按钮", () => {
 test("统计页按需补拉官方明细：先秒开，补完静默重绘", () => {
   // 命令层：立刻返回现有序列，缺失日期在后台补
   assert.match(COMMANDS, /fn spawn_usage_backfill\(/);
-  assert.match(COMMANDS, /app\.emit\("ph:\/\/usage-backfill", \(\)\)/);
-  assert.ok(COMMANDS.includes(".backfill_usage_range(vendor, from, to)"));
+  assert.match(COMMANDS, /"ph:\/\/usage-backfill",\s*UsageBackfillEvent/);
+  assert.ok(COMMANDS.includes("plan_usage_backfill("));
+  assert.ok(COMMANDS.includes("apply_backfill_account("));
   // 引擎：按自然月切段、已覆盖的区间跳过
   assert.ok(ENGINE.includes("pub async fn backfill_usage_range("));
   assert.ok(ENGINE.includes("usage_range_covered(&cache, id, *start, *end)"));
   // 发放行必须并入按天汇总，否则统计的「新增」永远只有本机签到
-  assert.ok(ENGINE.includes("provider.usage_grants(&account, &cred, from, to).await"));
+  assert.ok(ENGINE.includes("provider.usage_grants(account, cred, from, to).await"));
   assert.ok(ENGINE.includes("fn daily_usage_from_rows("));
   // 界面：静默重绘（不清空旧图），并给出「已按官方明细更新」提示
-  assert.match(TRENDS, /listen\("ph:\/\/usage-backfill"/);
+  assert.ok(TRENDS.includes('listen<BackfillPayload>("ph://usage-backfill"'));
   assert.ok(TRENDS.includes("loadDays(true)"));
   assert.ok(TRENDS.includes("loadMonths(true)"));
   assert.ok(TRENDS.includes("已按官方明细更新"));
+});
+
+test("年度图中间月无数据时总额线接上", () => {
+  // 中间月完全没操作/采样，但前后月有余额：沿用前一个已知总额，避免断点。
+  assert.ok(CHART.includes("let last: number | null = null;"));
+  assert.ok(CHART.includes("const hasLater = points.slice(i + 1).some"));
+  assert.ok(CHART.includes("total: last"));
+  // 新增/消耗不伪造：没有流水仍保持 null。
+  assert.ok(CHART.includes("up: m.has_flow ? m.up : null"));
+  // 事件只重绘受影响的图，不再全部重载。
+  assert.ok(TRENDS.includes("coversDay"));
+  assert.ok(TRENDS.includes("payloadYear === year"));
 });
 
 test("有明细但当天没有余额采样：总额反推，新增/消耗照画", () => {

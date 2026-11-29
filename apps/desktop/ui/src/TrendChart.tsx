@@ -66,7 +66,7 @@ export function dayTrendPoints(rows: DayPoint[]): TrendPoint[] {
 
 /** 月度序列 → 曲线点（`days` 为 0 表示整月没有余额数据；标签 `1月`…`12月`）。 */
 export function monthTrendPoints(rows: MonthPoint[]): TrendPoint[] {
-  return toTrendPoints(
+  const points = toTrendPoints(
     rows.map((m) => ({
       label: `${Number(m.month.slice(5))}月`,
       hasTotal: m.days > 0,
@@ -75,6 +75,21 @@ export function monthTrendPoints(rows: MonthPoint[]): TrendPoint[] {
       down: m.has_flow ? m.down : null,
     })),
   );
+  // 中间月完全没有操作/采样时，前后月却有余额：按「余额不变」沿用前一个
+  // 已知总额，把线接上，而不是在年度图中间留一个突兀的缺口。
+  // 只补「前后都有值」的中间月；新增/消耗仍保持 null（没有流水就是没有）。
+  let last: number | null = null;
+  for (let i = 0; i < points.length; i += 1) {
+    if (points[i].total !== null) {
+      last = points[i].total;
+      continue;
+    }
+    const hasLater = points.slice(i + 1).some((p) => p.total !== null);
+    if (last !== null && hasLater) {
+      points[i] = { ...points[i], total: last };
+    }
+  }
+  return points;
 }
 
 const TREND_COLOR: Record<TrendKey, string> = {

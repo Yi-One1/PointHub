@@ -693,8 +693,7 @@ fn spawn_auto_refresh(app: tauri::AppHandle) {
             if !auto_refresh_due(minutes, last.elapsed()) {
                 continue;
             }
-            let state = app.state::<SharedState>();
-            if commands::run_refresh_inner(&state).await.is_ok() {
+            if commands::run_refresh_inner(&app).await.is_ok() {
                 let _ = app.emit("ph://changed", ());
             }
             last = Instant::now();

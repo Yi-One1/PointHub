@@ -237,17 +237,26 @@ fn grant_scan_to(to: chrono::NaiveDate, today: chrono::NaiveDate) -> chrono::Nai
 
 /// 两路查询的去重键：优先 `ResourceId`，缺失时用「包代码 + 起始时间」兜底。
 fn package_key(row: &Value) -> Option<String> {
-    if let Some(id) = row
+    let base = if let Some(id) = row
         .get("ResourceId")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        return Some(id.to_string());
-    }
-    let code = row.get("PackageCode").and_then(Value::as_str)?.trim();
-    let start = row.get("DeductionStartTime")?;
-    Some(format!("{code}-{}", parse_billing_ms(Some(start))?))
+        id.to_string()
+    } else {
+        let code = row.get("PackageCode").and_then(Value::as_str)?.trim();
+        let start = row.get("DeductionStartTime")?;
+        format!("{code}-{}", parse_billing_ms(Some(start))?)
+    };
+    // 同一套餐的不同周期 `CycleStartTime` 不同：只用 ResourceId 去重会把
+    // 已过期那一期的 remain/used 合并掉，补发金额就退化成全额。
+    let cycle = row
+        .get("CycleStartTime")
+        .and_then(|v| parse_billing_ms(Some(v)))
+        .map(|ms| format!("|{ms}"))
+        .unwrap_or_default();
+    Some(format!("{base}{cycle}"))
 }
 
 /// 合并「有效包 + 历史包」：同一个包只保留第一条（有效包优先）。
@@ -278,6 +287,7 @@ fn parse_package_grants(
     to: chrono::NaiveDate,
 ) -> Vec<UsageItem> {
     let mut out = Vec::new();
+    let today = chrono::Local::now().date_naive();
     for row in rows {
         let code = row
             .get("PackageCode")
@@ -297,8 +307,8 @@ fn parse_package_grants(
         else {
             continue;
         };
-        let total = package_total(row);
-        if total <= 0.0 {
+        let cap = package_capacity(row, today);
+        if cap.total <= 0.0 {
             continue;
         }
         // 客户端展示的是 `grantReason`（注册积分奖励 / 官方活动发放 / 成长计划奖励…），
@@ -330,15 +340,33 @@ fn parse_package_grants(
             .filter(|s| !s.trim().is_empty())
             .map(|s| s.trim().to_string())
             .unwrap_or_else(|| format!("{start_ms}-{}", code));
-        push_package_grant(&mut out, &format!("wb-grant-{id}"), start_ms / 1000, total, &title, from, to);
+        let cycle_start_ms = row
+            .get("CycleStartTime")
+            .and_then(|v| parse_billing_ms(Some(v)));
+        let period_amount = package_grant_amount(&cap);
+        // 这一行本身就是当前这一期时，首次发放才用「实际使用量」；
+        // 更早的开通期没有 remain 数据，只能按额度全额记。
+        let first_current = cycle_start_ms == Some(start_ms);
+        let first_amount = if first_current { period_amount } else { cap.total };
+        let first_title = package_grant_title(&title, &cap, first_current);
+        push_package_grant(
+            &mut out,
+            &format!("wb-grant-{id}"),
+            start_ms / 1000,
+            first_amount,
+            &first_title,
+            from,
+            to,
+        );
         // 按月续发的套餐额度：首次发放之外的每一期都要补上，见 `cycle_grants`。
-        for (at, amount) in cycle_grants(row, start_ms) {
+        for (at, amount, is_current) in cycle_grants(row, start_ms, &cap) {
+            let row_title = package_grant_title(&title, &cap, is_current);
             push_package_grant(
                 &mut out,
                 &format!("wb-grant-{id}-{at}"),
                 at,
                 amount,
-                &title,
+                &row_title,
                 from,
                 to,
             );
@@ -395,7 +423,10 @@ fn push_package_grant(
 /// 反推出来的账户起点余额随之偏高（本案正好相差 500 分）。
 ///
 /// 只处理按月及更长的周期：日切片是每天刷新的免费额度，不属于积分余额。
-fn cycle_grants(row: &Value, first_ms: i64) -> Vec<(i64, f64)> {
+///
+/// 返回的第三项表示「这一期有 remain/used 数据」：只有最近这一期有，
+/// 更早的期按额度全额记。
+fn cycle_grants(row: &Value, first_ms: i64, cap: &PackageCapacity) -> Vec<(i64, f64, bool)> {
     let mut out = Vec::new();
     if row.get("CapacityType").and_then(Value::as_i64) != Some(4) {
         return out;
@@ -407,27 +438,138 @@ fn cycle_grants(row: &Value, first_ms: i64) -> Vec<(i64, f64)> {
         return out;
     };
     let len = end - start;
-    let size = f64_of(row.get("CycleCapacitySizePrecise"));
-    if len < 20 * 86_400_000 || size <= 0.0 {
+    if len < 20 * 86_400_000 || cap.total <= 0.0 {
         return out;
     }
+    let current_amount = package_grant_amount(cap);
     let mut at_ms = start;
     let mut guard = 0;
     // 从当前周期往回收，直到早于首次发放：那一段已经算在 `first_ms` 那一笔里了。
     while at_ms > first_ms && guard < 60 {
-        out.push((at_ms / 1000, size));
+        let is_current = at_ms == start;
+        let amount = if is_current {
+            current_amount
+        } else {
+            cap.total
+        };
+        out.push((at_ms / 1000, amount, is_current));
         at_ms -= len;
         guard += 1;
     }
     out
 }
 
-fn package_total(row: &Value) -> f64 {
-    let precise = f64_of(row.get("CapacitySizePrecise"));
-    if precise > 0.0 {
-        precise
+/// 一个积分包在当前这一期的额度快照。
+#[derive(Debug, Clone, Copy, Default)]
+struct PackageCapacity {
+    total: f64,
+    used: f64,
+    /// 周期已结束（`Status == 2`，或 `CycleEndTime` 早于今天）。
+    expired: bool,
+}
+
+/// `SlicePeriodUsageDetails[0]` 的当期切片额度（客户端同款口径）。
+fn slice_capacity(row: &Value) -> Option<(f64, f64)> {
+    let item = row.get("SlicePeriodUsageDetails")?.as_array()?.first()?;
+    let total = f64_of(item.get("SlicePeriodCapacitySizePrecise"));
+    if total <= 0.0 {
+        return None;
+    }
+    Some((
+        total,
+        f64_of(item.get("SlicePeriodCapacityRemainPrecise")),
+    ))
+}
+
+fn package_capacity(row: &Value, today: chrono::NaiveDate) -> PackageCapacity {
+    let is_slice = row.get("CapacityType").and_then(Value::as_i64) == Some(4);
+    let (total, remain) = if is_slice {
+        slice_capacity(row).unwrap_or_else(|| {
+            (
+                f64_of(row.get("CycleCapacitySizePrecise")),
+                f64_of(row.get("CycleCapacityRemainPrecise")),
+            )
+        })
     } else {
-        f64_of(row.get("CycleCapacitySizePrecise"))
+        let total = {
+            let precise = f64_of(row.get("CapacitySizePrecise"));
+            if precise > 0.0 {
+                precise
+            } else {
+                f64_of(row.get("CycleCapacitySizePrecise"))
+            }
+        };
+        let remain = {
+            let precise = f64_of(row.get("CapacityRemainPrecise"));
+            if precise > 0.0 {
+                precise
+            } else {
+                f64_of(row.get("CycleCapacityRemainPrecise"))
+            }
+        };
+        (total, remain)
+    };
+    let total = total.max(0.0);
+    let remain = remain.max(0.0).min(total);
+    let used_field = {
+        let cycle = f64_of(row.get("CycleCapacityUsedPrecise"));
+        if cycle > 0.0 {
+            cycle
+        } else {
+            f64_of(row.get("CapacityUsedPrecise"))
+        }
+    };
+    let used = (if used_field > 0.0 {
+        used_field
+    } else {
+        total - remain
+    })
+    .min(total);
+    let status = row.get("Status").and_then(Value::as_i64);
+    let end_ms = row
+        .get("CycleEndTime")
+        .and_then(|v| parse_billing_ms(Some(v)))
+        .or_else(|| {
+            row.get("DeductionEndTime")
+                .and_then(|v| parse_billing_ms(Some(v)))
+        })
+        .or_else(|| {
+            row.get("ExpiredTime")
+                .and_then(|v| parse_billing_ms(Some(v)))
+        });
+    let expired = status == Some(2)
+        || end_ms
+            .and_then(|ms| chrono::DateTime::from_timestamp(ms / 1000, 0))
+            .map(|dt| dt.with_timezone(&chrono::Local).date_naive() < today)
+            .unwrap_or(false);
+    PackageCapacity {
+        total,
+        used,
+        expired,
+    }
+}
+
+/// 这一期实际应计入「发放」的金额。
+///
+/// 未过期时剩余额度仍在余额里，按全额记；已过期且未用尽时，未用部分
+/// 不会出现在消耗流水里，按全额记会把反推余额算高，只记实际使用量。
+fn package_grant_amount(cap: &PackageCapacity) -> f64 {
+    if cap.expired && cap.used > 0.0 && cap.used < cap.total {
+        cap.used
+    } else {
+        cap.total
+    }
+}
+
+fn package_grant_title(base: &str, cap: &PackageCapacity, annotate: bool) -> String {
+    if annotate && cap.expired && cap.used > 0.0 && cap.used < cap.total {
+        format!(
+            "{base}（本期使用 {}，剩余 {} 过期未用）",
+            fmt_credits(cap.used),
+            fmt_credits(cap.total - cap.used)
+        )
+    } else {
+        base.to_string()
     }
 }
 
@@ -1317,6 +1459,71 @@ mod tests {
             "CycleEndTime": "2026-11-29 23:59:59"
         })];
         assert_eq!(parse_package_grants(&daily, from, to).len(), 1);
+    }
+
+    #[test]
+    fn package_grants_adapt_to_paid_plans_and_unused_expiry() {
+        // 额度不写死套餐表：接口给多少就按多少补发，500/2000/4000/20000 都走同一套。
+        let rows = vec![
+            // 标准版 2000：已过期，只用了 800，剩 1200 未用即过期。
+            // 消耗流水里没有这笔过期，补发必须是 800，否则反推余额会高 1200。
+            json!({
+                "ResourceId": "r10",
+                "PackageCode": "TCACA_code_008_cfWoLwvjU4",
+                "CapacityType": 4,
+                "PackageName": "CodeBuddy个人标准版",
+                "CycleCapacitySizePrecise": 2000,
+                "CycleCapacityRemainPrecise": 1200,
+                "DeductionStartTime": "2026-10-19 10:00:00",
+                "CycleStartTime": "2026-10-19 10:00:00",
+                "CycleEndTime": "2026-11-18 10:00:00",
+                "Status": 2
+            }),
+            // 高级版 4000：当前周期未过期，剩余仍在余额里，按全额记。
+            json!({
+                "ResourceId": "r11",
+                "PackageCode": "TCACA_code_008_cfWoLwvjU4",
+                "CapacityType": 4,
+                "PackageName": "CodeBuddy个人高级版",
+                "CycleCapacitySizePrecise": 4000,
+                "DeductionStartTime": "2026-11-20 10:00:00",
+                "CycleStartTime": "2026-11-20 10:00:00",
+                "CycleEndTime": "2026-12-19 10:00:00"
+            }),
+            // Buddy One VIP 20000：同上。
+            json!({
+                "ResourceId": "r12",
+                "PackageCode": "TCACA_code_043_6oIkxT7Z0S",
+                "CapacityType": 4,
+                "PackageName": "Buddy One VIP",
+                "CycleCapacitySizePrecise": 20000,
+                "DeductionStartTime": "2026-11-21 10:00:00",
+                "CycleStartTime": "2026-11-21 10:00:00",
+                "CycleEndTime": "2026-12-20 10:00:00"
+            }),
+            // 已过期但已用尽：没有未用额度可扣，仍按全额记。
+            json!({
+                "ResourceId": "r13",
+                "PackageCode": "TCACA_code_008_cfWoLwvjU4",
+                "CapacityType": 4,
+                "PackageName": "CodeBuddy个人标准版",
+                "CycleCapacitySizePrecise": 2000,
+                "CycleCapacityRemainPrecise": 0,
+                "DeductionStartTime": "2026-10-05 10:00:00",
+                "CycleStartTime": "2026-10-05 10:00:00",
+                "CycleEndTime": "2026-11-04 10:00:00",
+                "Status": 2
+            }),
+        ];
+        let from = chrono::NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
+        let to = chrono::NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+        let grants = parse_package_grants(&rows, from, to);
+        assert_eq!(grants.len(), 4);
+        assert!((grants[0].delta - 800.0).abs() < 1e-9, "过期未用尽只补实际使用量");
+        assert!(grants[0].title.contains("剩余 1200 过期未用"));
+        assert!((grants[1].delta - 4000.0).abs() < 1e-9, "高级版 4000");
+        assert!((grants[2].delta - 20000.0).abs() < 1e-9, "Buddy One VIP 20000");
+        assert!((grants[3].delta - 2000.0).abs() < 1e-9, "过期但用尽按全额");
     }
 
     #[test]

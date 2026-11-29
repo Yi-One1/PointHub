@@ -52,7 +52,9 @@ test("WorkBuddy 使用官方消耗明细接口，并带平台头", () => {
 test("后端命令：明细按日期区间与分页读取，远程模式拒绝", () => {
   assert.match(COMMANDS, /pub async fn usage_detail\(/);
   assert.match(COMMANDS, /account_id: String,[\s\S]*from: String,[\s\S]*to: String,/);
-  assert.ok(COMMANDS.includes("engine\n        .usage_detail("));
+  assert.ok(COMMANDS.includes("plan_usage_detail("));
+  assert.ok(COMMANDS.includes("fetch_usage_detail(&plan)"));
+  assert.ok(COMMANDS.includes("apply_usage_detail(plan, fetched)"));
   assert.match(COMMANDS, /remote_guard\(state\.inner\(\)\)\.await\?;[\s\S]*parse_from_str/);
   assert.ok(COMMANDS.includes("page.unwrap_or(1)"));
   assert.ok(COMMANDS.includes("page_size.unwrap_or(10)"));
@@ -65,10 +67,15 @@ test("刷新积分时顺带刷新官方明细缓存，统计消耗优先采信�
     COMMANDS,
     /refresh_usage_all\(30, if force_usage \{ 0 \} else \{ 600 \}\)/,
   );
-  assert.ok(COMMANDS.includes("run_refresh_impl(state.inner(), true)"), "手动刷新要强制更新");
+  assert.ok(
+    COMMANDS.includes("run_refresh_impl(Some(&app), state.inner(), true)"),
+    "手动刷新要强制更新",
+  );
   // 已覆盖到昨天时只补两天，首次才回填 30 天
   assert.match(ENGINE, /let span = if covered \{ 2 \} else \{ days\.clamp\(1, 60\) \};/);
-  assert.ok(ENGINE.includes(".usage_page(&account, &cred, from, to, page, 200)"));
+  // 首页按平台页大小请求，剩余页并发翻，不再串行 20 次
+  assert.ok(ENGINE.includes("provider.usage_page_size().max(1)"));
+  assert.ok(ENGINE.includes("join_all("));
   assert.match(ENGINE, /let usage = self\.store\.load_usage_cache\(\)\.unwrap_or_default\(\);/);
   assert.match(
     ENGINE,
@@ -87,7 +94,7 @@ test("明细两个入口：账号卡片弹窗 + 左侧独立页", () => {
   assert.match(APP, /type Tab = "overview" \| "accounts" \| "trends" \| "usage";/);
   assert.ok(APP.includes('label="积分明细"'), "左侧菜单要叫「积分明细」");
   assert.ok(!APP.includes('label="明细"'), "不能再显示旧名称「明细」");
-  assert.ok(APP.includes("<UsageScreen view={view} initialAccountId={usageAccount} />"));
+  assert.match(APP, /<UsageScreen[\s\S]{0,160}onRefresh=\{refresh\}/);
   assert.ok(APP.includes("<UsageModal"));
   // 总览账号行整块可点开弹窗
   assert.ok(APP.includes('className="acell acell-btn"'));
@@ -97,6 +104,15 @@ test("明细两个入口：账号卡片弹窗 + 左侧独立页", () => {
   // 弹窗能跳到独立页
   assert.ok(USAGE_MODAL.includes("查看完整明细"));
   assert.ok(APP.includes("openUsage(usageAccountView.id)"));
+  // 两个入口的刷新按钮完全等价：都刷新余额 + 明细，文案统一「刷新」。
+  assert.ok(APP.includes('busy === "refresh" ? "刷新中…" : "刷新"'));
+  assert.ok(!APP.includes("刷新积分"));
+  assert.ok(!USAGE_SCREEN.includes("刷新明细"));
+  assert.ok(!USAGE_MODAL.includes("刷新明细"));
+  assert.ok(USAGE_SCREEN.includes('{refreshingAll ? "刷新中…" : "刷新"}'));
+  assert.ok(USAGE_MODAL.includes('{refreshingAll ? "刷新中…" : "刷新"}'));
+  // 手动/自动刷新后，明细页靠事件静默重取，不需要各自加定时器。
+  assert.ok(USAGE_LIST.includes('"ph://usage-refreshed"'));
 });
 
 test("默认看近 7 天：今天 / 7 天 / 30 天，7 天在 30 天前面", () => {
@@ -328,10 +344,10 @@ test("明细打开与翻页：缓存优先，不整块闪成「正在读取」",
   assert.ok(ENGINE.includes("rows.extend(grants)"));
   // 两处调用各司其职：明细页抓行、统计的每日汇总刷新；
   // 都不在翻页路径上，翻页只切内存里的同一份行。
-  assert.equal(
-    (ENGINE.match(/usage_grants\(/g) || []).length,
-    2,
-    "发放行只在两处取：明细行抓取与每日汇总刷新",
+  // 发放行分别服务：明细抓取、统计补拉、每日汇总刷新、内部组合方法。
+  assert.ok(
+    (ENGINE.match(/usage_grants\(/g) || []).length >= 3,
+    "发放行要在明细抓取与统计刷新路径上取",
   );
   // 前端：只有完全没有数据时才显示整块占位，翻页/换账号保留旧列表
   assert.ok(USAGE_SCREEN.includes("const firstLoad = loading && data === null;"));

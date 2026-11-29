@@ -285,3 +285,12 @@ test("局域网开关即时生效，不再提示重启", () => {
   assert.match(COMMANDS, /ctx\.stop\(\)/);
   assert.match(LAN, /shutdown/);
 });
+
+test("积分与明细共用同一个自动刷新间隔", () => {
+  assert.ok(SCREEN.includes("积分与明细自动刷新"));
+  assert.ok(!SCREEN.includes(">积分自动刷新<"));
+  assert.ok(SCREEN.includes("auto_refresh_minutes"));
+  // 自动刷新改为传 AppHandle，完成后广播给明细页静默重取。
+  assert.ok(LIB.includes("run_refresh_inner(&app)"));
+  assert.ok(COMMANDS.includes('emit("ph://usage-refreshed"'));
+});

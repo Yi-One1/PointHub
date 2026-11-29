@@ -631,7 +631,8 @@ export default function SettingsScreen({
               {!isPhone && (
                 <div className="row">
                   <div>
-                    <div className="row-title">积分自动刷新</div>
+                    <div className="row-title">积分与明细自动刷新</div>
+                    <div className="hint">余额和明细按同一间隔刷新，保证两处数据一致</div>
                   </div>
                   <div className="seg">
                     {[

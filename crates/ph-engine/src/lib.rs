@@ -13,7 +13,7 @@ use ph_core::{
     Error, MergeReport, Result, Settings, SyncPayload, Tombstone, TravelSnapshot, UsageDay,
     UsageItem, UsagePage, Vendor, VendorSnapshot, SYNC_PROTOCOL,
 };
-use ph_providers::{provider_for, TravelAction};
+use ph_providers::{provider_for, Provider, TravelAction};
 use ph_store::Store;
 use ph_vault::Vault;
 use std::collections::HashMap;
@@ -104,6 +104,58 @@ const USAGE_ROWS_TTL: i64 = 300;
 const USAGE_ROWS_MAX: usize = 24;
 /// 统计页按需补拉的失败重试间隔：同账号同区间在这个时间内只试一次。
 const USAGE_BACKFILL_TTL: i64 = 300;
+
+/// 明细读取的持锁准备结果。
+///
+/// 只读账号、凭据与缓存，不发网络请求；命令层拿到后立刻释放引擎锁，
+/// 让 `fetch_usage_detail` 在锁外完成网络部分。
+pub struct UsageDetailPlan {
+    account: Account,
+    stored: Credential,
+    from: chrono::NaiveDate,
+    to: chrono::NaiveDate,
+    key: String,
+    page: u32,
+    page_size: u32,
+    /// 凭据具备官方明细能力。
+    official: bool,
+    /// 非强制刷新时的缓存命中。
+    cached: Option<(i64, Vec<UsageItem>, bool)>,
+    /// 强制刷新失败时的兜底。
+    previous: Option<(i64, Vec<UsageItem>, bool)>,
+    /// Trae/Qoder 缺网页身份，需要补一次（只在缓存未命中时做）。
+    need_web_identity: bool,
+    now: i64,
+}
+
+/// 明细读取的无锁网络结果。
+pub struct UsageDetailFetched {
+    cred: Credential,
+    identity: Option<(Option<String>, Option<String>)>,
+    /// `None` 表示命中缓存或没走官方接口。
+    rows: Option<(Vec<UsageItem>, bool)>,
+    error: Option<Error>,
+    note: Option<String>,
+    auth_failed: bool,
+}
+
+pub struct BackfillAccountPlan {
+    account: Account,
+    cred: Credential,
+    /// 待补拉的日期区间（自然月切段）。
+    chunks: Vec<(chrono::NaiveDate, chrono::NaiveDate)>,
+}
+
+pub struct BackfillAccountResult {
+    account: Account,
+    cred: Credential,
+    /// 每段：区间 + 官方行（失败为 None）。
+    chunks: Vec<(
+        chrono::NaiveDate,
+        chrono::NaiveDate,
+        Option<Vec<UsageItem>>,
+    )>,
+}
 
 pub struct Engine {
     store: Store,
@@ -1144,6 +1196,309 @@ impl Engine {
 
     // ------------------------------------------------------------ 积分明细
 
+    /// 持锁阶段：解析账号、凭据与缓存，不发网络请求。
+    pub fn plan_usage_detail(
+        &self,
+        account_id: &str,
+        from: chrono::NaiveDate,
+        to: chrono::NaiveDate,
+        page: u32,
+        page_size: u32,
+        force: bool,
+    ) -> Result<UsageDetailPlan> {
+        let account = self
+            .accounts
+            .iter()
+            .find(|a| a.id == account_id)
+            .cloned()
+            .ok_or_else(|| Error::NotFound(format!("账号 {account_id}")))?;
+        if !self.is_local_executor(&account) {
+            return Err(Error::Unsupported(format!(
+                "账号「{}」由另一台设备执行，本机读不到明细",
+                account.label
+            )));
+        }
+        let stored = self
+            .vault
+            .get(account_id)
+            .cloned()
+            .ok_or_else(|| Error::Auth("该账号还没有导入凭据".into()))?;
+        let provider = provider_for(account.vendor);
+        let cap = provider.capabilities();
+        let now = chrono::Local::now().timestamp();
+        let key = format!("{account_id}|{from}|{to}");
+        let official = cap.usage && provider.usage_ready(&stored);
+        let cached = if force {
+            None
+        } else {
+            self.usage_rows.get(&key).cloned()
+        };
+        let previous = self.usage_rows.get(&key).cloned();
+        let need_web_identity = matches!(account.vendor, Vendor::TraeCn | Vendor::QoderCn)
+            && (stored.web_name.is_none() || stored.web_uid.is_none())
+            && stored
+                .cookie
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty());
+        Ok(UsageDetailPlan {
+            account,
+            stored,
+            from,
+            to,
+            key,
+            page: page.max(1),
+            page_size: page_size.clamp(1, 200),
+            official,
+            cached,
+            previous,
+            need_web_identity,
+            now,
+        })
+    }
+
+    /// 无锁阶段：补网页身份、刷新令牌、翻页取官方明细与发放行。
+    ///
+    /// 缓存命中时不做任何请求：切账号/翻页应当是零网络。
+    pub async fn fetch_usage_detail(plan: &UsageDetailPlan) -> UsageDetailFetched {
+        let mut cred = plan.stored.clone();
+        let mut identity = None;
+        let mut note = None;
+        let mut rows = None;
+        let mut error = None;
+        let mut auth_failed = false;
+        if plan.official && plan.cached.is_none() {
+            let provider = provider_for(plan.account.vendor);
+            let cap = provider.capabilities();
+            if plan.need_web_identity {
+                if let Some(cookie) = cred
+                    .cookie
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let user: Option<(Option<String>, Option<String>)> = match plan.account.vendor {
+                        Vendor::TraeCn => ph_providers::trae::web_user_info(cookie)
+                            .await
+                            .ok()
+                            .flatten()
+                            .map(|u| (u.name, u.uid)),
+                        Vendor::QoderCn => {
+                            ph_providers::qoder::web_user_info(cookie, cred.web_csrf.as_deref())
+                                .await
+                                .ok()
+                                .flatten()
+                                .map(|u| (u.name, u.uid))
+                        }
+                        _ => None,
+                    };
+                    if let Some((name, uid)) = user {
+                        cred.web_name = name.clone();
+                        cred.web_uid = uid.clone();
+                        identity = Some((name, uid));
+                    }
+                }
+            }
+            if cap.token_refresh && refresh_due(&cred) {
+                if let Err(e) = provider.refresh(&mut cred).await {
+                    if cred.access_token.is_none() {
+                        auth_failed = true;
+                        note = Some(format!("官方明细读取失败：{}", e.user_message()));
+                    }
+                }
+            }
+            if !auth_failed {
+                match Self::fetch_usage_rows(&plan.account, &cred, plan.from, plan.to).await {
+                    Ok((mut r, daily)) => {
+                        if let Ok(grants) = provider
+                            .usage_grants(&plan.account, &cred, plan.from, plan.to)
+                            .await
+                        {
+                            r.extend(grants);
+                        }
+                        rows = Some((r, daily));
+                    }
+                    Err(e) => error = Some(e),
+                }
+            }
+        }
+        UsageDetailFetched {
+            cred,
+            identity,
+            rows,
+            error,
+            note,
+            auth_failed,
+        }
+    }
+
+    /// 持锁阶段：写回令牌/身份、更新行缓存，合并本机签到并分页。
+    pub fn apply_usage_detail(
+        &mut self,
+        plan: UsageDetailPlan,
+        fetched: UsageDetailFetched,
+    ) -> Result<UsagePage> {
+        let account_id = plan.account.id.clone();
+        if !self.accounts.iter().any(|a| a.id == account_id) {
+            return Err(Error::NotFound(format!("账号 {account_id}")));
+        }
+        let cap_usage = provider_for(plan.account.vendor).capabilities().usage;
+        let mut note = None;
+        let mut official_ok = false;
+        let mut official_rows: Vec<UsageItem> = Vec::new();
+        let mut daily_aggregate = false;
+        let mut stale = false;
+
+        if plan.official {
+            if let Some((fetched_at, rows, daily)) = plan.cached.clone() {
+                official_ok = true;
+                official_rows = rows;
+                daily_aggregate = daily;
+                stale = plan.now - fetched_at >= USAGE_ROWS_TTL;
+            } else if fetched.auth_failed {
+                note = fetched.note.clone();
+                if let Some(msg) = note.clone() {
+                    self.note_error(&account_id, &msg);
+                }
+            } else if let Some(e) = fetched.error.as_ref() {
+                if let Some((fetched_at, rows, daily)) = plan.previous.clone() {
+                    // 刷新失败不该把已有内容变成空白，退回上次结果并说明。
+                    official_ok = true;
+                    official_rows = rows;
+                    daily_aggregate = daily;
+                    stale = plan.now - fetched_at >= USAGE_ROWS_TTL;
+                    note = Some(format!("刷新失败，显示上次读取的结果：{}", e.user_message()));
+                } else {
+                    if matches!(e, Error::Auth(_)) {
+                        self.note_error(&account_id, &e.user_message());
+                    }
+                    note = Some(format!(
+                        "官方明细读取失败，以下为本机签到记录：{}",
+                        e.user_message()
+                    ));
+                }
+            } else if let Some((rows, daily)) = fetched.rows.clone() {
+                official_ok = true;
+                official_rows = rows.clone();
+                daily_aggregate = daily;
+                self.remember_usage_rows(plan.key.clone(), plan.now, rows, daily);
+            }
+
+            // 令牌可能被轮换、网页身份可能刚补全，必须回写；期间重新登录过就不覆盖新 Cookie。
+            let mut current = self
+                .vault
+                .get(&account_id)
+                .cloned()
+                .unwrap_or_else(|| plan.stored.clone());
+            if current.cookie == plan.stored.cookie {
+                current.access_token = fetched.cred.access_token.clone();
+                current.refresh_token = fetched.cred.refresh_token.clone();
+                current.expires_at = fetched.cred.expires_at;
+                if let Some((name, uid)) = fetched.identity.clone() {
+                    current.web_name = name;
+                    current.web_uid = uid;
+                }
+                if current.access_token != plan.stored.access_token
+                    || current.refresh_token != plan.stored.refresh_token
+                    || current.web_name != plan.stored.web_name
+                    || current.web_uid != plan.stored.web_uid
+                {
+                    self.vault.put(&account_id, current.clone());
+                    let _ = self.vault.flush();
+                }
+            }
+            let mut identity_mismatch = false;
+            if matches!(plan.account.vendor, Vendor::TraeCn | Vendor::QoderCn) {
+                if let Some(msg) = web_identity_note(&current, plan.account.nickname.as_deref()) {
+                    identity_mismatch = true;
+                    note = Some(match note {
+                        Some(n) => format!("{msg}；{n}"),
+                        None => msg,
+                    });
+                }
+            }
+            return self.usage_page_from_rows(
+                plan,
+                official_rows,
+                daily_aggregate,
+                official_ok,
+                stale,
+                note,
+                identity_mismatch,
+            );
+        }
+
+        if cap_usage {
+            note = Some("当前为本机签到记录，官方明细需要先登录网页".into());
+        } else {
+            note = Some("该平台官方明细尚未接入，以下为本机签到记录".into());
+        }
+        let identity_mismatch =
+            matches!(plan.account.vendor, Vendor::TraeCn | Vendor::QoderCn)
+                && web_identity_note(&plan.stored, plan.account.nickname.as_deref()).is_some();
+        self.usage_page_from_rows(
+            plan,
+            official_rows,
+            daily_aggregate,
+            official_ok,
+            stale,
+            note,
+            identity_mismatch,
+        )
+    }
+
+    /// 合并本机签到、排序并切出当前页。
+    fn usage_page_from_rows(
+        &self,
+        plan: UsageDetailPlan,
+        mut official_rows: Vec<UsageItem>,
+        daily_aggregate: bool,
+        official_ok: bool,
+        stale: bool,
+        note: Option<String>,
+        identity_mismatch: bool,
+    ) -> Result<UsagePage> {
+        let account_id = plan.account.id.as_str();
+        let official_days: std::collections::HashSet<String> = official_rows
+            .iter()
+            .filter(|i| i.delta > 0.0)
+            .filter_map(|i| i.at)
+            .map(usage_day_key)
+            .collect();
+        let local = self.local_grant_items(account_id, plan.from, plan.to);
+        official_rows.extend(
+            local
+                .into_iter()
+                .filter(|i| i.at.map(|at| !official_days.contains(&usage_day_key(at))).unwrap_or(true)),
+        );
+        official_rows.sort_by(|a, b| b.at.unwrap_or(0).cmp(&a.at.unwrap_or(0)));
+        let total = official_rows.len();
+        let spent = official_rows
+            .iter()
+            .filter(|i| i.delta < 0.0)
+            .map(|i| -i.delta)
+            .sum();
+        let gained = official_rows
+            .iter()
+            .filter(|i| i.delta > 0.0)
+            .map(|i| i.delta)
+            .sum();
+        let start = ((plan.page as usize - 1) * plan.page_size as usize).min(total);
+        let end = (start + plan.page_size as usize).min(total);
+        Ok(UsagePage {
+            items: official_rows[start..end].to_vec(),
+            total,
+            has_more: end < total,
+            official: official_ok,
+            identity_mismatch,
+            daily_aggregate,
+            spent,
+            gained,
+            note,
+            stale,
+        })
+    }
+
     /// 读取某账号的积分明细。
     ///
     /// 官方明细优先；平台没接入或本次读取失败时退回本机签到记录，
@@ -1253,7 +1608,7 @@ impl Engine {
                     None => {
                         // 强制刷新失败时还有这份旧结果可以兜底。
                         let previous = self.usage_rows.get(&key).cloned();
-                        match self.fetch_usage_rows(&account, &cred, from, to).await {
+                        match Self::fetch_usage_rows(&account, &cred, from, to).await {
                             Ok((mut rows, daily)) => {
                                 // 发放行并入同一份缓存：否则每翻一页都要再请求一次发放接口。
                                 if let Ok(grants) =
@@ -1458,26 +1813,48 @@ impl Engine {
     }
 
     /// 取回区间内全部官方明细行（自动翻页）；同时告诉调用方是否只是每日合计。
+    ///
+    /// 首页按平台允许的最大页大小请求，拿到 `total` 后把剩余页按每批 4 个并发：
+    /// Trae 单页只有 50 条，串行翻 20 页会让首次打开明细等上好几秒。
     async fn fetch_usage_rows(
-        &self,
         account: &Account,
         cred: &Credential,
         from: chrono::NaiveDate,
         to: chrono::NaiveDate,
     ) -> Result<(Vec<UsageItem>, bool)> {
         let provider = provider_for(account.vendor);
-        let mut rows = Vec::new();
-        let mut daily_aggregate = false;
-        let mut page = 1u32;
-        loop {
-            let p = provider.usage_page(account, cred, from, to, page, 200).await?;
-            let more = p.has_more;
-            daily_aggregate |= p.daily_aggregate;
-            rows.extend(p.items);
-            if !more || page >= 20 {
-                break;
+        let page_size = provider.usage_page_size().max(1);
+        let first = provider
+            .usage_page(account, cred, from, to, 1, page_size)
+            .await?;
+        let total = first.total;
+        let mut rows = first.items;
+        let mut daily_aggregate = first.daily_aggregate;
+        let mut has_more = first.has_more;
+        // 平台报了总条数就按它换算页数；没报就一路翻到 `has_more == false`。
+        let pages = if total > rows.len() {
+            ((total + page_size as usize - 1) / page_size as usize).min(20)
+        } else {
+            20
+        };
+        let mut page = 2u32;
+        while has_more && page as usize <= pages {
+            let end = (page + 4).min(pages as u32 + 1);
+            let batch: Vec<u32> = (page..end).collect();
+            let results = futures::future::join_all(
+                batch
+                    .iter()
+                    .map(|p| provider.usage_page(account, cred, from, to, *p, page_size)),
+            )
+            .await;
+            has_more = false;
+            for result in results {
+                let p = result?;
+                daily_aggregate |= p.daily_aggregate;
+                has_more |= p.has_more;
+                rows.extend(p.items);
             }
-            page += 1;
+            page = end;
         }
         Ok((rows, daily_aggregate))
     }
@@ -1616,19 +1993,9 @@ impl Engine {
             }
         }
 
-        let mut rows = Vec::new();
-        let mut page = 1u32;
-        loop {
-            let p = provider
-                .usage_page(&account, &cred, from, to, page, 200)
-                .await?;
-            let more = p.has_more;
-            rows.extend(p.items);
-            if !more || page >= 20 {
-                break;
-            }
-            page += 1;
-        }
+        let mut rows = Self::fetch_usage_rows(&account, &cred, from, to)
+            .await?
+            .0;
         // 发放行与消耗走不同接口：发放失败不能连累已经拿到的消耗数据。
         if let Ok(grants) = provider.usage_grants(&account, &cred, from, to).await {
             rows.extend(grants);
@@ -1744,6 +2111,284 @@ impl Engine {
             }
         }
         did
+    }
+
+    /// 持锁阶段：生成统计补拉任务，不联网。
+    ///
+    /// 只保留「该月有余额采样 / 签到 / 已有非零明细」的月份：用户整月没操作时，
+    /// 平台也没有流水可拉，跳过可以少打很多空请求。
+    pub fn plan_usage_backfill(
+        &mut self,
+        vendor: Option<Vendor>,
+        from: chrono::NaiveDate,
+        to: chrono::NaiveDate,
+    ) -> Vec<BackfillAccountPlan> {
+        use chrono::Datelike;
+
+        let today = chrono::Local::now().date_naive();
+        let to = to.min(today);
+        if to < from {
+            return Vec::new();
+        }
+        let mut ids: Vec<(String, Credential)> = Vec::new();
+        for a in self.accounts.iter() {
+            if vendor.is_some_and(|v| a.vendor != v)
+                || !a.enabled
+                || !self.is_local_executor(a)
+            {
+                continue;
+            }
+            let p = provider_for(a.vendor);
+            if !p.capabilities().usage {
+                continue;
+            }
+            let Some(cred) = self.vault.get(&a.id).cloned() else {
+                continue;
+            };
+            if !p.usage_ready(&cred) {
+                continue;
+            }
+            ids.push((a.id.clone(), cred));
+        }
+        if ids.is_empty() {
+            return Vec::new();
+        }
+
+        // 证据集合：该月有余额采样、签到或已有非零明细，才值得补拉。
+        let mut evidence: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for s in self.store.load_all_snapshots().unwrap_or_default() {
+            if let Some(dt) = ph_core::schedule::local_from_epoch(s.captured_at) {
+                evidence.insert(format!("{}|{}", s.account_id, dt.format("%Y-%m")));
+            }
+        }
+        for e in self.store.load_all_events().unwrap_or_default() {
+            if let Some(dt) = ph_core::schedule::local_from_epoch(e.at) {
+                evidence.insert(format!("{}|{}", e.account_id, dt.format("%Y-%m")));
+            }
+        }
+        let cache = self.store.load_usage_cache().unwrap_or_default();
+        for (id, days) in &cache.days {
+            for (key, day) in days {
+                if day.spent > 0.0 || day.gained > 0.0 {
+                    if let Ok(d) = chrono::NaiveDate::parse_from_str(key, "%Y-%m-%d") {
+                        evidence.insert(format!("{id}|{}", d.format("%Y-%m")));
+                    }
+                }
+            }
+        }
+
+        // 按自然月切段。
+        let mut chunks: Vec<(chrono::NaiveDate, chrono::NaiveDate)> = Vec::new();
+        let mut cursor = from;
+        while cursor <= to {
+            let (ny, nm) = if cursor.month() == 12 {
+                (cursor.year() + 1, 1)
+            } else {
+                (cursor.year(), cursor.month() + 1)
+            };
+            let month_end = chrono::NaiveDate::from_ymd_opt(ny, nm, 1)
+                .map(|d| d - chrono::Duration::days(1))
+                .unwrap_or(to);
+            let end = month_end.min(to);
+            chunks.push((cursor, end));
+            cursor = end + chrono::Duration::days(1);
+        }
+
+        let now = chrono::Local::now().timestamp();
+        let mut out = Vec::new();
+        for (id, cred) in ids {
+            let Some(account) = self.accounts.iter().find(|a| a.id == id).cloned() else {
+                continue;
+            };
+            let mut wanted = Vec::new();
+            for (start, end) in &chunks {
+                if usage_range_covered(&cache, &id, *start, *end) {
+                    continue;
+                }
+                // 失败重试节流：同账号同区间 5 分钟内只试一次。
+                let key = format!("{id}|{start}|{end}");
+                if now - self.usage_backfill_at.get(&key).copied().unwrap_or(0)
+                    < USAGE_BACKFILL_TTL
+                {
+                    continue;
+                }
+                // 只补有数据的月份；当前自然月始终保留（本月的流水还在增长）。
+                let current = start.year() == today.year() && start.month() == today.month();
+                if !current && !evidence.contains(&format!("{id}|{}", start.format("%Y-%m"))) {
+                    continue;
+                }
+                self.usage_backfill_at.insert(key, now);
+                wanted.push((*start, *end));
+            }
+            if !wanted.is_empty() {
+                out.push(BackfillAccountPlan {
+                    account,
+                    cred,
+                    chunks: wanted,
+                });
+            }
+        }
+        out
+    }
+
+    /// 无锁阶段：账号间并发，账号内按段串行（令牌轮换是有状态的）。
+    pub async fn fetch_backfill_batch(
+        plans: &[BackfillAccountPlan],
+    ) -> Vec<BackfillAccountResult> {
+        let tasks = plans.iter().map(|plan| async {
+            let provider = provider_for(plan.account.vendor);
+            let mut cred = plan.cred.clone();
+            let mut chunks = Vec::new();
+            for (from, to) in &plan.chunks {
+                let rows = match Self::fetch_backfill_chunk(
+                    &plan.account,
+                    provider.as_ref(),
+                    &mut cred,
+                    *from,
+                    *to,
+                )
+                .await
+                {
+                    Ok(rows) => Some(rows),
+                    Err(e) => {
+                        tracing::warn!(
+                            account = %plan.account.id,
+                            "官方明细补拉失败（{} ~ {}）：{}",
+                            from.format("%Y-%m-%d"),
+                            to.format("%Y-%m-%d"),
+                            e.user_message()
+                        );
+                        None
+                    }
+                };
+                chunks.push((*from, *to, rows));
+            }
+            BackfillAccountResult {
+                account: plan.account.clone(),
+                cred,
+                chunks,
+            }
+        });
+        futures::future::join_all(tasks).await
+    }
+
+    async fn fetch_backfill_chunk(
+        account: &Account,
+        provider: &dyn Provider,
+        cred: &mut Credential,
+        from: chrono::NaiveDate,
+        to: chrono::NaiveDate,
+    ) -> Result<Vec<UsageItem>> {
+        let cap = provider.capabilities();
+        if cap.token_refresh && refresh_due(cred) {
+            if let Err(e) = provider.refresh(cred).await {
+                if cred.access_token.is_none() {
+                    return Err(e);
+                }
+            }
+        }
+        let (mut rows, _daily) = Self::fetch_usage_rows(account, cred, from, to).await?;
+        // 发放行与消耗走不同接口：发放失败不能连累已经拿到的消耗数据。
+        if let Ok(grants) = provider.usage_grants(account, cred, from, to).await {
+            rows.extend(grants);
+        }
+        Ok(rows)
+    }
+
+    /// 持锁阶段：把补拉结果写回每日汇总缓存。
+    pub fn apply_backfill_account(&mut self, result: BackfillAccountResult) -> bool {
+        let account_id = result.account.id;
+        if let Some(stored) = self.vault.get(&account_id).cloned() {
+            if stored.refresh_token != result.cred.refresh_token
+                || stored.access_token != result.cred.access_token
+            {
+                self.vault.put(&account_id, result.cred.clone());
+                let _ = self.vault.flush();
+            }
+        }
+        let mut cache = self.store.load_usage_cache().unwrap_or_default();
+        let mut applied = false;
+        for (from, to, rows) in result.chunks {
+            let Some(rows) = rows else {
+                continue;
+            };
+            let daily = daily_usage_from_rows(&rows, from, to);
+            let from_key = from.format("%Y-%m-%d").to_string();
+            let to_key = to.format("%Y-%m-%d").to_string();
+            let slot = cache.days.entry(account_id.clone()).or_default();
+            slot.retain(|k, _| k.as_str() < from_key.as_str() || k.as_str() > to_key.as_str());
+            slot.extend(daily);
+            cache
+                .fetched_at
+                .insert(account_id.clone(), chrono::Local::now().timestamp());
+            applied = true;
+        }
+        if applied {
+            if let Err(e) = self.store.save_usage_cache(&cache) {
+                self.store
+                    .log(&format!("官方明细缓存写入失败：{}", e.user_message()));
+                return false;
+            }
+        }
+        applied
+    }
+
+    /// 持锁阶段：生成「刷新近 N 天明细」的任务（自动/手动刷新共用）。
+    pub fn plan_refresh_usage_all(
+        &self,
+        days: i64,
+        ttl_secs: i64,
+    ) -> Vec<BackfillAccountPlan> {
+        let today = chrono::Local::now().date_naive();
+        let yesterday_key = (today - chrono::Duration::days(1))
+            .format("%Y-%m-%d")
+            .to_string();
+        let cache = self.store.load_usage_cache().unwrap_or_default();
+        let now = chrono::Local::now().timestamp();
+        let mut out = Vec::new();
+        let accounts: Vec<Account> = self
+            .accounts
+            .iter()
+            .filter(|a| a.enabled && self.is_local_executor(a))
+            .filter(|a| provider_for(a.vendor).capabilities().usage)
+            .cloned()
+            .collect();
+        for account in accounts {
+            if ttl_secs > 0 {
+                if let Some(t) = cache.fetched_at.get(&account.id) {
+                    if now - *t < ttl_secs {
+                        continue;
+                    }
+                }
+            }
+            let Some(cred) = self.vault.get(&account.id).cloned() else {
+                continue;
+            };
+            let provider = provider_for(account.vendor);
+            if !provider.usage_ready(&cred) {
+                continue;
+            }
+            // 已覆盖到昨天时只补两天，首次才回填整天数。
+            let covered = cache
+                .days
+                .get(&account.id)
+                .map(|m| m.contains_key(&yesterday_key))
+                .unwrap_or(false);
+            let span = if covered { 2 } else { days.clamp(1, 60) };
+            let from = today - chrono::Duration::days(span - 1);
+            out.push(BackfillAccountPlan {
+                account,
+                cred,
+                chunks: vec![(from, today)],
+            });
+        }
+        out
+    }
+
+    /// 清空明细行缓存：余额/明细刚刷新过，旧行已不可信。
+    pub fn clear_usage_rows(&mut self) {
+        self.usage_rows.clear();
+        self.persist_usage_rows();
     }
 
     // ------------------------------------------------------------ 签到
@@ -3212,6 +3857,41 @@ mod tests {
             .await;
         assert!(!did, "没有网页登录态时不该发起补拉");
         assert!(e.store.load_usage_cache().unwrap().days.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plan_usage_backfill_skips_months_without_data() {
+        // 整月没操作时平台也没有流水：只给「有余额采样/签到/已有明细」的月份生成任务。
+        use chrono::Datelike;
+        let dir = tmpdir("usage-backfill-evidence");
+        let mut e = Engine::open(Some(dir.clone())).unwrap();
+        let acc = e
+            .add_account(
+                Vendor::WorkBuddy,
+                "主号",
+                Credential::from_refresh_token("tok-evidence-123456"),
+            )
+            .unwrap();
+        let today = chrono::Local::now().date_naive();
+        let at = |d: chrono::NaiveDate, h: u32| local_epoch(d.and_hms_opt(h, 0, 0).unwrap());
+        let mut snap = ph_core::VendorSnapshot::empty(&acc, at(today, 9));
+        snap.balance = Some(100.0);
+        e.store.append_snapshot(&snap).unwrap();
+
+        let from = chrono::NaiveDate::from_ymd_opt(today.year(), 1, 1).unwrap();
+        let plans = e.plan_usage_backfill(Some(Vendor::WorkBuddy), from, today);
+        assert_eq!(plans.len(), 1, "只给有数据的账号生成任务");
+        let months: Vec<String> = plans[0]
+            .chunks
+            .iter()
+            .map(|(start, _)| start.format("%Y-%m").to_string())
+            .collect();
+        assert_eq!(
+            months,
+            vec![today.format("%Y-%m").to_string()],
+            "只有本月有采样，历史空月不应补拉"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

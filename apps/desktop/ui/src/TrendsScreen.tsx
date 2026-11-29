@@ -129,11 +129,19 @@ export function TrendsScreen({
     loadMonths(false);
   }, [loadMonths]);
 
-  // 后端把缺失的官方明细补齐后会发这条事件：静默重绘，不重置图。
-  const reloadRef = useRef<() => void>(() => {});
-  reloadRef.current = () => {
-    loadDays(true);
-    loadMonths(true);
+  // 后端把缺失的官方明细补齐后会发这条事件：只重绘被它影响到的图。
+  // 事件带平台与区间，避免「补某个平台某一年」时把所有图都重画一遍。
+  type BackfillPayload = { vendor?: string | null; from?: string; to?: string };
+  const reloadRef = useRef<(p?: BackfillPayload) => void>(() => {});
+  reloadRef.current = (p) => {
+    if (p?.vendor && scope && p.vendor !== scope) return;
+    const key = monthKey(cursor.year, cursor.month);
+    const monthFrom = `${key}-01`;
+    const monthTo = `${key}-${pad2(daysInMonth(cursor.year, cursor.month))}`;
+    const coversDay = !p?.from || !p?.to || (p.from <= monthTo && p.to >= monthFrom);
+    if (coversDay) loadDays(true);
+    const payloadYear = p?.from ? Number(p.from.slice(0, 4)) : null;
+    if (payloadYear === null || payloadYear === year) loadMonths(true);
   };
   useEffect(() => {
     let alive = true;
@@ -141,7 +149,9 @@ export function TrendsScreen({
     (async () => {
       try {
         const { listen } = await import("@tauri-apps/api/event");
-        const off = await listen("ph://usage-backfill", () => reloadRef.current());
+        const off = await listen<BackfillPayload>("ph://usage-backfill", (event) =>
+          reloadRef.current(event.payload),
+        );
         if (alive) unlisten = off;
         else off();
       } catch {

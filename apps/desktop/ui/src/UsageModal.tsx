@@ -22,11 +22,14 @@ export function UsageModal({
   account,
   onClose,
   onOpenPage,
+  onRefresh,
 }: {
   account: AccountView;
   onClose: () => void;
   /** 跳到独立明细页（由 App 切页并关掉弹窗） */
   onOpenPage: () => void;
+  /** 与总览「刷新」等价：同时刷新余额与明细 */
+  onRefresh: () => void | Promise<void>;
 }) {
   const [range, setRange] = useState<UsageRange>(() => presetRange("7"));
   const [page, setPage] = useState(1);
@@ -39,6 +42,15 @@ export function UsageModal({
   );
   // 首次打开才显示整块占位；翻页时保留旧列表，避免闪白。
   const firstLoad = loading && data === null;
+  const [refreshingAll, setRefreshingAll] = useState(false);
+  const refreshAll = async () => {
+    setRefreshingAll(true);
+    try {
+      await onRefresh();
+    } finally {
+      setRefreshingAll(false);
+    }
+  };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -129,8 +141,13 @@ export function UsageModal({
         </div>
 
         <div className="modal-actions" style={{ marginTop: 14 }}>
-          <button className="btn" onClick={reload} disabled={loading} title="重新读取明细">
-            {loading ? "读取中…" : "刷新明细"}
+          <button
+            className="btn"
+            onClick={() => void refreshAll()}
+            disabled={refreshingAll}
+            title="刷新积分余额与明细"
+          >
+            {refreshingAll ? "刷新中…" : "刷新"}
           </button>
           <button className="btn" onClick={onOpenPage}>
             查看完整明细 →

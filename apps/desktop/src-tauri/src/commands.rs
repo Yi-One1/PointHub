@@ -434,17 +434,25 @@ pub async fn bootstrap(state: State<'_, SharedState>) -> Result<StateView, Strin
 ///
 /// 远程模式下这一步是「让电脑采样，再把结果拉回来」。
 #[tauri::command]
-pub async fn refresh_all(state: State<'_, SharedState>) -> Result<StateView, String> {
+pub async fn refresh_all(
+    app: AppHandle,
+    state: State<'_, SharedState>,
+) -> Result<StateView, String> {
     // 手动刷新把明细缓存也强制更新一次：用户点了刷新，就该看到最新的消耗。
-    run_refresh_impl(state.inner(), true).await
+    run_refresh_impl(Some(&app), state.inner(), true).await
 }
 
-/// 供命令与后台自动刷新共用的采样执行体（D18）。
-pub async fn run_refresh_inner(state: &SharedState) -> Result<StateView, String> {
-    run_refresh_impl(state, false).await
+/// 供后台自动刷新共用的采样执行体（D18）。
+pub async fn run_refresh_inner(app: &AppHandle) -> Result<StateView, String> {
+    let state = app.state::<SharedState>();
+    run_refresh_impl(Some(app), state.inner(), false).await
 }
 
-async fn run_refresh_impl(state: &SharedState, force_usage: bool) -> Result<StateView, String> {
+async fn run_refresh_impl(
+    app: Option<&AppHandle>,
+    state: &SharedState,
+    force_usage: bool,
+) -> Result<StateView, String> {
     let (settings, local) = {
         let engine = state.engine.lock().await;
         (engine.settings().clone(), build_state(&engine))
@@ -458,13 +466,26 @@ async fn run_refresh_impl(state: &SharedState, force_usage: bool) -> Result<Stat
         }
         return Ok(remote_state(state, settings, local).await);
     }
-    let mut engine = state.engine.lock().await;
-    let (_snaps, _errs) = engine.snapshot_all().await;
-    // 顺带刷新官方明细，让「今日消耗」直接用平台流水，而不是余额反推。
-    // 手动刷新强制更新；自动刷新按 TTL 跳过，避免每次空转。
-    engine
-        .refresh_usage_all(30, if force_usage { 0 } else { 600 })
-        .await;
+    // 采样仍在锁内（每个账号一次余额请求）；明细聚合成任务后在锁外拉取，
+    // 避免用户点刷新时整个界面被网络 IO 卡住。
+    let plans = {
+        let mut engine = state.engine.lock().await;
+        let (_snaps, _errs) = engine.snapshot_all().await;
+        // 余额刚更新，旧明细行不再可信；清掉后明细页会通过事件静默重取。
+        engine.clear_usage_rows();
+        engine.plan_refresh_usage_all(30, if force_usage { 0 } else { 600 })
+    };
+    for batch in plans.chunks(2) {
+        let results = ph_engine::Engine::fetch_backfill_batch(batch).await;
+        let mut engine = state.engine.lock().await;
+        for result in results {
+            engine.apply_backfill_account(result);
+        }
+    }
+    let engine = state.engine.lock().await;
+    if let Some(app) = app {
+        let _ = app.emit("ph://usage-refreshed", ());
+    }
     Ok(build_state(&engine))
 }
 
@@ -537,6 +558,14 @@ pub async fn credit_year_months(
 /// 后台补拉统计所需的官方明细，完成后通知界面重绘。
 ///
 /// 必须异步：统计页要先按缓存秒开，不能等平台接口。
+/// 补拉完成事件：带上平台与区间，界面据此只重绘受影响的图。
+#[derive(Clone, Serialize)]
+struct UsageBackfillEvent {
+    vendor: Option<String>,
+    from: String,
+    to: String,
+}
+
 fn spawn_usage_backfill(
     app: &AppHandle,
     vendor: Option<Vendor>,
@@ -546,12 +575,31 @@ fn spawn_usage_backfill(
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let state = app.state::<SharedState>();
-        let did = {
+        // 持锁只做任务规划；网络请求在锁外，不会卡住统计图与明细页。
+        let plans = {
             let mut engine = state.engine.lock().await;
-            engine.backfill_usage_range(vendor, from, to).await
+            engine.plan_usage_backfill(vendor, from, to)
         };
-        if did {
-            let _ = app.emit("ph://usage-backfill", ());
+        if plans.is_empty() {
+            return;
+        }
+        let mut applied = false;
+        for batch in plans.chunks(2) {
+            let results = ph_engine::Engine::fetch_backfill_batch(batch).await;
+            let mut engine = state.engine.lock().await;
+            for result in results {
+                applied |= engine.apply_backfill_account(result);
+            }
+        }
+        if applied {
+            let _ = app.emit(
+                "ph://usage-backfill",
+                UsageBackfillEvent {
+                    vendor: vendor.map(|v| v.id().to_string()),
+                    from: from.format("%Y-%m-%d").to_string(),
+                    to: to.format("%Y-%m-%d").to_string(),
+                },
+            );
         }
     });
 }
@@ -580,17 +628,25 @@ pub async fn usage_detail(
     if (to - from).num_days() >= 30 {
         return Err("单次最多查看 30 天".into());
     }
+    // 三段式：持锁准备 → 锁外拉取 → 持锁写回。
+    // 切换账号时上一个慢请求不再占着引擎锁，WorkBuddy/Trae 之间可以立即切换。
+    let plan = {
+        let engine = state.engine.lock().await;
+        engine
+            .plan_usage_detail(
+                &account_id,
+                from,
+                to,
+                page.unwrap_or(1),
+                page_size.unwrap_or(10),
+                force.unwrap_or(false),
+            )
+            .map_err(|e| e.user_message())?
+    };
+    let fetched = ph_engine::Engine::fetch_usage_detail(&plan).await;
     let mut engine = state.engine.lock().await;
     engine
-        .usage_detail(
-            &account_id,
-            from,
-            to,
-            page.unwrap_or(1),
-            page_size.unwrap_or(10),
-            force.unwrap_or(false),
-        )
-        .await
+        .apply_usage_detail(plan, fetched)
         .map_err(|e| e.user_message())
 }
 

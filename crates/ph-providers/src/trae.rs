@@ -427,6 +427,10 @@ impl Provider for TraeCnProvider {
     ///
     /// 实测约定：时间用**秒**；不能带 `usage_type`；`page_size` 最大 50。
     /// 超过 50 会返回 9004「订单参数不正确」，看起来像登录问题，其实是分页参数。
+    fn usage_page_size(&self) -> u32 {
+        USAGE_MAX_PAGE
+    }
+
     async fn usage_page(
         &self,
         _account: &Account,

@@ -162,6 +162,31 @@ export function useUsage(
     [accountId, range.from, range.to, page, pageSize],
   );
 
+  // 手动/自动刷新余额后，后端会清掉明细行缓存并广播：静默重取当前区间。
+  // 这样两个「刷新」按钮与自动刷新都能让明细跟着更新，不需要再各自加定时器。
+  const refreshRef = useRef<() => void>(() => {});
+  refreshRef.current = () => {
+    void load(false, true);
+  };
+  useEffect(() => {
+    let alive = true;
+    let unlisten: (() => void) | undefined;
+    (async () => {
+      try {
+        const { listen } = await import("@tauri-apps/api/event");
+        const off = await listen("ph://usage-refreshed", () => refreshRef.current());
+        if (alive) unlisten = off;
+        else off();
+      } catch {
+        /* 浏览器预览时没有 tauri 事件 */
+      }
+    })();
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, []);
+
   useEffect(() => {
     if (!accountId) {
       setData(null);

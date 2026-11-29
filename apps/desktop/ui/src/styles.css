@@ -523,7 +523,7 @@ html[data-theme="dark"] .vicon {
 /* 账号行：列宽固定，保证多平台对齐后数字是一竖排 */
 .arow {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 104px 96px 156px;
+  grid-template-columns: minmax(0, 1fr) 104px 96px 208px;
   align-items: center;
   gap: 14px;
   padding: 10px 16px;
@@ -620,6 +620,8 @@ html[data-theme="dark"] .vicon {
   align-items: center;
   gap: 6px;
   justify-content: flex-end;
+  /* 窄窗下按钮组会换行；盲盒比旅行多一个入口，不能靠单行硬塞 */
+  flex-wrap: wrap;
 }
 
 .go {
@@ -1967,8 +1969,10 @@ html[data-window="ball"] body {
     grid-column: 1;
   }
 
+  /* 四个操作在 92px 里塞不下：整行铺开，按钮从左排到右 */
   .tf {
-    grid-column: 2;
+    grid-column: 1 / -1;
+    justify-content: flex-start;
   }
 
   /* 16px 是分界线：小于它，WebView 聚焦输入框时会自动放大页面 */

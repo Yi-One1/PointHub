@@ -9,9 +9,10 @@
 //! UI 只调这里的方法，不直接碰 vault / providers / store。
 
 use ph_core::{
-    Account, AccountSchedule, ActivityEvent, CheckinOutcome, CheckinStatus, Credential, DeviceInfo,
-    Error, MergeReport, Result, Settings, SyncPayload, Tombstone, TravelSnapshot, UsageDay,
-    UsageItem, UsagePage, Vendor, VendorSnapshot, SYNC_PROTOCOL,
+    Account, AccountSchedule, ActivityEvent, BlindBoxOutcome, BuddyQuota, CheckinOutcome,
+    CheckinStatus, Credential, DeviceInfo, Error, MergeReport, Result, Settings, SyncPayload,
+    Tombstone, TravelSnapshot, UsageDay, UsageItem, UsagePage, Vendor, VendorSnapshot,
+    SYNC_PROTOCOL,
 };
 use ph_providers::{provider_for, Provider, TravelAction};
 use ph_store::Store;
@@ -2747,7 +2748,81 @@ impl Engine {
         result
     }
 
-    // ------------------------------------------------------------ 汇总
+    /// 查某账号的能量盲盒额度（当前能量、单次成本、还能开几次）。
+    ///
+    /// 与旅行同一条凭据链路：先刷新令牌，再把轮换后的新令牌写回保险库，
+    /// 否则下一次请求会拿着旧令牌失败。
+    pub async fn blindbox_quota(&mut self, account_id: &str) -> Result<BuddyQuota> {
+        let account = self
+            .accounts
+            .iter()
+            .find(|a| a.id == account_id)
+            .cloned()
+            .ok_or_else(|| Error::NotFound(format!("账号 {account_id}")))?;
+        if !self.is_local_executor(&account) {
+            return Err(Error::Unsupported(format!(
+                "账号「{}」由另一台设备执行，本机不开盲盒",
+                account.label
+            )));
+        }
+        if !account.vendor.has_travel() {
+            return Err(Error::Unsupported(format!(
+                "{} 没有能量盲盒",
+                account.vendor.display()
+            )));
+        }
+        let mut cred = self
+            .vault
+            .get(account_id)
+            .cloned()
+            .ok_or_else(|| Error::Auth("该账号还没有导入凭据".into()))?;
+        let provider = provider_for(account.vendor);
+        let _ = provider.refresh(&mut cred).await;
+        let result = provider.buddy_quota(&account, &cred).await;
+        self.vault.put(account_id, cred);
+        self.vault.flush()?;
+        result
+    }
+
+    /// 开一次能量盲盒，并把结果记进最近活动。
+    pub async fn open_blindbox(&mut self, account_id: &str) -> Result<BlindBoxOutcome> {
+        let account = self
+            .accounts
+            .iter()
+            .find(|a| a.id == account_id)
+            .cloned()
+            .ok_or_else(|| Error::NotFound(format!("账号 {account_id}")))?;
+        if !self.is_local_executor(&account) {
+            return Err(Error::Unsupported(format!(
+                "账号「{}」由另一台设备执行，本机不开盲盒",
+                account.label
+            )));
+        }
+        if !account.vendor.has_travel() {
+            return Err(Error::Unsupported(format!(
+                "{} 没有能量盲盒",
+                account.vendor.display()
+            )));
+        }
+        let mut cred = self
+            .vault
+            .get(account_id)
+            .cloned()
+            .ok_or_else(|| Error::Auth("该账号还没有导入凭据".into()))?;
+        let provider = provider_for(account.vendor);
+        let _ = provider.refresh(&mut cred).await;
+        let result = provider.open_blindbox(&account, &cred, 1).await;
+        self.vault.put(account_id, cred);
+        self.vault.flush()?;
+        if let Ok(out) = &result {
+            let _ = self.store.append_event(&ActivityEvent::blindbox(
+                &account,
+                chrono::Local::now().timestamp(),
+                out.summary(),
+            ));
+        }
+        result
+    }
 
     pub fn aggregate(&self) -> Aggregate {
         let latest = self.store.latest_by_account().unwrap_or_default();
@@ -5714,6 +5789,25 @@ mod tests {
         // 没有网页 id 时不下结论
         cred.web_uid = None;
         assert!(web_identity_note(&cred, Some("Bob")).is_none());
+    }
+
+    #[tokio::test]
+    async fn blindbox_rejects_vendors_without_energy() {
+        // 非 WorkBuddy 平台直接拒绝，不发网络请求、也不碰凭据。
+        let dir = tmpdir("blindbox-vendor");
+        let mut e = Engine::open(Some(dir.clone())).unwrap();
+        let acc = e
+            .add_account(
+                Vendor::TraeCn,
+                "毅One",
+                Credential::from_refresh_token("tok-blindbox"),
+            )
+            .unwrap();
+        let err = e.blindbox_quota(&acc.id).await.unwrap_err();
+        assert!(err.user_message().contains("没有能量盲盒"));
+        let err = e.open_blindbox(&acc.id).await.unwrap_err();
+        assert!(err.user_message().contains("没有能量盲盒"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
 }

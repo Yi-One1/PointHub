@@ -20,8 +20,8 @@ pub mod workbuddy;
 
 use async_trait::async_trait;
 use ph_core::{
-    Account, CheckinOutcome, Credential, Result, TravelSnapshot, UsageItem, UsagePage, Vendor,
-    VendorSnapshot,
+    Account, BlindBoxOutcome, BuddyQuota, CheckinOutcome, Credential, Result, TravelSnapshot,
+    UsageItem, UsagePage, Vendor, VendorSnapshot,
 };
 
 /// 派猫猫旅行的动作选择。
@@ -149,6 +149,27 @@ pub trait Provider: Send + Sync {
     ) -> Result<TravelSnapshot> {
         Err(ph_core::Error::Unsupported(
             "该平台没有附加活动".to_string(),
+        ))
+    }
+
+    /// 成长中心能量盲盒的额度（当前能量、单次成本、可开次数）。
+    ///
+    /// 默认没有这个能力；WorkBuddy 走成长中心接口。
+    async fn buddy_quota(&self, _account: &Account, _cred: &Credential) -> Result<BuddyQuota> {
+        Err(ph_core::Error::Unsupported(
+            "该平台没有能量盲盒".to_string(),
+        ))
+    }
+
+    /// 开启一次能量盲盒。
+    async fn open_blindbox(
+        &self,
+        _account: &Account,
+        _cred: &Credential,
+        _count: u32,
+    ) -> Result<BlindBoxOutcome> {
+        Err(ph_core::Error::Unsupported(
+            "该平台没有能量盲盒".to_string(),
         ))
     }
 }

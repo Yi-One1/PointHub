@@ -229,6 +229,8 @@ powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1 -Installer
 **`dist/` 里的文件视为已交付的历史版本，脚本不覆盖、不删除。** 要再出一版，
 先按语义化版本升 `Cargo.toml` 里 `[workspace.package] version`，再跑脚本；
 版本号没变会直接报错退出——逼你先想清楚这次该升哪一位。
+确实要同版本重打（代码没变、只是包有问题）时加 `-Replace`：旧包移到
+`dist\_superseded\`，不删除，可与新包逐字节比对。
 
 **实测（本机 Windows 11 / WebView2 158）**
 
@@ -297,7 +299,7 @@ phctl plan                                    # 每个账号下次执行时间
 - [x] 积分与明细自动刷新：主窗口可见时按 5/10/30 分钟同时刷新余额与明细，可关闭（默认 10 分钟）
 - [x] 双端同步（账号 / 快照 / 历史 / 活动，凭据不跨设备）
 - [x] Android 17 真机可连（targetSdk 36，绕开本地网络保护）
-- [x] 代码已推 GitHub（`master`，见 `progress.md`）
+- [x] 代码已推 GitHub（`main`，见 `progress.md`）
 - [x] 本机导入（WorkBuddy / Trae CN / Qoder CN 客户端登录态，仅 Windows）与账号去重
 - [x] Trae CN / Qoder CN 真实签到与余额（2026-11-26 实机验证）
 - [x] Trae CN / Qoder CN 浏览器授权与令牌续期（设备密钥签名 / 设备码轮询）

@@ -58,6 +58,17 @@ rm -rf apps/desktop/src-tauri/target/debug/incremental
 
 ## 产物不覆盖（版本号规则）
 
+`dist/` 里已出的包视为交付历史，脚本默认拒绝覆盖，逼你先想清楚这次该升哪一位。
+
+**同版本重打**（只在「包本身有问题、代码没变」时用）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1 -Installer -Replace
+```
+
+`-Replace` 不会删旧文件，而是把它移到 `dist\_superseded\<原名>.<时间戳>.bak`，
+再放新构建；事后可比对新旧字节数差多少，判断到底是「重打」还是「改过代码」。
+
 `dist/` 里放的是**已交付的历史版本**，不是工作区。构建脚本的规矩：
 
 - 目标文件已存在 → **直接报错退出**，不覆盖、不删除

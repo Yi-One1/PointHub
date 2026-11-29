@@ -4,7 +4,7 @@
 > `docs/SPEC.md`、`DECISIONS.md`。最后更新：2026-11-29，当前版本 **v0.18.0**。
 > 测试基线：Rust workspace **194** / 前端 **149**（桌面端 23 项）。
 
-仓库：`https://github.com/Yi-One1/PointHub`（`master`）
+仓库：`https://github.com/Yi-One1/PointHub`（`main`，2026-11-29 由 `master` 改名）
 最新发布：<https://github.com/Yi-One1/PointHub/releases/tag/v0.18.0>
 
 ---
@@ -116,9 +116,9 @@
   `PointHub_v0.18.0.exe`、`PointHub_v0.18.0_Setup.exe` 与 `PointHub_v0.18.0.apk`。
 - 0.17.0 收尾：`2ba8f9d`，tag `v0.17.0`。
 - 网络备注：`github.com` 偶发解析到不可达 IP；`api.github.com` 通常仍可用。
-- 2026-11-29 17:50 复核：`git fetch` / `ls-remote` 均被代理挡回 `502`，Release 资产
-  未能在本地核实；本地 `origin/master` 引用停在当日 00:52（v0.16.0 时代），
-  领先 62 个提交——**引用可能过期，不能据此判断是否已推**。
+- 2026-11-29 17:50 复核：`git fetch` / `ls-remote` 均被代理挡回 `502`；17:58 复测连通，
+  远端 `HEAD = c12d7a2`，与本地同步。此前「领先 62 个提交」是本地 `origin/master`
+  引用过期造成的误判，不是未推送。
 
 ### 文档校订（2026-11-29，只改文档与注释，不动逻辑）
 
@@ -127,6 +127,23 @@
 - 产物命名规则写清：本地交付名带中文前缀，Release 用逐字节相同的 ASCII 副本。
 - 补记前端测试的 Python + Pillow 前置条件（缺它表现为 146/149）。
 - `qoder.rs` 顶部注释从「本版不做刷新」改为实际的 deviceToken/refresh 续期。
+
+### 0.18.0 构件重打（2026-11-29 18:04）
+
+用户反馈「发布包的 exe 与预览打开的不是同一个，怀疑打了旧版」，按源码重打并覆盖同名资产。
+
+- 重打命令：`scripts\build-windows.ps1 -Installer -Replace`（新增 `-Replace`：旧包移到
+  `dist\_superseded\`，不删除）。源码 `c12d7a2`，工作区无代码改动。
+- 产物：便携 `积分枢纽PointHub_v0.18.0.exe` 5,989,376 字节（sha256 `de842236…af406b`）；
+  安装包 `_Setup.exe` 2,492,061 字节（sha256 `9bf15f85…c3db`）。Release 资产已覆盖，
+  APK 未动（9,266,480，digest 未变）。
+- **与上一版对比：逐字节只差 47 字节**（PE 头 `0xF0/0xF1` 时间戳 + 一处构建 ID 区），
+  代码一致——上一版发布包没有打旧代码。
+- 差异的真实来源是**数据目录**：预览用 `dist\data`（4 个账号），安装版用
+  `D:\APP\积分枢纽PointHub\PointHub\data`（6 个账号）。另外 `locate::resolve` 先读
+  `%LOCALAPPDATA%\PointHub\location.json` 指针（本机当前没有），有指针时便携包也会用指针目录。
+- 分支：`master` → `main`（本地改名、推送、GitHub 默认分支切换、删除远端 master 均已完成；
+  远端现只有 `main`）。
 
 ### 路径与命令
 

@@ -40,6 +40,9 @@
 - Windows 便携版 `积分枢纽PointHub_v0.18.0.exe`（5.71 MB）、NSIS 安装版 `_Setup.exe`（2.38 MB）。
 - Android arm64 `积分枢纽PointHub_v0.18.0.apk`（8.8 MB，versionName 0.18.0 / versionCode 18000，
   debug 签名）。
+- 2026-11-29 18:04 按源码 `c12d7a2` 重打 Windows 两个包并覆盖同名资产（APK 未变）：
+  便携 sha256 `de842236…af406b`、安装包 `9bf15f85…c3db`。与上一版逐字节仅差 47 字节
+  （PE 时间戳与构建 ID），代码一致；旧包保留在 `dist\_superseded\`。
 
 ## [0.17.0] - 2026-11-29
 

@@ -27,7 +27,11 @@
 param(
     [switch]$Installer,
     [switch]$InstallerOnly,
-    [switch]$SkipTests
+    [switch]$SkipTests,
+    # Same-version re-cut. Off by default: dist\ is released history and must not
+    # be silently replaced. With -Replace the existing files are moved to
+    # dist\_superseded\ (never deleted), then the fresh build takes their place.
+    [switch]$Replace
 )
 
 $ErrorActionPreference = "Stop"
@@ -105,6 +109,16 @@ if ($LASTEXITCODE -ne 0) { throw "Rust build failed" }
 $distDir = Join-Path $root "dist"
 New-Item -ItemType Directory -Force -Path $distDir | Out-Null
 
+# -Replace keeps the old artifact instead of destroying it: dist\_superseded\.
+function Move-Aside([string]$path) {
+    $dir = Join-Path $distDir "_superseded"
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
+    $dest = Join-Path $dir ("{0}.{1}.bak" -f (Split-Path $path -Leaf), $stamp)
+    Move-Item -LiteralPath $path -Destination $dest
+    Write-Host "  moved aside: $dest" -ForegroundColor DarkYellow
+}
+
 $srcExe = Join-Path $root "apps/desktop/src-tauri/target/release/pointhub.exe"
 if (-not (Test-Path $srcExe)) { throw "Build output not found: $srcExe" }
 
@@ -114,6 +128,7 @@ if ($InstallerOnly) {
 } else {
 # dist holds shipped history: never overwrite, never delete.
 if (Test-Path $portable) {
+    if (-not $Replace) {
     throw @"
 Refusing to overwrite an existing artifact:
   $portable
@@ -121,7 +136,12 @@ Refusing to overwrite an existing artifact:
 Files under dist\ are treated as released history and must not be replaced.
 Bump the version first (Cargo.toml -> [workspace.package] version), then rebuild:
   before 1.0.0: new feature = +MINOR, bug fix = +PATCH, breaking change = +MINOR
+
+Re-cutting the same version on purpose? Pass -Replace (old file moves to
+dist\_superseded\, it is not deleted).
 "@
+    }
+    Move-Aside $portable
 }
 Copy-Item $srcExe $portable
 $sizeMb = [math]::Round((Get-Item $portable).Length / 1MB, 1)
@@ -141,7 +161,10 @@ if ($Installer -or $InstallerOnly) {
     if (-not $setup) { throw "NSIS installer not found" }
     $destSetup = Join-Path $distDir "${baseName}_Setup.exe"
     if (Test-Path $destSetup) {
-        throw "Refusing to overwrite an existing installer: $destSetup (bump the version first)"
+        if (-not $Replace) {
+            throw "Refusing to overwrite an existing installer: $destSetup (bump the version first, or pass -Replace)"
+        }
+        Move-Aside $destSetup
     }
     Copy-Item $setup.FullName $destSetup
     Write-Host "  installer: $destSetup" -ForegroundColor Green

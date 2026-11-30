@@ -19,10 +19,10 @@
         "minWidth": 940,
         "minHeight": 620,
         "resizable": true,
+        "decorations": false,
         "center": true,
         "visible": true,
-        "theme": null,
-        "titleBarStyle": "Visible"
+        "theme": null
       }
     ],
     "security": {

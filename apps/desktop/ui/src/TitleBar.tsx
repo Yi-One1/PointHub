@@ -1,0 +1,107 @@
+import { useEffect, useState } from "react";
+
+/// 是否运行在 Tauri 里。纯浏览器预览没有窗口 API，按钮要藏起来而不是变成死按钮。
+function inTauri(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+/// 自绘标题栏：拖拽区 + 最小化 / 最大化 / 关闭。
+///
+/// 主窗口已关闭系统边框（`decorations: false`），这一条同时承担窗口拖动与按钮；
+/// 颜色全部取自主题变量，切换深浅色时与界面一起变化。
+export function TitleBar({ title }: { title: string }) {
+  const tauri = inTauri();
+  const [maximized, setMaximized] = useState(false);
+
+  useEffect(() => {
+    if (!tauri) return;
+    let alive = true;
+    let unlisten: (() => void) | undefined;
+    (async () => {
+      try {
+        const { getCurrentWindow } = await import("@tauri-apps/api/window");
+        const win = getCurrentWindow();
+        const sync = async () => {
+          try {
+            const m = await win.isMaximized();
+            if (alive) setMaximized(m);
+          } catch {
+            /* 移动端没有最大化概念 */
+          }
+        };
+        await sync();
+        const un = await win.onResized(() => void sync());
+        if (alive) unlisten = un;
+        else un();
+      } catch {
+        /* 没有窗口 API 时保持普通标题栏 */
+      }
+    })();
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, [tauri]);
+
+  const act = async (action: "minimize" | "toggleMaximize" | "close") => {
+    if (!tauri) return;
+    try {
+      const { getCurrentWindow } = await import("@tauri-apps/api/window");
+      const win = getCurrentWindow();
+      if (action === "minimize") await win.minimize();
+      else if (action === "toggleMaximize") await win.toggleMaximize();
+      else await win.close();
+    } catch {
+      /* 窗口操作失败不打扰用户 */
+    }
+  };
+
+  return (
+    <header className="titlebar">
+      <div className="tb-drag" data-tauri-drag-region>
+        <span className="tb-title">{title}</span>
+      </div>
+      {tauri && (
+        <div className="tb-controls">
+          <button
+            className="tb-btn"
+            title="最小化"
+            aria-label="最小化"
+            onClick={() => void act("minimize")}
+          >
+            <svg viewBox="0 0 10 10" aria-hidden="true">
+              <path d="M2 5h6" />
+            </svg>
+          </button>
+          <button
+            className="tb-btn"
+            title={maximized ? "还原" : "最大化"}
+            aria-label={maximized ? "还原" : "最大化"}
+            onClick={() => void act("toggleMaximize")}
+          >
+            {maximized ? (
+              <svg viewBox="0 0 10 10" aria-hidden="true">
+                <path d="M3.2 3.2h3.6v3.6H3.2z" />
+                <path d="M3.2 3.2V1.9h3.6v1.3M6.8 6.8v1.3H3.2V6.8" />
+              </svg>
+            ) : (
+              <svg viewBox="0 0 10 10" aria-hidden="true">
+                <path d="M2.2 2.2h5.6v5.6H2.2z" />
+              </svg>
+            )}
+          </button>
+          <button
+            className="tb-btn close"
+            title="关闭"
+            aria-label="关闭"
+            onClick={() => void act("close")}
+          >
+            <svg viewBox="0 0 10 10" aria-hidden="true">
+              <path d="M2.5 2.5l5 5M7.5 2.5l-5 5" />
+            </svg>
+          </button>
+        </div>
+      )}
+    </header>
+  );
+}

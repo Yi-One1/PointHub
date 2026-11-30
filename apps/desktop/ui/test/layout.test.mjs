@@ -15,8 +15,13 @@ import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const UI_DIR = path.resolve(HERE, "..");
-const APP = readFileSync(path.join(UI_DIR, "src", "App.tsx"), "utf8");
-const CSS = readFileSync(path.join(UI_DIR, "src", "styles.css"), "utf8");
+const SRC = path.join(UI_DIR, "src");
+const TAURI_DIR = path.resolve(UI_DIR, "..", "src-tauri");
+const APP = readFileSync(path.join(SRC, "App.tsx"), "utf8");
+const CSS = readFileSync(path.join(SRC, "styles.css"), "utf8");
+const TITLEBAR = readFileSync(path.join(SRC, "TitleBar.tsx"), "utf8");
+const CONF = JSON.parse(readFileSync(path.join(TAURI_DIR, "tauri.conf.json"), "utf8"));
+const CAPS = readFileSync(path.join(TAURI_DIR, "capabilities", "default.json"), "utf8");
 
 /// 取出某个选择器的规则体（第一个匹配）
 function rule(selector) {
@@ -63,4 +68,41 @@ test("启动加载页只显示一个品牌图标：亮/暗两版按主题互斥"
   assert.match(CSS, /\.boot-mark\.mark-dark\s*\{\s*display:\s*none;/);
   assert.match(CSS, /html\[data-theme="dark"\]\s*\.boot-mark\.mark-light\s*\{\s*display:\s*none;/);
   assert.match(CSS, /html\[data-theme="dark"\]\s*\.boot-mark\.mark-dark\s*\{\s*display:\s*block;/);
+});
+
+test("自绘标题栏：主窗口去掉系统边框，按钮齐全", () => {
+  const main = CONF.app.windows.find((w) => w.label === "main");
+  assert.ok(main, "缺少 main 窗口");
+  assert.equal(main.decorations, false, "主窗口应关闭系统边框");
+  assert.ok(!("titleBarStyle" in main), "titleBarStyle 只对 macOS 生效，已由自绘标题栏取代");
+
+  assert.equal(
+    (APP.match(/<TitleBar title="积分枢纽 PointHub" \/>/g) ?? []).length,
+    2,
+    "加载页与主界面都要有标题栏，否则启动阶段窗口无法拖动",
+  );
+  assert.ok(APP.includes('className="shell"'), "标题栏与内容应包在 .shell 里");
+  assert.ok(TITLEBAR.includes("data-tauri-drag-region"), "拖拽区缺少 data-tauri-drag-region");
+  for (const api of ["minimize", "toggleMaximize", "close"]) {
+    assert.ok(TITLEBAR.includes(`"${api}"`), `标题栏缺少 ${api}`);
+  }
+  assert.ok(TITLEBAR.includes("@tauri-apps/api/window"));
+  // 纯浏览器预览没有窗口 API：按钮必须隐藏，不能留死按钮。
+  assert.ok(TITLEBAR.includes("__TAURI_INTERNALS__"));
+});
+
+test("标题栏颜色取自主题变量，窄屏隐藏", () => {
+  assert.match(rule(".titlebar"), /background:\s*var\(--surface\);/);
+  assert.match(rule(".titlebar"), /border-bottom:\s*1px solid var\(--line\);/);
+  assert.match(rule(".tb-btn.close:hover"), /background:\s*#e81123;/);
+  assert.match(CSS, /@media \(max-width: 760px\)[\s\S]*?\.titlebar \{\s*display: none;/);
+  // 内容区不能再撑满 100vh，否则标题栏会把它顶出窗口。
+  assert.match(rule(".app"), /height:\s*100%;/);
+});
+
+test("窗口按钮的权限已声明", () => {
+  assert.ok(CAPS.includes("core:window:allow-toggle-maximize"));
+  assert.ok(CAPS.includes("core:window:allow-is-maximized"));
+  assert.ok(CAPS.includes("core:window:allow-minimize"));
+  assert.ok(CAPS.includes("core:window:allow-close"));
 });

@@ -7,6 +7,7 @@ import { PointsIcon } from "./PointsIcon";
 import { VendorIcon } from "./VendorIcon";
 import { IconAccounts, IconGear, IconOverview, IconTrend } from "./icons";
 import SettingsScreen from "./SettingsScreen";
+import { TitleBar } from "./TitleBar";
 import { TrendModal } from "./TrendModal";
 import { TrendsScreen } from "./TrendsScreen";
 import { TrendChart, TrendLegend, dayTrendPoints, useTrendVisible, type TrendPoint } from "./TrendChart";
@@ -313,10 +314,13 @@ export default function App() {
 
   if (!view) {
     return (
-      <div className="boot">
-        <img className="boot-mark mark-light" src={BRAND_MARK} alt="" />
-        <img className="boot-mark mark-dark" src={BRAND_MARK_DARK} alt="" />
-        <div>正在读取账号数据…</div>
+      <div className="shell">
+        <TitleBar title="积分枢纽 PointHub" />
+        <div className="boot">
+          <img className="boot-mark mark-light" src={BRAND_MARK} alt="" />
+          <img className="boot-mark mark-dark" src={BRAND_MARK_DARK} alt="" />
+          <div>正在读取账号数据…</div>
+        </div>
       </div>
     );
   }
@@ -327,8 +331,10 @@ export default function App() {
     : null;
 
   return (
-    <div className="app">
-      <aside className="rail">
+    <div className="shell">
+      <TitleBar title="积分枢纽 PointHub" />
+      <div className="app">
+        <aside className="rail">
         <div className="brand">
           <img className="mark mark-light" src={BRAND_MARK} alt="" aria-hidden />
           <img className="mark mark-dark" src={BRAND_MARK_DARK} alt="" aria-hidden />
@@ -492,6 +498,7 @@ export default function App() {
             {t.text}
           </div>
         ))}
+      </div>
       </div>
     </div>
   );

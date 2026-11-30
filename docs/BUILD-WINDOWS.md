@@ -88,7 +88,7 @@ powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1 -Installer -R
 
 ## 不打包也能验收：`1. 一键启动预览.bat`
 
-项目根目录下双击即可。`.bat` 只是 6 行壳，真正逻辑在 `scripts/preview.ps1`。
+项目根目录下双击即可。`.bat` 只是几行壳，真正逻辑在 `scripts/preview.ps1`。
 
 它按**文件时间**决定编不编，不是每次都全跑：
 
@@ -101,7 +101,11 @@ powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1 -Installer -R
 为什么改界面也要重编 Rust：Tauri 在前端产物在**编译期嵌入可执行文件**，
 不是运行时读目录。
 
-- **不产出发布包**，看的是当前源码；预览数据写在 `dist\data`，与正式版隔离
+- **不产出发布包**，看的是当前源码
+- 默认带 `-CloneData`：从注册表找到已安装版本，把它的 `data` 复制到
+  `dist\preview-clone\data` 再运行，安装目录只读不写；副本会复用，
+  加 `-Refresh` 才会重新克隆
+- 没有安装版时退回项目内 `dist\data`；也可 `-DataDir <目录>` 指定来源
 - 那个黑窗口是日志窗口，**关掉窗口 = 退出程序**
 
 ## 脚本文件必须是纯 ASCII（或带 BOM）

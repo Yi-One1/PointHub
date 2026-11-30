@@ -140,6 +140,9 @@ release 构建成功后会自动复制到 `dist\积分枢纽PointHub_v<版本>.a
 
 ## 最近一次构建
 
+> 0.19.0 只发了 Windows 包，**未重打安卓包**；界面改动与桌面共用同一份前端资源，
+> 会在下次出安卓包时一并带上。下面最近一包仍是 0.18.1。
+
 - 2026-11-29，`dist\积分枢纽PointHub_v0.18.1.apk`，**9.26 MB**
   （release / arm64-v8a / versionName 0.18.1 / versionCode 18001 / targetSdk 36 /
   debug keystore 签名 / `aapt` 校验 versionName 与 versionCode 通过 /

@@ -124,7 +124,8 @@ VendorSnapshot     一次采样
 | 续期 | `POST /api/v1/deviceToken/refresh` | `Bearer` |
 | 身份 | `GET /api/v1/userinfo` | `Bearer` |
 
-坑：签到是**活动制**，不在窗口内返回空列表，按「无活动资格」处理，不重试不告警；
+坑：签到是**活动制**，活动列表为空按「无签到活动」处理（`checkin_available=false`），
+不重试不告警；不在窗口内则为「待签到」，同样不报错、不计入失败。
 令牌不透明，身份只能问 userinfo。续期需要保存返回的 `refresh_token_id`。
 
 ---
@@ -188,10 +189,10 @@ VendorSnapshot     一次采样
 
 ---
 
-## 六、验收状态（截至 v0.21.0）
+## 六、验收状态（截至 v0.21.1）
 
-- [x] 当前基线：`cargo test --workspace` 226 项（另 2 条 perf 探针 `#[ignore]`）、
-      桌面端 25 项、前端 224 项全绿；`tsc --noEmit` 与 `vite build` 通过（2026-12-01 复跑确认）
+- [x] 当前基线：`cargo test --workspace` 233 项（另 2 条 perf 探针 `#[ignore]`）、
+      桌面端 25 项、前端 231 项全绿；`tsc --noEmit` 与 `vite build` 通过（2026-12-01 复跑确认）
 - [x] 前端 `tsc --noEmit` 零错误，`vite build` 成功
 - [x] 桌面端启动、数据目录可创建、CLI 全链路闭环
 - [x] WorkBuddy 真实账号端到端：签到、余额、旅行均跑通
@@ -277,6 +278,12 @@ VendorSnapshot     一次采样
       平台改为带图标的共享下拉（`PlatformSelect`）、月份弹层可直接换年、两页筛选框同宽；
       存储层改为尾部反向分块读；workspace 226 / 桌面端 25 / 前端 224 通过。
 
+- [x] 0.21.1：积分明细行 ID 唯一化并按账号隔离（切号不再串行、每页恢复 10 条）；
+      总览状态语义修正（Trae `1001` 判为凭据失效、Qoder 窗口外显示「待签到」、
+      无签到活动时暂停自动尝试，D41）；Trae 本机导入增加切号提醒；状态文案统一为
+      「已签到 / 签到失败」并删除「未开始」（8 种状态）；
+      workspace 233 / 桌面端 25 / 前端 231 通过。
+
 ---
 
 ## 七、下一步（按优先级）
@@ -284,7 +291,7 @@ VendorSnapshot     一次采样
 1. **Windows 静默自替换**：需接 Tauri updater 签名链，暂不做（D08）。
 2. **WorkBuddy 历史套餐期精确补发**：接口只返回最近一期剩余 / 已用，历史期按全额近似；
    接口能力允许时再接入。
-3. 安卓 0.21.0 尚未出包（本次只发 Windows）；维护前先看 `progress.md` 与 `DECISIONS.md`。
+3. 安卓 0.21.1 尚未出包（本次只发 Windows）；维护前先看 `progress.md` 与 `DECISIONS.md`。
 
 > Qoder CN 官方明细已收口（原列为待办）：令牌即可读 `credits-heatmap` 每日消耗合计；
 > 网页登录后经 Cookie + CSRF 读按对话流水与官方发放；无网页登录态时获得记录由本机签到补齐。

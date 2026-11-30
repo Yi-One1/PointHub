@@ -441,7 +441,7 @@ html[data-theme="dark"] .btn.primary {
 
 .kpis {
   display: grid;
-  /* 五张卡：总额 / 今日新增 / 今日消耗 / 本月领取 / 今日已签。
+  /* 五张卡：总额 / 今日新增 / 今日消耗 / 本月领取 / 已签到。
      每列都能被压缩到 0，避免长数字把整行撑出横向滚动。 */
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 12px;

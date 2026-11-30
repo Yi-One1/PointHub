@@ -1368,7 +1368,7 @@ pub async fn local_import(
         .map(|b| b.to_string())
         .unwrap_or_else(|| "未知".into());
     let done = match snap.checked_in_today {
-        Some(true) => "，今日已签",
+        Some(true) => "，已签到",
         Some(false) => "，今日待签",
         None => "",
     };
@@ -1495,7 +1495,7 @@ pub async fn import_credential(
                     .map(|b| b.to_string())
                     .unwrap_or_else(|| "未知".into());
                 let done = match s.checked_in_today {
-                    Some(true) => "，今日已签",
+                    Some(true) => "，已签到",
                     Some(false) => "，今日待签",
                     None => "",
                 };

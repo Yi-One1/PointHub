@@ -219,7 +219,7 @@ export default function Ball() {
                     key={a.id}
                     className={`bp-row ${selected === a.id ? "on" : ""}`}
                     onClick={() => pick(a.id)}
-                    title={`${a.label}${a.checked_in_today === true ? " · 今日已签" : ""}`}
+                    title={`${a.label}${a.checked_in_today === true ? " · 已签到" : ""}`}
                   >
                     <span className="bp-tick">{selected === a.id ? "✓" : ""}</span>
                     <span className="bp-name">{a.label}</span>

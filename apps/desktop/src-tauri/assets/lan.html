@@ -324,7 +324,7 @@
         showMain();
         $("total").innerHTML = credits(d.total_balance) + PT.bronze;
         $("version").textContent = "v" + d.version + " · 手机端只读副本";
-        $("subline").textContent = d.checked_in + " / " + d.accounts.length + " 个账号今日已签";
+        $("subline").textContent = d.checked_in + " / " + d.accounts.length + " 个账号已签到";
         var left = d.accounts.length - d.checked_in;
         $("pending").textContent = left > 0 ? "还有 " + left + " 个没签" : "今天都签完了";
         $("checkinBtn").classList.toggle("hide", !d.can_checkin);

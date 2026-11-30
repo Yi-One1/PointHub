@@ -28,8 +28,8 @@ const ENGINE = readFileSync(
   "utf8",
 );
 
-test("KPI 顺序为 积分总额 → 今日新增 → 今日消耗 → 本月领取总积分 → 今日已签", () => {
-  const labels = ["积分总额", "今日新增", "今日消耗", "本月领取总积分", "今日已签"];
+test("KPI 顺序为 积分总额 → 今日新增 → 今日消耗 → 本月领取总积分 → 已签到", () => {
+  const labels = ["积分总额", "今日新增", "今日消耗", "本月领取总积分", "已签到"];
   const positions = labels.map((label) => {
     const i = APP.indexOf(`<div className="klabel">${label}</div>`);
     assert.ok(i > 0, `缺少 KPI 卡：${label}`);
@@ -155,14 +155,16 @@ test("最近活动始终显示平台标签，用于区分同名账号", () => {
   assert.match(CSS, /\.ev-vendor \{[\s\S]*?flex: none;/);
 });
 
-test("今日已签优先于历史失败：今天的官方快照盖过上一次报错", () => {
-  // 旧令牌失效留下的 last_error 不能在今天签到时继续显示「上次失败」。
+test("已签到优先于历史失败：今天的官方快照盖过上一次报错", () => {
+  // 旧令牌失效留下的 last_error 不能在今天签到时继续显示「签到失败」。
   const fn = APP.slice(APP.indexOf("function statusOf("), APP.indexOf("function statusOf(") + 1200);
   const ok = fn.indexOf("a.checked_in_today === true && sampledToday(a.captured_at)");
   const err = fn.indexOf("if (a.last_error)");
-  assert.ok(ok > 0, "缺少「今天已签」判定");
-  assert.ok(err > 0, "缺少「上次失败」判定");
-  assert.ok(ok < err, "今日已签必须排在 last_error 前面");
+  assert.ok(ok > 0, "缺少「已签到」判定");
+  assert.ok(err > 0, "缺少「签到失败」判定");
+  assert.ok(ok < err, "已签到必须排在 last_error 前面");
+  assert.ok(APP.includes('text: "已签到"'), "状态文案应为「已签到」");
+  assert.ok(APP.includes('text: "签到失败"'), "状态文案应为「签到失败」");
   assert.match(APP, /function sampledToday\(ts: number \| null\): boolean \{\s*if \(ts == null\) return false;\s*return new Date\(ts \* 1000\)\.toDateString\(\) === new Date\(\)\.toDateString\(\);/);
   // 今天已签仍要求采样时间是今天，昨天的快照不能冒充。
   assert.ok(APP.includes("sampledToday(a.captured_at)"));
@@ -201,25 +203,26 @@ test("G2 连签口径：界面用本机快照严格推算，不再直接读平�
   );
 });
 
-// ========== 总览状态语义：未开始 vs 未采样 ==========
+// ========== 总览状态语义：未知并入待签到 ==========
 
-test("今天已采样但平台未给出签到状态时显示「未开始」而不是「未采样」", () => {
-  const idle = APP.indexOf('text: "未开始"');
+test("今天已采样但平台未给出签到状态时归入「待签到」，不再有「未开始」", () => {
+  assert.ok(!APP.includes('text: "未开始"'), "「未开始」已合并到「待签到」");
+  const todo = APP.indexOf('text: "待签到"');
   const notSampled = APP.indexOf('text: "未采样"');
-  assert.ok(idle > 0, "缺少「未开始」状态");
-  assert.ok(notSampled > idle, "「未采样」必须排在「未开始」之后，只留给今天完全没快照的账号");
+  assert.ok(todo > 0, "缺少「待签到」状态");
+  assert.ok(notSampled > todo, "「未采样」只留给今天完全没快照的账号");
   assert.ok(
     APP.includes("if (sampledToday(a.captured_at)) {"),
-    "「未开始」必须以今天是否采样为前置条件",
+    "已采样但状态未知必须以今天是否采样为前置条件",
   );
   assert.ok(
     APP.includes("a.snapshot_note?.trim()"),
-    "「未开始」要带上快照里的平台说明",
+    "待签到要带上快照里的平台说明",
   );
-  // 真失败仍优先于「未开始」。
+  // 真失败仍优先于待签到。
   assert.ok(
-    APP.indexOf("if (a.last_error)") < idle,
-    "last_error（真失败）必须优先于「未开始」",
+    APP.indexOf("if (a.last_error)") < todo,
+    "last_error（真失败）必须优先于「待签到」",
   );
 });
 

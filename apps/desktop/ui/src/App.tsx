@@ -632,7 +632,7 @@ function Overview({
               ? ` 连接异常：${view.remote.error}`
               : enabled.length === 0
                 ? "还没有账号，去「账号」页导入一个"
-                : `今日已签 ${done} / ${enabled.length}${lastSample ? ` · 最近采样 ${lastSample}` : ""}`}
+                : `已签到 ${done} / ${enabled.length}${lastSample ? ` · 最近采样 ${lastSample}` : ""}`}
           </p>
         </div>
         <div className="acts">
@@ -712,7 +712,7 @@ function Overview({
           <div className="kfoot">{flowLabel}</div>
         </div>
         <div className="kpi">
-          <div className="klabel">今日已签</div>
+          <div className="klabel">已签到</div>
           <div className="kval">
             {done}
             <small>/ {enabled.length}</small>
@@ -1052,11 +1052,11 @@ function statusOf(a: AccountView): { kind: string; text: string; hint: string } 
   // 今天的官方快照已确认签过，就盖过历史失败：旧令牌失效之类的报错是
   // 上一次请求留下的，不能拿来否定今天已经领到的事实。
   if (a.checked_in_today === true && sampledToday(a.captured_at)) {
-    return { kind: "ok", text: "今日已签", hint: "今天已领到" };
+    return { kind: "ok", text: "已签到", hint: "今天已领到" };
   }
-  if (a.last_error) return { kind: "err", text: "上次失败", hint: a.last_error };
+  if (a.last_error) return { kind: "err", text: "签到失败", hint: a.last_error };
   // 平台明确没有给这个账号任何签到活动（例如 Qoder 客户端里没有签到入口）：
-  // 既不是「未开始」，也不是失败；后端已暂停它的自动签到。
+  // 既不是「待签到」，也不是失败；后端已暂停它的自动签到。
   if (a.checkin_available === false) {
     return {
       kind: "idle",
@@ -1066,14 +1066,14 @@ function statusOf(a: AccountView): { kind: string; text: string; hint: string } 
   }
   // 能力不支持时不给「待签到」——那会让人一直等一个不会发生的动作。
   if (!a.can_checkin) return { kind: "idle", text: "未接入", hint: "该平台签到端点待实测" };
-  if (a.checked_in_today === true) return { kind: "ok", text: "今日已签", hint: "今天已领到" };
+  if (a.checked_in_today === true) return { kind: "ok", text: "已签到", hint: "今天已领到" };
   if (a.checked_in_today === false) return { kind: "todo", text: "待签到", hint: "今天还没领" };
-  // 今天采样成功、但平台没有给出「今天是否已签」（常见于领取窗口还没开）。
-  // 这不是「没采样」，也不能当成失败，用中性文案带上平台说明。
+  // 今天采样成功、但平台没有给出「今天是否已签」（常见于领取窗口还没开）：
+  // 归入「待签到」，用平台说明补充原因，避免误标成「未采样」。
   if (sampledToday(a.captured_at)) {
     return {
-      kind: "idle",
-      text: "未开始",
+      kind: "todo",
+      text: "待签到",
       hint: a.snapshot_note?.trim() || "今天已采样，平台尚未给出签到状态",
     };
   }

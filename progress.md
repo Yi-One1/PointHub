@@ -2,9 +2,9 @@
 
 > 给新对话看的**当前快照**：只写结论与可验证事实，过程细节见 `CHANGELOG.md`、
 > `docs/SPEC.md`、`DECISIONS.md`。最后更新：2026-12-01，当前源码版本 **v0.20.0**
-> （统计页收尾 G1–G3 已提交；本轮问题清单 S1 已提交，S2 / S3 待做）。
-> 测试基线：`cargo test --workspace` **225**（另 2 条 perf 探针为 `#[ignore]`）/
-> 桌面端 **25** / `npm test` **221**，全绿；`tsc --noEmit` 与 `vite build` 通过。
+> （统计页收尾 G1–G3 已提交；本轮问题清单 S1 已提交并按验收返工，S2 / S3 待做）。
+> 测试基线：`cargo test --workspace` **226**（另 2 条 perf 探针为 `#[ignore]`）/
+> 桌面端 **25** / `npm test` **222**，全绿；`tsc --noEmit` 与 `vite build` 通过。
 > **数字会过期也会撞**——报基线必须带命令，判据用「0 failed / 0 skipped」。
 
 仓库：`https://github.com/Yi-One1/PointHub`（`main`）
@@ -12,11 +12,11 @@
 
 **当前状态（2026-12-01）**
 - 源码已升到 **0.20.0**（`Cargo.toml [workspace.package] version`），**尚未出包**。
-- 本地领先 `origin/main` **10 个提交**，**用户决定暂不推送**；Windows / 安卓产物仍是
+- 本地领先 `origin/main` **14 个提交**，**用户决定暂不推送**；Windows / 安卓产物仍是
   0.19.0 的（`dist/` 视为交付历史，构建脚本拒绝覆盖）。
 - 统计页重做已提交并通过验收；收尾 G1（⑤② 断言，`ae26f38`）、G2（① 合并命令，
   `b58e7ea`）与 G3（④ 存储层完整改造，`b349ec3`）均已提交。本轮问题清单按 S1（数据
-  口径）→ S2（切换器交互）→ S3（筛选与文案）推进，S1 已提交。
+  口径）→ S2（切换器交互）→ S3（筛选与文案）推进，S1 已提交并完成验收返工。
 
 ---
 
@@ -31,6 +31,13 @@
   「还没到，暂无数据」。测试：`plan_usage_backfill_fetches_focused_month_without_evidence`、
   `credit_current_month_is_padded_to_month_end`，并同步 3 条受影响断言 + 1 条前端文案
   断言。
+- **S1 验收返工：补拉期间不再先报「没有明细」**（用户验收反馈）：切到 10 月时，命令先
+  返回空序列、后台再补拉，界面会先显示「该时段还没有官方明细」再突然出图。现在
+  `credit_scope_both` 在同一把锁内、规划之前返回 `backfill_pending`（只查聚焦月份的明细
+  覆盖 + 节流窗口，不扫证据），前端按 `seriesKey` 记 pending、空态先显示「正在加载官方
+  明细…」，`ph://usage-backfill`（成功、失败、补到 0 条都发）到达后清空并静默重绘，
+  另有 60 秒兜底。新增 `usage_backfill_pending_mirrors_whether_a_fetch_will_run` 与
+  1 条前端接线测试。
 - **G3 存储层完整改造**（`b349ec3`）：`load_snapshots` 改为尾部反向分块读（64 KiB/块），
   IO 只随 `limit`、不再整份 `read_to_string`；`latest_by_account` 反向扫到
   `accounts.json` 里的账号都找到为止，久未签到账号不再从「每账号最后余额」消失；

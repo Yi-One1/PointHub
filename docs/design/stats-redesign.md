@@ -85,7 +85,7 @@ credit_scope_months(state, app, scope: ScopeInput, year: i32) -> Result<CreditSe
 ```rust
 credit_scope_both(state, app, scope: ScopeInput, month_year: i32, month: u32, year: i32)
     -> Result<CreditScopeBoth, String>
-// CreditScopeBoth { days: CreditSeries, months: CreditSeries }
+// CreditScopeBoth { days: CreditSeries, months: CreditSeries, backfill_pending: bool }
 ```
 
 - **同一年才合并**：`month_year == year` 时月度窗口落在年度窗口内，`walk_scope` 只走一遍，两个投影同源；跨年（月度光标翻到别的年份）两个窗口互不包含，退化为两次扫描——但仍是**一次 IPC**。
@@ -96,6 +96,9 @@ credit_scope_both(state, app, scope: ScopeInput, month_year: i32, month: u32, ye
 错误消息固定：远程模式复用 `remote_guard()`（`远程模式下账号由电脑管理，请到电脑上操作`）；平台串复用 `parse_vendor_filter()`（`不认识的平台：{id}`）；`年份应落在 2000–2100 之间：{year}`；`月份应落在 1–12 之间：{month}`；账号两类见 §3。**未来月/未来年不报错**，返回定长全 `None` 点。
 
 返回后异步补拉：新私有 fn `spawn_usage_backfill_for(&app, &scope, from, to, focus)`（不改现有 `spawn_usage_backfill`）；账号作用域只补该账号——`Engine::plan_usage_backfill_for(&mut self, scope, from, to, focus)`，内部先调 `plan_usage_backfill(vendor, from, to, focus)` 再按账号 `retain`（给 `BackfillAccountPlan` 加 `pub fn account_id(&self) -> &str`）。`focus` 是月度光标所在的那一天，只让它所在月份跳过证据门槛。事件沿用 `ph://usage-backfill`，`UsageBackfillEvent` 增 `account_id: Option<String>`，前端按 `(vendor, account_id)` 判断是否重绘。
+
+- **`backfill_pending` 必须在同一把锁内、`spawn` 规划之前算好**：`Engine::usage_backfill_pending(&self, scope, focus, today)` 只查两件事——聚焦月份（`focus` 所在月 1 日至 `min(月末, today)`）的明细缓存有没有逐日覆盖（`usage_range_covered`）、该区间是否在 `USAGE_BACKFILL_TTL` 节流窗口内。不要在规划之后再判：规划时即写 `usage_backfill_at`，之后怎么问都是「不会再补」，界面就永远拿不到加载态。这里**故意不扫快照证据**：证据门槛只决定年度窗口补哪些月，聚焦月份无条件补拉，用证据判断会得出与规划相反的结论。
+- **补拉期间先显示加载态，不许先下结论**：响应里的 `backfill_pending === true` 表示「已经在补，图马上会变」。空态文案必须先渲染「正在加载官方明细…」，看完再回落到「该时段还没有官方明细」/「所选时段还没有官方数据」；否则用户切到 10 月会先被告诉「没有明细」，过一会又冒出曲线，前后自相矛盾。前端用 `Set<seriesKey>` 记 pending（按作用域+年+月隔离，切月不受上一份结果影响），`ph://usage-backfill` 到达时清空并静默重绘；事件**无论有没有补到数据、成功还是失败都要发**，否则加载态撤不掉。另设 60 秒兜底清空（事件丢失/任务异常时不能永远转圈）。
 
 前端：两张图共用同一 `TrendScope` state，平台标签 → `vendor`、账号下拉 → `account_id`，切换即重取，不做前端过滤；面板切月度/年度只换请求参数，不重置 scope。新类型写 `types.ts`（`CreditPoint` / `CreditSeries` / `CreditScopeBoth`），`api.ts` 加 `creditScopeBoth`（旧的 `creditScopeDays` / `creditScopeMonths` 从前端移除，本页只走合并命令），组件不写命令名。
 

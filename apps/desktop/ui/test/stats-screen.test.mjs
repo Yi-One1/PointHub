@@ -235,9 +235,28 @@ test("空状态与空图：没有官方明细就提示去刷新，不画假线",
   assert.match(TRENDS, /months\.first_flow === null \?/);
   // 整图没数据时不渲染曲线组件，连坐标轴都不画
   assert.ok(!/first_flow === null[\s\S]{0,80}<StatsChart/.test(TRENDS));
-  // 整页都没有官方明细时，只在页级留一处提示，而不是两张卡各写一遍
+  // 整页都没有官方明细时，只在页级留一处提示，而不是两张卡各写一遍；
+  // 但后端已排上补拉时要先说「正在加载」，不能先下「没有明细」的结论。
   assert.match(TRENDS, /const noOfficial = days\?\.first_flow === null && months\?\.first_flow === null;/);
-  assert.match(TRENDS, /\{noOfficial \? \(\s*<section className="bcard">\s*<p className="panel-empty">还没有官方明细数据，点刷新补拉<\/p>/);
+  assert.match(
+    TRENDS,
+    /\{noOfficial \? \(\s*<section className="bcard">\s*<p className="panel-empty">\s*\{dayPending \|\| yearPending\s*\?\s*"正在加载官方明细…"\s*:\s*"还没有官方明细数据，点刷新补拉"\}/,
+  );
+});
+
+test("补拉进行中先说「正在加载」，结束事件撤掉加载态", () => {
+  // 用户切到没有本地快照的月份时，后端会先返回空信封、再补拉；
+  // 这期间空态必须显示加载中，否则会先看到「该时段还没有官方明细」。
+  assert.match(TRENDS, /if \(both\.backfill_pending\) \{/);
+  assert.match(TRENDS, /dayPending\s*\?\s*"正在加载官方明细…"\s*:\s*dayCoverage/);
+  assert.match(TRENDS, /yearPending\s*\?\s*"正在加载官方明细…"\s*:\s*yearCoverage/);
+  // 补拉结束（包括失败）要撤掉加载态并重绘，不能把界面卡在加载中
+  assert.match(
+    TRENDS,
+    /reloadRef\.current = \(p\) => \{[\s\S]{0,400}setPending\(new Set\(\)\);[\s\S]{0,200}loadBoth\(true\);/,
+  );
+  // 兜底：事件丢失也不能永远加载
+  assert.match(TRENDS, /setTimeout\(\(\) => setPending\(new Set\(\)\), 60000\)/);
 });
 
 test("未来时段在选择器里也禁用（不只是 ‹ › 按钮）", () => {

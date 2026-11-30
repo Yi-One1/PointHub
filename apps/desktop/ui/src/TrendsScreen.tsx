@@ -221,6 +221,21 @@ export function TrendsScreen({
   const [months, setMonths] = useState<CreditSeries | null>(null);
   // 两张图共用一次请求，所以也只有一个错误：失败时两张卡都如实说明。
   const [loadError, setLoadError] = useState<string | null>(null);
+  // 后端已经排上补拉的 (作用域, 图) 键：空态先显示「正在加载」，不能先判「没有明细」。
+  // 用键而不是一个布尔：切月/切年后，旧月份的加载态不能串到新月份上。
+  const [pending, setPending] = useState<Set<string>>(() => new Set());
+  const pendingTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const markPending = useCallback((keys: string[]) => {
+    setPending((prev) => {
+      const next = new Set(prev);
+      for (const k of keys) next.add(k);
+      return next;
+    });
+    // 兜底：后端异常 / 事件丢失时，别让界面永远停在「正在加载」。
+    // 60 秒 > 一次按年补拉的正常耗时，又远短于「用户一直在等」的体感上限。
+    clearTimeout(pendingTimer.current);
+    pendingTimer.current = setTimeout(() => setPending(new Set()), 60000);
+  }, []);
 
   // 两张图各一份图例 state。合并成一份正是本次返工要修的 bug（两张图连动）。
   const [monthVisible, toggleMonth] = useTrendVisible();
@@ -240,6 +255,11 @@ export function TrendsScreen({
   const monthEnd = `${monthKey(cursor.year, cursor.month)}-${pad2(monthSpan)}`;
   const yearStart = `${year}-01-01`;
   const yearEnd = `${year}-12-31`;
+  // 渲染侧单独算一份键：与缓存/补拉用同一套（`seriesKey`），避免两处拼法分叉。
+  const daySeriesKey = seriesKey(scopeObj, cursor.year, cursor.month);
+  const yearSeriesKey = seriesKey(scopeObj, year, null);
+  const dayPending = pending.has(daySeriesKey);
+  const yearPending = pending.has(yearSeriesKey);
 
   /// `silent` = 后台补完/刷新后的重绘：保留旧图，不出现「正在读取」的空白。
   ///
@@ -277,18 +297,26 @@ export function TrendsScreen({
           setDays(both.days);
           setMonths(both.months);
           setLoadError(null);
+          // 空信封 + 后端已排上补拉 → 这两张图先显示「正在加载」。
+          // 年度图的键只在同一年时加：跨年时补的是另一年，不该影响它。
+          if (both.backfill_pending) {
+            markPending(cursor.year === year ? [dayKey, monthKey] : [dayKey]);
+          }
         })
         .catch((e) => {
           if (seq !== loadSeq.current) return;
           setLoadError(String(e));
         });
     },
-    [scopeObj, cursor.year, cursor.month, year],
+    [scopeObj, cursor.year, cursor.month, year, markPending],
   );
 
   useEffect(() => {
     loadBoth(false);
   }, [loadBoth]);
+
+  // 卸载时清掉兜底计时器，避免对已卸载组件 setState。
+  useEffect(() => () => clearTimeout(pendingTimer.current), []);
 
   // 刷新状态由 App 统一持有：任何一页点刷新，切到统计页也保持「刷新中」。
   const refreshing = busy === "refresh";
@@ -312,6 +340,9 @@ export function TrendsScreen({
     // 作用域对不上就直接跳过：补的是别的平台/别的账号，这两张图不会变。
     if (p?.vendor && vendor && p.vendor !== vendor) return;
     if (p?.account_id && accountId && p.account_id !== accountId) return;
+    // 补拉结束（不管有没有补到数据）都要撤掉加载态：失败时不能把界面卡住。
+    setPending(new Set());
+    clearTimeout(pendingTimer.current);
     // 两张图共用一次请求，补完就整体静默重绘：命中旧图不会闪空白，
     // 未受影响的图拿到的是同样的数据，看不出重绘。
     cache.current.clear();
@@ -347,6 +378,7 @@ export function TrendsScreen({
       try {
         const { listen } = await import("@tauri-apps/api/event");
         const off = await listen("ph://web-login", () => {
+          setPending(new Set());
           cache.current.clear();
           loadBoth(true);
         });
@@ -510,7 +542,11 @@ export function TrendsScreen({
 
       {noOfficial ? (
         <section className="bcard">
-          <p className="panel-empty">还没有官方明细数据，点刷新补拉</p>
+          <p className="panel-empty">
+            {dayPending || yearPending
+              ? "正在加载官方明细…"
+              : "还没有官方明细数据，点刷新补拉"}
+          </p>
         </section>
       ) : (
         <>
@@ -538,10 +574,16 @@ export function TrendsScreen({
               {days === null ? (
                 <p className="panel-empty">正在读取…</p>
               ) : days.first_flow === null ? (
-                <p className="panel-empty">还没有官方明细数据，点刷新补拉</p>
+                <p className="panel-empty">
+                  {dayPending
+                    ? "正在加载官方明细…"
+                    : "还没有官方明细数据，点刷新补拉"}
+                </p>
               ) : !dHasAny ? (
                 <p className="panel-empty">
-                  {dayCoverage || "所选时段还没有官方数据"}
+                  {dayPending
+                    ? "正在加载官方明细…"
+                    : dayCoverage || "所选时段还没有官方数据"}
                 </p>
               ) : (
                 <>
@@ -581,10 +623,16 @@ export function TrendsScreen({
               {months === null ? (
                 <p className="panel-empty">正在读取…</p>
               ) : months.first_flow === null ? (
-                <p className="panel-empty">还没有官方明细数据，点刷新补拉</p>
+                <p className="panel-empty">
+                  {yearPending
+                    ? "正在加载官方明细…"
+                    : "还没有官方明细数据，点刷新补拉"}
+                </p>
               ) : !mHasAny ? (
                 <p className="panel-empty">
-                  {yearCoverage || "所选年份还没有官方数据"}
+                  {yearPending
+                    ? "正在加载官方明细…"
+                    : yearCoverage || "所选年份还没有官方数据"}
                 </p>
               ) : (
                 <>

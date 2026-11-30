@@ -2540,6 +2540,67 @@ impl Engine {
         plans
     }
 
+    /// 聚焦月份是否**真的会补拉**（只查明细缓存覆盖与节流，不扫快照证据）。
+    ///
+    /// 统计页拿到空信封时必须区分「正在加载」与「确实没有明细」：聚焦月份不受
+    /// 证据门槛限制，只要明细缓存还没覆盖、且不在失败重试节流窗口内，后台
+    /// 就会真的发一次请求。账号过滤与分块口径与 `plan_usage_backfill` 保持一致，
+    /// 避免两边各写一套后悄悄分叉。
+    pub fn usage_backfill_pending(
+        &self,
+        scope: &TrendScope,
+        focus: chrono::NaiveDate,
+        today: chrono::NaiveDate,
+    ) -> bool {
+        use chrono::Datelike;
+
+        let Some(start) = chrono::NaiveDate::from_ymd_opt(focus.year(), focus.month(), 1) else {
+            return false;
+        };
+        let Some(month_last) = month_last_day(focus.year(), focus.month()) else {
+            return false;
+        };
+        // 与规划层一致：月度分块右端截到今天；未来月份没有可补的区间。
+        let to = month_last.min(today);
+        if to < start {
+            return false;
+        }
+        let cache = self.store.load_usage_cache().unwrap_or_default();
+        let now = chrono::Local::now().timestamp();
+        for a in self.accounts.iter() {
+            if scope.vendor.is_some_and(|v| a.vendor != v) {
+                continue;
+            }
+            if scope.account_id.as_ref().is_some_and(|id| &a.id != id) {
+                continue;
+            }
+            if !a.enabled || !self.is_local_executor(a) {
+                continue;
+            }
+            let p = provider_for(a.vendor);
+            if !p.capabilities().usage {
+                continue;
+            }
+            let Some(cred) = self.vault.get(&a.id) else {
+                continue;
+            };
+            if !p.usage_ready(cred) {
+                continue;
+            }
+            if usage_range_covered(&cache, &a.id, start, to) {
+                continue;
+            }
+            let key = format!("{}|{}|{}", a.id, start, to);
+            if now - self.usage_backfill_at.get(&key).copied().unwrap_or(0)
+                < USAGE_BACKFILL_TTL
+            {
+                continue;
+            }
+            return true;
+        }
+        false
+    }
+
     /// 无锁阶段：账号间并发，账号内按段串行（令牌轮换是有状态的）。
     pub async fn fetch_backfill_batch(
         plans: &[BackfillAccountPlan],
@@ -5296,6 +5357,72 @@ mod tests {
             months(&with).contains(&key),
             "用户正在看的月份必须补拉：{:?}",
             months(&with)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn usage_backfill_pending_mirrors_whether_a_fetch_will_run() {
+        // 界面靠这个值区分「正在加载」与「确实没有明细」；它必须与规划层同口径：
+        // 没覆盖且不在节流窗口内 = 真的会发请求。
+        use chrono::Datelike;
+        let dir = tmpdir("usage-backfill-pending");
+        let mut e = Engine::open(Some(dir.clone())).unwrap();
+        let account = e
+            .add_account(
+                Vendor::WorkBuddy,
+                "主号",
+                Credential::from_refresh_token("tok-pending-123456"),
+            )
+            .unwrap();
+        let today = chrono::Local::now().date_naive();
+        let focus = if today.month() == 1 {
+            chrono::NaiveDate::from_ymd_opt(today.year() - 1, 12, 1).unwrap()
+        } else {
+            chrono::NaiveDate::from_ymd_opt(today.year(), today.month() - 1, 1).unwrap()
+        };
+        let scope = TrendScope {
+            vendor: Some(Vendor::WorkBuddy),
+            account_id: None,
+        };
+
+        assert!(
+            e.usage_backfill_pending(&scope, focus, today),
+            "没覆盖的聚焦月份应当会补拉"
+        );
+
+        // 规划之后进入 5 分钟节流：不会再发请求，界面也不该再显示「正在加载」。
+        let plans = e.plan_usage_backfill(Some(Vendor::WorkBuddy), focus, today, Some(focus));
+        assert!(!plans.is_empty());
+        assert!(
+            !e.usage_backfill_pending(&scope, focus, today),
+            "已经排上补拉的区间在节流窗口内不应再报 pending"
+        );
+
+        // 覆盖整月后自然也不再 pending（清掉节流记录，只验覆盖判断）。
+        e.usage_backfill_at.clear();
+        let start = chrono::NaiveDate::from_ymd_opt(focus.year(), focus.month(), 1).unwrap();
+        let end = month_last_day(focus.year(), focus.month()).unwrap().min(today);
+        let mut cache = ph_core::UsageCache::default();
+        let days = cache.days.entry(account.id.clone()).or_default();
+        let mut day = start;
+        while day <= end {
+            days.insert(day.format("%Y-%m-%d").to_string(), UsageDay::default());
+            day += chrono::Duration::days(1);
+        }
+        e.store.save_usage_cache(&cache).unwrap();
+        assert!(
+            !e.usage_backfill_pending(&scope, focus, today),
+            "整月都覆盖了就不该再补拉"
+        );
+
+        // 未来月份没有可补的区间。
+        let next_month = today + chrono::Duration::days(31);
+        let future = chrono::NaiveDate::from_ymd_opt(next_month.year(), next_month.month(), 1)
+            .unwrap();
+        assert!(
+            !e.usage_backfill_pending(&scope, future, today),
+            "未来月份不该显示正在加载"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

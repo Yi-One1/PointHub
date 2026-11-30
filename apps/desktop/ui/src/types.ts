@@ -275,6 +275,13 @@ export interface CreditScopeBoth {
   days: CreditSeries;
   /** 年度图：固定 12 点 */
   months: CreditSeries;
+  /**
+   * 正在看的这个月还会不会补拉官方明细。
+   *
+   * true = 后台马上会发请求：空态应显示「正在加载」而不是「还没有官方明细」，
+   * 否则用户会先看到一句错的结论，等补拉回来才变。
+   */
+  backfill_pending: boolean;
 }
 
 /**

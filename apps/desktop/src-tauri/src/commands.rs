@@ -783,6 +783,16 @@ pub async fn credit_scope_months(
 ///
 /// `month_year` 是月度光标的年份（可翻到别的年份），`year` 是年度图的年份。
 /// 两条旧命令保留给老客户端，内部同样走引擎的合并入口。
+///
+/// `backfill_pending` 回答「聚焦月份的后台补拉会不会真的发生」：界面拿到空信封
+/// 时据此显示「正在加载」，而不是先下「该时段还没有官方明细」的结论。
+#[derive(Serialize)]
+pub struct CreditScopeBothView {
+    days: ph_engine::CreditSeries,
+    months: ph_engine::CreditSeries,
+    backfill_pending: bool,
+}
+
 #[tauri::command]
 pub async fn credit_scope_both(
     app: AppHandle,
@@ -791,7 +801,7 @@ pub async fn credit_scope_both(
     month_year: i32,
     month: u32,
     year: i32,
-) -> Result<ph_engine::CreditScopeBoth, String> {
+) -> Result<CreditScopeBothView, String> {
     remote_guard(state.inner()).await?;
     if !(2000..=2100).contains(&month_year) {
         return Err(format!("年份应落在 2000–2100 之间：{month_year}"));
@@ -803,11 +813,16 @@ pub async fn credit_scope_both(
         return Err(format!("年份应落在 2000–2100 之间：{year}"));
     }
 
-    let (scope, both) = {
+    let (scope, both, backfill_pending) = {
         let engine = state.engine.lock().await;
         let scope = resolve_scope(&engine, scope)?;
         let both = engine.credit_scope_both(&scope, month_year, month, year);
-        (scope, both)
+        // 必须在下面 spawn 规划之前问：规划会把该月标进 5 分钟节流表，
+        // 之后再问就永远是 false，界面会退回「没有明细」。
+        let today = chrono::Local::now().date_naive();
+        let focus = chrono::NaiveDate::from_ymd_opt(month_year, month, 1).unwrap_or(today);
+        let pending = engine.usage_backfill_pending(&scope, focus, today);
+        (scope, both, pending)
     };
 
     // 补拉：同一年时年度窗口已含该月，只规划一次；跨年两个窗口各补一次。
@@ -825,7 +840,11 @@ pub async fn credit_scope_both(
             spawn_usage_backfill_for(&app, &scope, year_start, year_end, None);
         }
     }
-    Ok(both)
+    Ok(CreditScopeBothView {
+        days: both.days,
+        months: both.months,
+        backfill_pending,
+    })
 }
 
 /// 某月最后一天（补拉区间要按整月切，超出今天的部分由规划层截断）。
@@ -862,25 +881,24 @@ fn spawn_usage_backfill_for(
         if plans.is_empty() {
             return;
         }
-        let mut applied = false;
         for batch in plans.chunks(2) {
             let results = ph_engine::Engine::fetch_backfill_batch(batch).await;
             let mut engine = state.engine.lock().await;
             for result in results {
-                applied |= engine.apply_backfill_account(result);
+                engine.apply_backfill_account(result);
             }
         }
-        if applied {
-            let _ = app.emit(
-                "ph://usage-backfill",
-                UsageBackfillEvent {
-                    vendor: scope.vendor.map(|v| v.id().to_string()),
-                    account_id: scope.account_id.clone(),
-                    from: from.format("%Y-%m-%d").to_string(),
-                    to: to.format("%Y-%m-%d").to_string(),
-                },
-            );
-        }
+        // 不论有没有账号真的补到数据，都要发这条「结束」事件：
+        // 统计页靠它撤掉「正在加载」，拉取失败时也不能把界面卡在加载态。
+        let _ = app.emit(
+            "ph://usage-backfill",
+            UsageBackfillEvent {
+                vendor: scope.vendor.map(|v| v.id().to_string()),
+                account_id: scope.account_id.clone(),
+                from: from.format("%Y-%m-%d").to_string(),
+                to: to.format("%Y-%m-%d").to_string(),
+            },
+        );
     });
 }
 

@@ -45,6 +45,8 @@ pub struct AccountView {
     pub schedule_hhmm: String,
     pub balance: Option<f64>,
     pub checked_in_today: Option<bool>,
+    /// 严格连续签到天数：由引擎按本机每日快照推算，三平台同一口径。
+    /// 平台返回的同名字段是活动累计天数（会把中断算进去），不用于界面。
     pub streak_days: Option<i64>,
     pub today_gain: Option<f64>,
     pub travel_state: Option<String>,
@@ -159,6 +161,7 @@ pub(crate) fn order_platform_views(platforms: &mut Vec<PlatformCapView>, setting
 
 pub(crate) fn build_state(engine: &ph_engine::Engine) -> StateView {
     let latest = engine.latest_snapshots();
+    let streaks = engine.streaks();
     let mut accounts: Vec<AccountView> = engine
         .accounts()
         .iter()
@@ -183,7 +186,7 @@ pub(crate) fn build_state(engine: &ph_engine::Engine) -> StateView {
                     .to_string(),
                 balance: snap.and_then(|s| s.balance),
                 checked_in_today: snap.and_then(|s| s.checked_in_today),
-                streak_days: snap.and_then(|s| s.streak_days),
+                streak_days: streaks.get(&a.id).copied(),
                 today_gain: snap.and_then(|s| s.today_gain),
                 travel_state: snap
                     .and_then(|s| s.travel.as_ref())

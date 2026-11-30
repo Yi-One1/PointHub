@@ -3045,6 +3045,56 @@ impl Engine {
         self.store.latest_by_account().unwrap_or_default()
     }
 
+    /// 每个账号的「严格连续签到天数」。
+    ///
+    /// 只认本机快照：某天任意一条 `checked_in_today == true` 即算当天已签；
+    /// 从今天（今天还没签时从昨天）向前逐日累计，任何一天没有已签记录就中断。
+    /// 平台返回的 `streak_days` 是活动累计天数，会把中断过的天数也算进去，不能直接用。
+    pub fn streaks(&self) -> std::collections::BTreeMap<String, i64> {
+        use std::collections::{BTreeMap, BTreeSet};
+
+        let today = chrono::Local::now().date_naive();
+        // 先把当前账号都放进来：没有历史记录的账号也应有明确的 0，而不是缺项。
+        let mut signed: BTreeMap<String, BTreeSet<chrono::NaiveDate>> = self
+            .accounts
+            .iter()
+            .map(|a| (a.id.clone(), BTreeSet::new()))
+            .collect();
+        for snap in self.store.load_snapshots(4000).unwrap_or_default() {
+            if snap.checked_in_today != Some(true) {
+                continue;
+            }
+            let Some(at) = ph_core::schedule::local_from_epoch(snap.captured_at) else {
+                continue;
+            };
+            let day = at.date();
+            // 时钟回拨留下的未来日期不参与累计。
+            if day > today {
+                continue;
+            }
+            if let Some(days) = signed.get_mut(&snap.account_id) {
+                days.insert(day);
+            }
+        }
+
+        signed
+            .into_iter()
+            .map(|(id, days)| {
+                // 今天签了就含今天；还没签则从昨天起算，昨天也没签就是 0 天。
+                let mut cursor = today;
+                if !days.contains(&cursor) {
+                    cursor -= chrono::Duration::days(1);
+                }
+                let mut count = 0i64;
+                while days.contains(&cursor) {
+                    count += 1;
+                    cursor -= chrono::Duration::days(1);
+                }
+                (id, count)
+            })
+            .collect()
+    }
+
     /// 指定平台（`None` 为全部）第一条官方积分变化（获得或消耗）的日期。
     ///
     /// 统计页把它当作曲线起点：起点之前不画，起点之后三条线同时存在。
@@ -6202,6 +6252,82 @@ mod tests {
         // 没有网页 id 时不下结论
         cred.web_uid = None;
         assert!(web_identity_note(&cred, Some("Bob")).is_none());
+    }
+
+    /// 往历史里追加指定本地日期的快照，用于连签推算测试。
+    fn push_snapshot_at(e: &Engine, acc: &Account, day: chrono::NaiveDate, hour: u32, signed: bool) {
+        let at = day
+            .and_hms_opt(hour, 0, 0)
+            .unwrap()
+            .and_local_timezone(chrono::Local)
+            .single()
+            .unwrap()
+            .timestamp();
+        let mut snap = VendorSnapshot::empty(acc, at);
+        snap.checked_in_today = Some(signed);
+        e.store.append_snapshot(&snap).unwrap();
+    }
+
+    #[test]
+    fn streaks_count_strict_consecutive_local_days() {
+        let dir = tmpdir("streak");
+        let mut e = Engine::open(Some(dir.clone())).unwrap();
+        let wb = e
+            .add_account(
+                Vendor::WorkBuddy,
+                "主号",
+                Credential::from_refresh_token("tok-streak-wb"),
+            )
+            .unwrap();
+        let trae = e
+            .add_account(
+                Vendor::TraeCn,
+                "Trae",
+                Credential::from_refresh_token("tok-streak-trae"),
+            )
+            .unwrap();
+        let qoder = e
+            .add_account(
+                Vendor::QoderCn,
+                "Qoder",
+                Credential::from_access_token("tok-streak-qoder"),
+            )
+            .unwrap();
+        let fresh = e
+            .add_account(
+                Vendor::WorkBuddy,
+                "新号",
+                Credential::from_refresh_token("tok-streak-fresh"),
+            )
+            .unwrap();
+
+        let today = chrono::Local::now().date_naive();
+        let day = |n: i64| today - chrono::Duration::days(n);
+
+        // WorkBuddy：今天两条（一条已签、一条未签）+ 昨天 + 前天，大前天漏签。
+        push_snapshot_at(&e, &wb, today, 9, true);
+        push_snapshot_at(&e, &wb, today, 20, false);
+        push_snapshot_at(&e, &wb, day(1), 9, true);
+        push_snapshot_at(&e, &wb, day(2), 9, true);
+        push_snapshot_at(&e, &wb, day(3), 9, false);
+        // Trae：今天还没签，昨天、前天已签，大前天漏签。
+        push_snapshot_at(&e, &trae, day(1), 9, true);
+        push_snapshot_at(&e, &trae, day(2), 9, true);
+        push_snapshot_at(&e, &trae, day(3), 9, false);
+        // Qoder：只有大前天签过，昨天断了。
+        push_snapshot_at(&e, &qoder, day(3), 9, true);
+        // fresh：没有任何历史。
+
+        let s = e.streaks();
+        assert_eq!(
+            s.get(&wb.id),
+            Some(&3),
+            "今天 + 昨天 + 前天；同一天多条快照以任一已签为准"
+        );
+        assert_eq!(s.get(&trae.id), Some(&2), "今天未签时从昨天起算");
+        assert_eq!(s.get(&qoder.id), Some(&0), "昨天没签，连续记录已中断");
+        assert_eq!(s.get(&fresh.id), Some(&0), "没有历史记录按 0 天");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
 }

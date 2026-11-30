@@ -180,3 +180,19 @@ test("G1 曲线卡片按钮：「月度 ›」改名为「更多 ›」", () => 
   // 活动卡片的「更多」保持不变（overview.test.mjs 已有对应测试）
   assert.ok(APP.includes('className="modal-ev"'), "活动弹窗仍是 modal-ev 加宽样式");
 });
+
+// ========== G2 新增 ==========
+
+test("G2 连签口径：界面用本机快照严格推算，不再直接读平台字段", () => {
+  assert.match(COMMANDS, /let streaks = engine\.streaks\(\);/);
+  assert.match(COMMANDS, /streak_days: streaks\.get\(&a\.id\)\.copied\(\)/);
+  assert.ok(
+    !COMMANDS.includes("snap.and_then(|s| s.streak_days)"),
+    "平台返回的 streak_days 是活动累计天数，不能直接给界面",
+  );
+  assert.match(
+    COMMANDS,
+    /pub streak_days: Option<i64>/,
+    "AccountView 仍保留 streak_days 字段，供前端统一显示",
+  );
+});

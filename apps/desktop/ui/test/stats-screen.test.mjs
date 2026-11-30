@@ -304,10 +304,19 @@ test("图例与读数叫「积分 / 新增 / 消耗」，不叫「积分总额�
 test("时段左侧空白有交代：数据自 … 起 / 该时段还没有官方明细", () => {
   assert.match(TRENDS, /coverageLine\(monthStart, monthEnd, days\.first_flow\)/);
   assert.match(TRENDS, /coverageLine\(yearStart, yearEnd, months\.first_flow\)/);
-  assert.match(TRENDS, /<p className="hint stats-coverage">\{dayCoverage\}<\/p>/);
-  assert.match(TRENDS, /<p className="hint stats-coverage">\{yearCoverage\}<\/p>/);
-  // 一行 12px 次要文字，不占图高
+  // 与图例同一行、靠右：这句话出现/消失时行高不变，不会把图往下挤
+  assert.match(
+    TRENDS,
+    /<div className="tlegend-line">\s*<StatsLegend[\s\S]{0,400}\{dayCoverage && <p className="hint stats-coverage">\{dayCoverage\}<\/p>\}\s*<\/div>/,
+  );
+  assert.match(
+    TRENDS,
+    /<div className="tlegend-line">\s*<StatsLegend[\s\S]{0,400}\{yearCoverage && <p className="hint stats-coverage">\{yearCoverage\}<\/p>\}\s*<\/div>/,
+  );
+  // 一行 12px 次要文字，不再占用图表上方的一整行
   assert.match(CSS, /\.stats-coverage \{[^}]*font-size: 12px/);
+  assert.match(CSS, /\.stats-coverage \{[^}]*margin: 0 0 0 auto/);
+  assert.match(CSS, /\.tlegend-line \{[^}]*display: flex/);
   // 副标题不能再写「不倒推成 0」（与「缺明细补 0 连续」矛盾）
   assert.ok(TRENDS.includes("缺官方明细的日子按无变化连线，悬停读数显示 —"));
   assert.ok(!TRENDS.includes("不倒推成 0"), "旧口径的句子要删掉");

@@ -569,7 +569,12 @@ export function TrendsScreen({
                   onPick={(m) => setCursor((prev) => ({ ...prev, month: m }))}
                 />
               </div>
-              <StatsLegend visible={monthVisible} onToggle={toggleMonth} />
+              <div className="tlegend-line">
+                <StatsLegend visible={monthVisible} onToggle={toggleMonth} />
+                {/* 覆盖说明与图例同一行：切到数据起点更晚的月份时，
+                    这句话出现/消失都不会把下面的图往下挤。 */}
+                {dayCoverage && <p className="hint stats-coverage">{dayCoverage}</p>}
+              </div>
               {loadError && <p className="hint warn">{loadError}</p>}
               {days === null ? (
                 <p className="panel-empty">正在读取…</p>
@@ -586,15 +591,12 @@ export function TrendsScreen({
                     : dayCoverage || "所选时段还没有官方数据"}
                 </p>
               ) : (
-                <>
-                  {dayCoverage && <p className="hint stats-coverage">{dayCoverage}</p>}
-                  <StatsChart
-                    points={dPoints}
-                    visible={monthVisible}
-                    height={250}
-                    accountsTotal={days.accounts_total}
-                  />
-                </>
+                <StatsChart
+                  points={dPoints}
+                  visible={monthVisible}
+                  height={250}
+                  accountsTotal={days.accounts_total}
+                />
               )}
             </div>
           </section>
@@ -618,7 +620,10 @@ export function TrendsScreen({
                   onPick={setYear}
                 />
               </div>
-              <StatsLegend visible={yearVisible} onToggle={toggleYear} />
+              <div className="tlegend-line">
+                <StatsLegend visible={yearVisible} onToggle={toggleYear} />
+                {yearCoverage && <p className="hint stats-coverage">{yearCoverage}</p>}
+              </div>
               {loadError && <p className="hint warn">{loadError}</p>}
               {months === null ? (
                 <p className="panel-empty">正在读取…</p>
@@ -636,7 +641,6 @@ export function TrendsScreen({
                 </p>
               ) : (
                 <>
-                  {yearCoverage && <p className="hint stats-coverage">{yearCoverage}</p>}
                   {/* labelAll：12 个月逐点标注，横轴缺哪个月都得看得见（窄屏由组件降级抽稀） */}
                   <StatsChart
                     points={mPoints}

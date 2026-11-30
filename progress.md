@@ -38,6 +38,10 @@
   明细…」，`ph://usage-backfill`（成功、失败、补到 0 条都发）到达后清空并静默重绘，
   另有 60 秒兜底。新增 `usage_backfill_pending_mirrors_whether_a_fetch_will_run` 与
   1 条前端接线测试。
+- **S1 验收返工 2：覆盖说明不再把图往下挤**（用户验收反馈）：从 11 月切到 10 月时出现
+  「数据自 2026-10-19 起，此前无官方明细」，原先它单独占一行，图表会先向下跳一截。
+  现在与图例同一行、靠右（`.tlegend-line`），行高不随文案出现/消失变化；窄窗口先让
+  图例自己折行，说明保持整句、不截断。
 - **G3 存储层完整改造**（`b349ec3`）：`load_snapshots` 改为尾部反向分块读（64 KiB/块），
   IO 只随 `limit`、不再整份 `read_to_string`；`latest_by_account` 反向扫到
   `accounts.json` 里的账号都找到为止，久未签到账号不再从「每账号最后余额」消失；

@@ -770,7 +770,7 @@ function TrendCard({ trend, onOpenMonths }: { trend: DayPoint[]; onOpenMonths?: 
         <span>曲线</span>
         {onOpenMonths && (
           <button className="btitle-btn" onClick={onOpenMonths} title="去统计页看月度统计与年度统计">
-            月度 ›
+            更多 ›
           </button>
         )}
       </div>

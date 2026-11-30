@@ -148,3 +148,20 @@ test("今日已签优先于历史失败：今天的官方快照盖过上一次�
   // 今天已签仍要求采样时间是今天，昨天的快照不能冒充。
   assert.ok(APP.includes("sampledToday(a.captured_at)"));
 });
+
+// ========== G1 新增 ==========
+
+test("G1 曲线卡片按钮：「月度 ›」改名为「更多 ›」", () => {
+  // 曲线卡片的 btitle-btn 从「月度 ›」改为「更多 ›」（活动卡片本身已经叫「更多」，不受影响）
+  assert.ok(
+    !/曲线[\s\S]{0,200}?月度[\s\u00a0]*›/.test(APP),
+    "曲线卡片不应再有「月度 ›」文案",
+  );
+  assert.match(
+    APP,
+    /title="去统计页看月度统计与年度统计"[\s\S]{0,40}?更多[\s\u00a0]*›/,
+    "曲线卡片的 btitle-btn 应为「更多 ›」",
+  );
+  // 活动卡片的「更多」保持不变（overview.test.mjs 已有对应测试）
+  assert.ok(APP.includes('className="modal-ev"'), "活动弹窗仍是 modal-ev 加宽样式");
+});

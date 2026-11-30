@@ -5,7 +5,7 @@
  * 所以这里只负责「第几页、每页多少条」。官方接口失败时展示上次缓存，
  * 由 `stale` 标记提醒用户。
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { credits } from "./format";
 import { PointsIcon } from "./PointsIcon";
@@ -89,14 +89,42 @@ export function formatRange(from: string, to: string): string {
   return f === t ? f : `${f} – ${t}`;
 }
 
-function validateRange(from: string, to: string): string | null {
-  if (!from || !to) return "请选择开始和结束日期";
-  if (to < from) return "结束日期不能早于开始日期";
+/**
+ * 将区间钳位到合法范围：不能选未来、from ≤ to、区间 ≤ 30 天（含首尾）。
+ * anchor 指明用户刚改的是哪一端——锚点尽量保留，改另一端。
+ * "both" 表示两端同时变（首次打开弹层时），保守策略：from 固定，to 钳到 from+29。
+ */
+export function clampRange(
+  from: string,
+  to: string,
+  anchor: "from" | "to" | "both" = "both",
+): { from: string; to: string } {
   const today = usageYmd(new Date());
-  if (to > today) return "不能选择未来日期";
-  const days = rangeDayCount(from, to);
-  if (days > 30) return `最多可选 30 天（当前 ${days} 天）`;
-  return null;
+  let a = from;
+  let b = to;
+
+  // 1. 不能选未来
+  if (a > today) a = today;
+  if (b > today) b = today;
+
+  // 2. from ≤ to
+  if (a > b) {
+    if (anchor === "from") a = b;
+    else if (anchor === "to") b = a;
+    else a = b; // both：from 降到 to
+  }
+
+  // 3. 区间 ≤ 30 天
+  if (rangeDayCount(a, b) > 30) {
+    if (anchor === "to") {
+      a = addDays(b, -29);
+    } else {
+      b = addDays(a, 29);
+      if (b > today) b = today;
+    }
+  }
+
+  return { from: a, to: b };
 }
 
 /**
@@ -220,7 +248,6 @@ export function UsageRangeBar({
   const [draftTo, setDraftTo] = useState(range.to);
   const box = useRef<HTMLDivElement>(null);
   const today = usageYmd(new Date());
-  const draftError = useMemo(() => validateRange(draftFrom, draftTo), [draftFrom, draftTo]);
 
   useEffect(() => {
     if (!open) return;
@@ -235,6 +262,18 @@ export function UsageRangeBar({
     setDraftFrom(range.from);
     setDraftTo(range.to);
     setOpen(true);
+  };
+
+  const changeFrom = (val: string) => {
+    const { from, to } = clampRange(val, draftTo, "from");
+    setDraftFrom(from);
+    setDraftTo(to);
+  };
+
+  const changeTo = (val: string) => {
+    const { from, to } = clampRange(draftFrom, val, "to");
+    setDraftFrom(from);
+    setDraftTo(to);
   };
 
   return (
@@ -273,7 +312,7 @@ export function UsageRangeBar({
                   type="date"
                   value={draftFrom}
                   max={today}
-                  onChange={(e) => setDraftFrom(e.target.value)}
+                  onChange={(e) => changeFrom(e.target.value)}
                 />
               </label>
               <span className="usage-range-dash">–</span>
@@ -283,22 +322,18 @@ export function UsageRangeBar({
                   type="date"
                   value={draftTo}
                   max={today}
-                  onChange={(e) => setDraftTo(e.target.value)}
+                  onChange={(e) => changeTo(e.target.value)}
                 />
               </label>
             </div>
-            <p className={`usage-range-hint ${draftError ? "warn" : ""}`}>
-              {draftError ?? "最多可选 30 天"}
-            </p>
+            <p className="usage-range-hint">最多可选 30 天（超范围会自动收敛）</p>
             <div className="usage-range-actions">
               <button className="btn" onClick={() => setOpen(false)}>
                 取消
               </button>
               <button
                 className="btn btn-primary"
-                disabled={draftError !== null}
                 onClick={() => {
-                  if (draftError) return;
                   onChange({ from: draftFrom, to: draftTo, preset: "custom" });
                   setOpen(false);
                 }}
@@ -568,7 +603,9 @@ export function UsageFooter({
 
   return (
     <div className="usage-footer">
-      <span className="usage-total">共 {total} 条数据</span>
+      <span className="usage-total">
+        {total} 条数据，共 {pages} 页
+      </span>
       <div className="usage-footer-right">
         <select
           className="select usage-pagesize"

@@ -413,3 +413,50 @@ test("明细列表在窄窗口也能读：来源列与金额列固定宽", () =>
   assert.match(CSS, /\.usage-delta\.gain \{\s*color: var\(--accent\);/);
   assert.match(CSS, /\.usage-modal \{[\s\S]*max-height: min\(780px, 88vh\);/);
 });
+
+// ========== G1 新增 ==========
+
+test("G1 时间范围：超 30 天自动收敛（替换报错），锚点固定另一端", () => {
+  // clampRange 替代 validateRange：不再返回错误文本，直接钳位返回
+  assert.ok(!USAGE_LIST.includes("validateRange"), "旧的 validateRange 应被移除");
+  assert.ok(USAGE_LIST.includes("export function clampRange("), "应有 clampRange 函数");
+  assert.match(USAGE_LIST, /anchor: "from" \| "to" \| "both"/, "应有 anchor 参数指明锚点");
+  // 三条钳位规则都要在
+  assert.ok(USAGE_LIST.includes("if (a > today) a = today"), "规则1：from 不能选未来");
+  assert.ok(USAGE_LIST.includes("if (b > today) b = today"), "规则1：to 不能选未来");
+  assert.ok(USAGE_LIST.includes("if (a > b)"), "规则2：from ≤ to");
+  assert.ok(USAGE_LIST.includes("rangeDayCount(a, b) > 30"), "规则3：区间 ≤ 30 天");
+  // anchor="to" 时固定 to 改 from；anchor="from" 时固定 from 改 to
+  assert.ok(USAGE_LIST.includes('if (anchor === "to")'), "to 锚点时改 from");
+  assert.ok(USAGE_LIST.includes("a = addDays(b, -29)"), "to 锚点：from = to - 29");
+  assert.ok(USAGE_LIST.includes("b = addDays(a, 29)"), "from 锚点：to = from + 29");
+  assert.ok(USAGE_LIST.includes("if (b > today) b = today"), "收敛后 to 还要再卡今天");
+});
+
+test("G1 UsageRangeBar：选日期时即时收敛，不再有报错和禁用确定按钮", () => {
+  // changeFrom / changeTo 两个回调里直接调 clampRange 并双写 draft
+  assert.match(
+    USAGE_LIST,
+    /const changeFrom = \(val: string\) => \{\s*const \{ from, to \} = clampRange\(val, draftTo, "from"\);/,
+    "选 from 时以 from 为锚点调 clampRange",
+  );
+  assert.match(
+    USAGE_LIST,
+    /const changeTo = \(val: string\) => \{\s*const \{ from, to \} = clampRange\(draftFrom, val, "to"\);/,
+    "选 to 时以 to 为锚点调 clampRange",
+  );
+  // 不再有 draftError / disabled 按钮
+  assert.ok(!USAGE_LIST.includes("draftError"), "不应再有 draftError 报错态");
+  assert.ok(!USAGE_LIST.includes("disabled={draftError !== null}"), "确定按钮不应再因错误而禁用");
+  assert.ok(!USAGE_LIST.includes("useMemo"), "不再需要 useMemo 算错误");
+  assert.ok(USAGE_LIST.includes('className="usage-range-hint">最多可选 30 天'), "hint 改为静态提示");
+});
+
+test("G1 明细页底部：显示条目数和总页数", () => {
+  assert.ok(
+    USAGE_LIST.includes("{total} 条数据，共 {pages} 页"),
+    "底部文案应同时显示条数和页数",
+  );
+  assert.ok(!USAGE_LIST.includes('共 {total} 条数据"'), "旧的只显示条数的文案已移除");
+  assert.ok(USAGE_LIST.includes("const pages = Math.max(1, Math.ceil(total / pageSize))"), "pages 变量已在组件内计算");
+});

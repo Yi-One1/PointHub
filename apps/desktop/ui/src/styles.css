@@ -1691,6 +1691,20 @@ textarea {
   animation: breathe 1.6s ease-in-out infinite;
 }
 
+/* `.boot-mark` 的 display 覆盖了前面通用的 `.mark-dark { display:none }`，
+   这里按主题补回显隐，否则加载页会同时出现亮色和暗色两个图标。 */
+.boot-mark.mark-dark {
+  display: none;
+}
+
+html[data-theme="dark"] .boot-mark.mark-light {
+  display: none;
+}
+
+html[data-theme="dark"] .boot-mark.mark-dark {
+  display: block;
+}
+
 @keyframes breathe {
   50% {
     opacity: 0.55;

@@ -54,3 +54,13 @@ test("浏览器授权步骤写成正式的三步", () => {
 test("主内容区为滚动条留位，切换导入方式时宽度不跳", () => {
   assert.match(rule("main"), /scrollbar-gutter:\s*stable;/, "缺 scrollbar-gutter: stable 会抖 10px");
 });
+
+test("启动加载页只显示一个品牌图标：亮/暗两版按主题互斥", () => {
+  assert.ok(APP.includes('className="boot-mark mark-light"'));
+  assert.ok(APP.includes('className="boot-mark mark-dark"'));
+  // .boot-mark 写在文件末尾，display:block 会盖掉前面 .mark-dark 的隐藏规则，
+  // 必须在这里按主题再声明一次，否则亮色主题下两个图标会同时出现。
+  assert.match(CSS, /\.boot-mark\.mark-dark\s*\{\s*display:\s*none;/);
+  assert.match(CSS, /html\[data-theme="dark"\]\s*\.boot-mark\.mark-light\s*\{\s*display:\s*none;/);
+  assert.match(CSS, /html\[data-theme="dark"\]\s*\.boot-mark\.mark-dark\s*\{\s*display:\s*block;/);
+});

@@ -777,6 +777,54 @@ pub async fn credit_scope_months(
     Ok(series)
 }
 
+/// 统计页两张图一次取：同一年只扫一遍，跨年退化为两次扫描（契约 §5）。
+///
+/// `month_year` 是月度光标的年份（可翻到别的年份），`year` 是年度图的年份。
+/// 两条旧命令保留给老客户端，内部同样走引擎的合并入口。
+#[tauri::command]
+pub async fn credit_scope_both(
+    app: AppHandle,
+    state: State<'_, SharedState>,
+    scope: ScopeInput,
+    month_year: i32,
+    month: u32,
+    year: i32,
+) -> Result<ph_engine::CreditScopeBoth, String> {
+    remote_guard(state.inner()).await?;
+    if !(2000..=2100).contains(&month_year) {
+        return Err(format!("年份应落在 2000–2100 之间：{month_year}"));
+    }
+    if !(1..=12).contains(&month) {
+        return Err(format!("月份应落在 1–12 之间：{month}"));
+    }
+    if !(2000..=2100).contains(&year) {
+        return Err(format!("年份应落在 2000–2100 之间：{year}"));
+    }
+
+    let (scope, both) = {
+        let engine = state.engine.lock().await;
+        let scope = resolve_scope(&engine, scope)?;
+        let both = engine.credit_scope_both(&scope, month_year, month, year);
+        (scope, both)
+    };
+
+    // 补拉：同一年时年度窗口已含该月，只规划一次；跨年两个窗口各补一次。
+    if let (Some(month_start), Some(month_end_day), Some(year_start), Some(year_end)) = (
+        chrono::NaiveDate::from_ymd_opt(month_year, month, 1),
+        month_end(month_year, month),
+        chrono::NaiveDate::from_ymd_opt(year, 1, 1),
+        chrono::NaiveDate::from_ymd_opt(year, 12, 31),
+    ) {
+        if month_year == year {
+            spawn_usage_backfill_for(&app, &scope, year_start, year_end);
+        } else {
+            spawn_usage_backfill_for(&app, &scope, month_start, month_end_day);
+            spawn_usage_backfill_for(&app, &scope, year_start, year_end);
+        }
+    }
+    Ok(both)
+}
+
 /// 某月最后一天（补拉区间要按整月切，超出今天的部分由规划层截断）。
 fn month_end(year: i32, month: u32) -> Option<chrono::NaiveDate> {
     let (next_year, next_month) = if month == 12 {

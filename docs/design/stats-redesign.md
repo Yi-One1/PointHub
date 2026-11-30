@@ -80,11 +80,24 @@ credit_scope_months(state, app, scope: ScopeInput, year: i32) -> Result<CreditSe
 
 用结构体整体传参（`account_id` 落 snake_case，避开 Tauri 参数名 camelCase 歧义）：`invoke("credit_scope_days", { scope: { vendor, account_id }, year, month })`。
 
+### 7.1 合并命令（两张图一次取）
+
+```rust
+credit_scope_both(state, app, scope: ScopeInput, month_year: i32, month: u32, year: i32)
+    -> Result<CreditScopeBoth, String>
+// CreditScopeBoth { days: CreditSeries, months: CreditSeries }
+```
+
+- **同一年才合并**：`month_year == year` 时月度窗口落在年度窗口内，`walk_scope` 只走一遍，两个投影同源；跨年（月度光标翻到别的年份）两个窗口互不包含，退化为两次扫描——但仍是**一次 IPC**。
+- **未来月由投影自己产出**：合并后的扫描窗口右端是 `min(12-31, today)`，未来月在逐日并集里一个点都没有；月度投影必须自行产出定长占位点，`date` 是真实日历日（前端靠 `date > today` 判未来月）。若改成「从并集里筛」，点数会变少，「定长不跳点」即破。
+- 两条旧命令 `credit_scope_days` / `credit_scope_months` **保留**（老客户端兼容），内部改为调 `credit_scope_both`；参数名与错误文案不变。依赖方向只允许「旧 → 新」。
+- 补拉：同一年只按年度窗口规划一次；跨年按月度、年度各规划一次。
+
 错误消息固定：远程模式复用 `remote_guard()`（`远程模式下账号由电脑管理，请到电脑上操作`）；平台串复用 `parse_vendor_filter()`（`不认识的平台：{id}`）；`年份应落在 2000–2100 之间：{year}`；`月份应落在 1–12 之间：{month}`；账号两类见 §3。**未来月/未来年不报错**，返回定长全 `None` 点。
 
 返回后异步补拉：新私有 fn `spawn_usage_backfill_for(&app, &scope, from, to)`（不改现有 `spawn_usage_backfill`）；账号作用域只补该账号——新增 `Engine::plan_usage_backfill_for(&mut self, scope, from, to)`，内部先调现有 `plan_usage_backfill(vendor, ..)` 再按账号 `retain`（给 `BackfillAccountPlan` 加 `pub fn account_id(&self) -> &str`）。事件沿用 `ph://usage-backfill`，`UsageBackfillEvent` 增 `account_id: Option<String>`，前端按 `(vendor, account_id)` 判断是否重绘。
 
-前端：两张图共用同一 `TrendScope` state，平台标签 → `vendor`、账号下拉 → `account_id`，切换即重取，不做前端过滤；面板切月度/年度只换请求参数，不重置 scope。新类型写 `types.ts`（`CreditPoint` / `CreditSeries`），`api.ts` 加 `creditScopeDays` / `creditScopeMonths`，组件不写命令名。
+前端：两张图共用同一 `TrendScope` state，平台标签 → `vendor`、账号下拉 → `account_id`，切换即重取，不做前端过滤；面板切月度/年度只换请求参数，不重置 scope。新类型写 `types.ts`（`CreditPoint` / `CreditSeries` / `CreditScopeBoth`），`api.ts` 加 `creditScopeBoth`（旧的 `creditScopeDays` / `creditScopeMonths` 从前端移除，本页只走合并命令），组件不写命令名。
 
 - 曲线**沿用 `TrendChart.tsx` 的 `smoothPath`（Fritsch–Carlson），不重写公式**；每个 key 单独切「连续非 `null` 区间」逐段调用（单点区间它已画成短横线）。取 0 只在一处：`const plot = (v: number | null) => v ?? 0`，读数 `v == null ? "—" : fmt(v)`，禁止组件里散落 `|| 0`。
 - 悬停读数：`≈` 只加在积分线（`sampled === false`；新增/消耗是明细直接求和，加 ≈ 等于把真数据说成估算）。`total === null` 按 `accounts` + 有无 `up/down` 判**三态**，不许合并成一句：`0 < accounts < accounts_total` → 「只含 N/M 个账号」（覆盖不足，补拉也补不回）；`accounts === 0` 且 `up/down` 全 null → 「该范围还没有官方明细」；`accounts === 0` 但 `up/down` 有值 → 「这段只有流水，无余额快照」（§8 末句：更早年份允许只有流水）。**未来月/未来点不属于这三态**：年度图的未来月 `total/accounts/up/down` 全空，但那不是「缺明细」（§6 要求占位不跳点），落进第 2 态就是对着未发生的月份说假话，须单独第四态「未来月份，暂无数据」（短版「未来月份」），且不得带补拉暗示。动作类提示（点刷新补拉）只放页级/面板空状态，不放进悬停卡——`.ttip` 是 `pointer-events: none`，写进去就是误导；`first_flow === null` 走空状态，不画假线。**轴的显隐与画哪几条线，按线独立判定**（哪条线整段无点，该线与其轴都不出现，判据落在 `stats.ts` 的 `presenceOf` / `visibilityOf` 纯函数里，组件不许再有 `visible.includes(...)` 式的布尔）：把三条线压进一个 `hasFlow` 布尔，就会在「关掉消耗、只剩全 null 的新增」时画出一条不存在的右轴——和三态的坑同源，别在组合判断上再压一次。
@@ -94,7 +107,7 @@ credit_scope_months(state, app, scope: ScopeInput, year: i32) -> Result<CreditSe
 | 项 | 上限 |
 |---|---|
 | `MAX_LOOKBACK_DAYS` | **731**（约两年，够「去年 1 月 → 今天」的年度图） |
-| 单次读文件 + 扫快照 | **2 次**：`load_snapshots(20000)` + `load_usage_cache()`；**一次读取，禁止随日期循环重复**。20000 行是**硬上限**，超出丢弃——只影响更早的真快照覆盖，不影响曲线连续性（倒推照旧） |
+| 单次读文件 + 扫快照 | **2 次**：`load_snapshots(20000)` + `load_usage_cache()`；**一次读取，禁止随日期循环重复**。合并命令同一年仍是 2 次（跨年退化才是 4 次）。20000 行是**硬上限**，超出丢弃——只影响更早的真快照覆盖，不影响曲线连续性（倒推照旧） |
 | 明细查表 + 返回点数 | 逐日按键查 `Map`，≤ 731 × 账号数；月度 28–31 点、年度固定 12 点（前端无需分页） |
 | 预算·**第一档（拦截线）** | 典型形态 = ≤10 账号 / ≤1500 天窗口 / **每天 ≤1 条快照** / 快照停在当前真实规模（≤20000 行）；**引擎侧 P95 ≤ 50 ms，单次命令**（不含 IPC 与补拉规划，也不是端到端）；实测 **23 ms**（6 账号 × 700 天 / 4,200 行）→ 通过，2× 余量 |
 | 预算·**第二档（不拦截，只登记）** | 硬上限 = 5 万条明细 / 20000 行快照；**不设达标线**，只登记实测 **97.6 ms**（年度 135.8 ms）；**地板按形态 14 / 44 / 47 ms**（① 8.4+5.6 / ② 35.8+8.3 / ③ 31.1+16.1，QA 独立复测）⇒ 优化算法在 ②③ 上收益上限约 50 ms，**在 ① 上已达标、无收益**；耗时**随快照行数增长**（IO 主导；4200→23 / 17520→58.8 / 20000→97.6 ms，单行成本 5.5 / 3.4 / 4.9 µs——**不承诺形状，不写「正比」**），查询窗口只影响逐日聚合那一小段（P50 差几 ms，P95 受偶发抖动影响）|

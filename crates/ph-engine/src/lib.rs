@@ -179,6 +179,19 @@ pub struct CreditSeries {
     pub points: Vec<CreditPoint>,
 }
 
+/// 一次扫描同时产出两个投影（契约 §5「一次倒推，两个投影」）。
+///
+/// 月度与年度年份相同时只走一遍 `walk_scope`：月度窗口天然落在年度窗口里，
+/// 两张图因此不可能在「账号数 / 首笔明细 / 采样判定」上各算各的。年份不同时
+/// 两个窗口互不包含，只能各走一遍（退化路径，仍只有一次 IPC）。
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
+pub struct CreditScopeBoth {
+    /// 月度投影：该月逐日。
+    pub days: CreditSeries,
+    /// 年度投影：固定 12 点。
+    pub months: CreditSeries,
+}
+
 /// `walk_scope` 的一次扫描结果。
 ///
 /// 比契约里写的 `Vec<(NaiveDate, CreditPoint)>` 多带 `accounts_total` 与
@@ -3475,48 +3488,11 @@ impl Engine {
     /// 与旧的 `series` / `daily_series` 完全独立：`total` 是 `Option`
     /// （拿不到就是没有，不填 0），并给出「参与合计的账号数」。
     /// 未来月不报错，返回该月定长全 `None` 点。
-    pub fn credit_points_days(
-        &self,
-        scope: &TrendScope,
-        year: i32,
-        month: u32,
-    ) -> CreditSeries {
-        let today = chrono::Local::now().date_naive();
-        // 非法年月由命令层拦住，这里只保证不 panic。
-        let (Some(first), Some(last)) = (
-            chrono::NaiveDate::from_ymd_opt(year, month, 1),
-            month_last_day(year, month),
-        ) else {
-            return self.empty_credit_series(scope);
-        };
-        let to = last.min(today);
-        let ScopeWalk {
-            accounts_total,
-            first_flow,
-            days,
-        } = self.walk_scope(scope, first, to);
-
-        let points = if to < first {
-            // 整月在将来：照样给满 28–31 个空点，前端不用为未来月写特例。
-            let mut out = Vec::new();
-            let mut day = first;
-            while day <= last {
-                out.push(CreditPoint {
-                    date: fmt_day(day),
-                    ..Default::default()
-                });
-                day += chrono::Duration::days(1);
-            }
-            out
-        } else {
-            days.into_iter().map(|(_, p)| p).collect()
-        };
-
-        CreditSeries {
-            accounts_total,
-            first_flow: first_flow.map(fmt_day),
-            points,
-        }
+    ///
+    /// 单图入口只留给旧客户端；新前端走 `credit_scope_both` 一次取两张图。
+    /// 这里同年必然合并（年度窗口已含该月），不另写一份单月扫描。
+    pub fn credit_points_days(&self, scope: &TrendScope, year: i32, month: u32) -> CreditSeries {
+        self.credit_scope_both(scope, year, month, year).days
     }
 
     /// 统计页年度序列：固定 12 个点（1–12 月），未来月占位不跳点。
@@ -3525,65 +3501,71 @@ impl Engine {
     /// `up`/`down` 是该自然月**逐日之和**（与月度图同一份逐日值），
     /// 不是「月末值 − 月初值」。
     pub fn credit_points_months(&self, scope: &TrendScope, year: i32) -> CreditSeries {
-        use chrono::Datelike;
+        self.credit_scope_both(scope, year, 1, year).months
+    }
 
+    /// 一次扫描同时给出月度与年度两个投影（统计页两张图只发一个请求）。
+    ///
+    /// **同一年才合并**：月度窗口是年度窗口的子集，一次 `walk_scope` 就够，
+    /// 两张图同源，不可能在「账号数 / 首笔明细 / 采样判定」上各算一套。
+    /// 跨年时（月度光标可以翻到别的年份）两个窗口互不包含，退化回两次扫描，
+    /// 但口径仍出自同一套 `project_*`，规则没有第二份。
+    ///
+    /// 未来月/未来年由投影自己产出占位点（`date` 是真实日历日），不是从并集里
+    /// 筛——合并后的扫描窗口右端是 `min(12-31, today)`，未来月在那里没有点。
+    pub fn credit_scope_both(
+        &self,
+        scope: &TrendScope,
+        month_year: i32,
+        month: u32,
+        year: i32,
+    ) -> CreditScopeBoth {
+        let today = chrono::Local::now().date_naive();
+
+        if month_year == year {
+            let Some(first) = chrono::NaiveDate::from_ymd_opt(year, 1, 1) else {
+                return CreditScopeBoth {
+                    days: self.empty_credit_series(scope),
+                    months: self.empty_credit_series(scope),
+                };
+            };
+            let last = chrono::NaiveDate::from_ymd_opt(year, 12, 31).unwrap_or(first);
+            let walk = self.walk_scope(scope, first, last.min(today));
+            return CreditScopeBoth {
+                days: project_month_points(&walk, month_year, month, today),
+                months: project_year_points(&walk, year, today),
+            };
+        }
+
+        CreditScopeBoth {
+            days: self.credit_points_days_once(scope, month_year, month),
+            months: self.credit_points_months_once(scope, year),
+        }
+    }
+
+    /// 跨年退化用：只扫月度窗口。
+    fn credit_points_days_once(&self, scope: &TrendScope, year: i32, month: u32) -> CreditSeries {
+        let today = chrono::Local::now().date_naive();
+        // 非法年月由命令层拦住，这里只保证不 panic。
+        let (Some(first), Some(last)) = (
+            chrono::NaiveDate::from_ymd_opt(year, month, 1),
+            month_last_day(year, month),
+        ) else {
+            return self.empty_credit_series(scope);
+        };
+        let walk = self.walk_scope(scope, first, last.min(today));
+        project_month_points(&walk, year, month, today)
+    }
+
+    /// 跨年退化用：只扫年度窗口。
+    fn credit_points_months_once(&self, scope: &TrendScope, year: i32) -> CreditSeries {
         let today = chrono::Local::now().date_naive();
         let Some(first) = chrono::NaiveDate::from_ymd_opt(year, 1, 1) else {
             return self.empty_credit_series(scope);
         };
         let last = chrono::NaiveDate::from_ymd_opt(year, 12, 31).unwrap_or(first);
-        let to = last.min(today);
-        let ScopeWalk {
-            accounts_total,
-            first_flow,
-            days,
-        } = self.walk_scope(scope, first, to);
-
-        // 逐日 up/down 按自然月累加：和月度图取的是同一份逐日值，口径不可能不一致。
-        let mut month_up: [Option<f64>; 12] = [None; 12];
-        let mut month_down: [Option<f64>; 12] = [None; 12];
-        let mut by_day: std::collections::BTreeMap<chrono::NaiveDate, CreditPoint> =
-            std::collections::BTreeMap::new();
-        for (day, point) in days {
-            let slot = day.month() as usize - 1;
-            if let Some(up) = point.up {
-                *month_up[slot].get_or_insert(0.0) += up;
-            }
-            if let Some(down) = point.down {
-                *month_down[slot].get_or_insert(0.0) += down;
-            }
-            by_day.insert(day, point);
-        }
-
-        let mut points = Vec::with_capacity(12);
-        for month in 1..=12u32 {
-            let Some(end) = month_last_day(year, month) else {
-                continue;
-            };
-            let future = (year, month) > (today.year(), today.month());
-            let current = year == today.year() && month == today.month();
-            let value_date = if current { today } else { end };
-            let mut point = CreditPoint {
-                date: fmt_day(value_date),
-                ..Default::default()
-            };
-            if !future {
-                if let Some(found) = by_day.get(&value_date) {
-                    point.total = found.total;
-                    point.accounts = found.accounts;
-                    point.sampled = found.sampled;
-                }
-                point.up = month_up[month as usize - 1];
-                point.down = month_down[month as usize - 1];
-            }
-            points.push(point);
-        }
-
-        CreditSeries {
-            accounts_total,
-            first_flow: first_flow.map(fmt_day),
-            points,
-        }
+        let walk = self.walk_scope(scope, first, last.min(today));
+        project_year_points(&walk, year, today)
     }
 
     /// 作用域内**当前仍纳管**的账号。删掉的账号不占历史合计。
@@ -4167,6 +4149,103 @@ fn month_last_day(year: i32, month: u32) -> Option<chrono::NaiveDate> {
 /// 统计图用的日期串：带上年份，年度图跨年不会有歧义。
 fn fmt_day(day: chrono::NaiveDate) -> String {
     day.format("%Y-%m-%d").to_string()
+}
+
+/// 月度投影：从一次 `walk_scope` 的逐日点里取出该月。
+///
+/// 未来月（`last.min(today) < first`）由这里**自己产出**定长占位点，`date` 是
+/// 真实日历日——前端靠 `date > today` 判未来月。不能「从并集里筛」：合并后的
+/// 扫描窗口右端是 `min(12-31, today)`，未来月在那里一个点都没有。
+fn project_month_points(
+    walk: &ScopeWalk,
+    year: i32,
+    month: u32,
+    today: chrono::NaiveDate,
+) -> CreditSeries {
+    use chrono::Datelike;
+
+    let points = match (
+        chrono::NaiveDate::from_ymd_opt(year, month, 1),
+        month_last_day(year, month),
+    ) {
+        (Some(first), Some(last)) if last.min(today) < first => {
+            let mut out = Vec::new();
+            let mut day = first;
+            while day <= last {
+                out.push(CreditPoint {
+                    date: fmt_day(day),
+                    ..Default::default()
+                });
+                day += chrono::Duration::days(1);
+            }
+            out
+        }
+        (Some(_), Some(_)) => walk
+            .days
+            .iter()
+            .filter(|(day, _)| day.year() == year && day.month() == month)
+            .map(|(_, point)| point.clone())
+            .collect(),
+        _ => Vec::new(),
+    };
+
+    CreditSeries {
+        accounts_total: walk.accounts_total,
+        first_flow: walk.first_flow.map(fmt_day),
+        points,
+    }
+}
+
+/// 年度投影：固定 12 点，已过月取月末、本月取今天、未来月取月末占位。
+///
+/// `up`/`down` 按自然月累加**逐日值**（与月度图同一份），不是「月末值 − 月初值」。
+fn project_year_points(walk: &ScopeWalk, year: i32, today: chrono::NaiveDate) -> CreditSeries {
+    use chrono::Datelike;
+
+    let mut month_up: [Option<f64>; 12] = [None; 12];
+    let mut month_down: [Option<f64>; 12] = [None; 12];
+    let mut by_day: std::collections::BTreeMap<chrono::NaiveDate, &CreditPoint> =
+        std::collections::BTreeMap::new();
+    for (day, point) in &walk.days {
+        let slot = day.month() as usize - 1;
+        if let Some(up) = point.up {
+            *month_up[slot].get_or_insert(0.0) += up;
+        }
+        if let Some(down) = point.down {
+            *month_down[slot].get_or_insert(0.0) += down;
+        }
+        by_day.insert(*day, point);
+    }
+
+    let mut points = Vec::with_capacity(12);
+    for month in 1..=12u32 {
+        let Some(end) = month_last_day(year, month) else {
+            continue;
+        };
+        let future = (year, month) > (today.year(), today.month());
+        let current = year == today.year() && month == today.month();
+        let value_date = if current { today } else { end };
+        let mut point = CreditPoint {
+            date: fmt_day(value_date),
+            ..Default::default()
+        };
+        if !future {
+            if let Some(found) = by_day.get(&value_date) {
+                point.total = found.total;
+                point.accounts = found.accounts;
+                point.sampled = found.sampled;
+            }
+            point.up = month_up[month as usize - 1];
+            point.down = month_down[month as usize - 1];
+        }
+        points.push(point);
+    }
+
+    CreditSeries {
+        accounts_total: walk.accounts_total,
+        first_flow: walk.first_flow.map(fmt_day),
+        points,
+    }
 }
 
 /// 两份额度的凭据是否持有**完全相同**的令牌。
@@ -7542,6 +7621,129 @@ mod tests {
                 year.points[month as usize - 1].date,
                 month_last(2100, month).format("%Y-%m-%d").to_string(),
                 "{month} 月的占位点必须带真实月末日期，否则前端判不出未来月"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 契约 §5「一次倒推，两个投影」：同一年合并后，两张图必须逐字段等于
+    /// 各自单图入口的结果；分母、起点、月合计也必须出自同一份逐日值。
+    #[test]
+    fn credit_scope_both_same_year_is_one_source_for_both_projections() {
+        let today = chrono::Local::now().date_naive();
+        let (py, pm) = prev_month(today);
+        let (start, end) = (dt(py, pm, 1), month_last(py, pm));
+        let (dir, e, accs) = stats_engine(
+            "v2-both-same-year",
+            &[(Vendor::WorkBuddy, "主号"), (Vendor::TraeCn, "小号")],
+        );
+        for acc in &accs {
+            push_balance(&e, acc, today, 20, 1000.0);
+        }
+        let mut rows = Vec::new();
+        for acc in &accs {
+            rows.extend(daily_flow(acc, start, end, 10.0, 1.0));
+            rows.push((acc, today, 3.0, 2.0));
+        }
+        seed_flow(&e, &rows);
+
+        let both = e.credit_scope_both(&all_scope(), today.year(), today.month(), today.year());
+        assert_eq!(
+            both.days,
+            e.credit_points_days(&all_scope(), today.year(), today.month()),
+            "合并后月度投影必须与单图入口逐字段一致"
+        );
+        assert_eq!(
+            both.months,
+            e.credit_points_months(&all_scope(), today.year()),
+            "合并后年度投影必须与单图入口逐字段一致"
+        );
+
+        // 同一份扫描：分母与起点两张图完全一致（不是各算一遍）。
+        assert_eq!(both.days.accounts_total, both.months.accounts_total);
+        assert_eq!(both.days.first_flow, both.months.first_flow);
+
+        // 本月这一格：年度月合计 = 本月逐日 up/down 之和；余额 = 今天那个点。
+        let slot = &both.months.points[today.month() as usize - 1];
+        let sum_up: f64 = both.days.points.iter().filter_map(|p| p.up).sum();
+        let sum_down: f64 = both.days.points.iter().filter_map(|p| p.down).sum();
+        assert_eq!(slot.up, Some(sum_up), "年度月合计必须等于同月逐日之和");
+        assert_eq!(slot.down, Some(sum_down));
+        assert_eq!(slot.total, both.days.points.last().and_then(|p| p.total));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 契约：月度光标翻到别的年份时两个窗口互不包含，退化为两次扫描；
+    /// 每个投影仍必须等于它自己的单图入口（口径没有第二份）。
+    #[test]
+    fn credit_scope_both_cross_year_falls_back_to_two_projections() {
+        let today = chrono::Local::now().date_naive();
+        let last_year = today.year() - 1;
+        let (dir, e, accs) = stats_engine("v2-both-cross-year", &[(Vendor::WorkBuddy, "主号")]);
+        let acc = &accs[0];
+        push_balance(&e, acc, today, 20, 1000.0);
+        seed_flow(
+            &e,
+            &daily_flow(acc, dt(last_year, 3, 1), today, 10.0, 1.0),
+        );
+
+        // 月度看今年本月、年度看去年的十二个月：跨年。
+        let both = e.credit_scope_both(&all_scope(), today.year(), today.month(), last_year);
+        assert_eq!(
+            both.days,
+            e.credit_points_days(&all_scope(), today.year(), today.month()),
+            "退化路径的月度投影仍要与单图入口一致"
+        );
+        assert_eq!(
+            both.months,
+            e.credit_points_months(&all_scope(), last_year),
+            "退化路径的年度投影仍要与单图入口一致"
+        );
+        assert_eq!(both.months.points.len(), 12, "跨年退化也不能少点");
+        assert_eq!(both.months.points[2].up, Some(10.0 * 31.0), "去年 3 月整整一月都有明细");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 契约 §6 + §5：未来月的占位点由投影**自己产出**，`date` 是真实日历日。
+    ///
+    /// 合并后的扫描窗口右端只到 today，未来月在那里一个点都没有——若改成
+    /// 「从并集里筛」，点数会变少，「定长不跳点」当场破。
+    #[test]
+    fn credit_scope_both_future_month_is_projected_not_filtered() {
+        let today = chrono::Local::now().date_naive();
+        let (dir, e, _) = stats_engine("v2-both-future", &[]);
+
+        let both = e.credit_scope_both(&all_scope(), 2100, 2, 2100);
+        assert_eq!(both.days.points.len(), 28, "未来月也要定长（2100 年 2 月 28 天）");
+        for day in 1..=28u32 {
+            assert_eq!(
+                both.days.points[day as usize - 1].date,
+                format!("2100-02-{day:02}"),
+                "{day} 日的占位点日期必须是真实日期"
+            );
+        }
+        assert_eq!(both.months.points.len(), 12);
+        for month in 1..=12u32 {
+            assert_eq!(
+                both.months.points[month as usize - 1].date,
+                month_last(2100, month).format("%Y-%m-%d").to_string(),
+                "{month} 月的占位点必须带真实月末日期"
+            );
+        }
+
+        // 当年内的未来月：合并扫描（窗口到 today）同样不能少点。
+        if today.month() < 12 {
+            let next = today.month() + 1;
+            let both = e.credit_scope_both(&all_scope(), today.year(), next, today.year());
+            assert_eq!(
+                both.days.points.len(),
+                month_last(today.year(), next).day() as usize,
+                "{next} 月还没到，但点数必须定长"
+            );
+            assert!(
+                both.days.points.iter().all(|p| p.date > today.format("%Y-%m-%d").to_string()),
+                "未来月的每个占位日期都必须在今天之后"
             );
         }
 

@@ -64,12 +64,12 @@ test("「趋势」这个说法在两处用户可见位置都换掉（菜单 / �
   assert.ok(!/>\s*趋势\s*</.test(APP), "总览里不该再有「趋势」按钮字样");
 });
 
-test("统计页有「月度统计」与「年度统计」两个区块，各取各的数据", () => {
+test("统计页有「月度统计」与「年度统计」两个区块，一次请求各取各的投影", () => {
   assert.ok(TRENDS.includes("月度统计"));
   assert.ok(TRENDS.includes("年度统计"));
-  // 新版命令：作用域结构体整体传参，月度带 year/month、年度只带 year
-  assert.match(TRENDS, /\.creditScopeDays\(scopeObj,/, "本月每日走 credit_scope_days");
-  assert.match(TRENDS, /\.creditScopeMonths\(scopeObj, year\)/, "本年度走 credit_scope_months");
+  // 合并命令：一次 IPC 同时带月度（月）与年度（年）参数，后端按需合并扫描
+  assert.match(TRENDS, /\.creditScopeBoth\(scopeObj, cursor\.year, cursor\.month, year\)/,
+    "两张图必须共用 credit_scope_both");
   // 两条曲线都走共用映射（唯一口径在 stats.toStatsPoints，null 原样保留）
   assert.ok(TRENDS.includes("toStatsPoints(days.points, false)"));
   assert.ok(TRENDS.includes("toStatsPoints(months.points, true)"));
@@ -80,17 +80,14 @@ test("统计页有「月度统计」与「年度统计」两个区块，各取�
   assert.ok(TRENDS.includes("所选年份还没有官方数据"));
 });
 
-test("两张图的请求错误各记各的，不互相抹掉", () => {
-  assert.ok(TRENDS.includes("const [dayError, setDayError]"));
-  assert.ok(TRENDS.includes("const [monthError, setMonthError]"));
-  assert.ok(!/const \[error, setError\] = useState/.test(TRENDS), "不该再共用一个 error");
-  // 月度卡片只渲染 dayError，年度卡片只渲染 monthError
+test("一次请求一个错误：两张卡都如实显示，不假装其中一张没事", () => {
+  assert.ok(TRENDS.includes("const [loadError, setLoadError]"));
+  assert.ok(!/const \[(dayError|monthError)/.test(TRENDS), "两张图共用一次请求，不该再各记一份错误");
+  // 两张卡片都用同一个错误：请求失败时两张图都拿不到新数据，必须都说清楚。
   const dayCard = TRENDS.slice(TRENDS.indexOf("月度统计 ·"), TRENDS.indexOf("年度统计 ·"));
-  assert.ok(dayCard.includes("{dayError &&"), "本月区块应只显示 dayError");
-  assert.ok(!dayCard.includes("monthError"), "本月区块不该显示年份请求的错误");
+  assert.ok(dayCard.includes("{loadError &&"), "本月区块要显示请求错误");
   const yearCard = TRENDS.slice(TRENDS.indexOf("年度统计 ·"));
-  assert.ok(yearCard.includes("{monthError &&"), "本年度区块应只显示 monthError");
-  assert.ok(!yearCard.includes("dayError"), "本年度区块不该显示月份请求的错误");
+  assert.ok(yearCard.includes("{loadError &&"), "本年度区块也要显示请求错误");
 });
 
 test("远程模式配对成功时把用户从趋势页送回总览（不留白屏）", () => {
@@ -200,8 +197,8 @@ test("统计起点：首次官方积分变化；起点后三条线同时存在",
     TRENDS.includes("monthSpan = daysInMonth(cursor.year, cursor.month)"),
     "月度时段边界要算出来（补拉事件与覆盖说明共用一份）",
   );
-  assert.ok(TRENDS.includes("setDays(series)"), "月度取整月数据");
-  assert.ok(TRENDS.includes("setMonths(series)"), "年度取完整 12 个月，不裁剪");
+  assert.ok(TRENDS.includes("setDays(both.days)"), "月度取整月数据");
+  assert.ok(TRENDS.includes("setMonths(both.months)"), "年度取完整 12 个月，不裁剪");
   assert.ok(!TRENDS.includes("maskTrend("), "左边界空白由后端给，前端不再裁");
   // 左边界造成的空白要有交代：时段早于 first_flow 时给一句「数据自 … 起」
   assert.match(TRENDS, /coverageLine\(monthStart, monthEnd, days\.first_flow\)/);
@@ -320,8 +317,8 @@ test("统计页「刷新」调用总览同一条刷新路径，完成后重读�
   // 刷新会落新快照、补上明细 → 缓存整体作废，再静默重绘两张图（不闪空白）。
   assert.match(
     TRENDS,
-    /cache\.current\.clear\(\);\s*loadDays\(true\);\s*loadMonths\(true\);/,
-    "刷新后必须先作废缓存再静默重绘",
+    /cache\.current\.clear\(\);\s*loadBoth\(true\);/,
+    "刷新后必须先作废缓存再静默重绘两张图",
   );
   // 刷新期间禁用按钮，防连点叠请求。
   assert.match(TRENDS, /disabled=\{busy !== null\}/);
@@ -359,8 +356,7 @@ test("统计页按需补拉官方明细：先秒开，补完静默重绘", () =>
   assert.ok(ENGINE.includes("fn daily_usage_from_rows("));
   // 界面：静默重绘（不清空旧图），不再弹出「已按官方明细更新」提示
   assert.ok(TRENDS.includes('listen<BackfillPayload>("ph://usage-backfill"'));
-  assert.ok(TRENDS.includes("loadDays(true)"));
-  assert.ok(TRENDS.includes("loadMonths(true)"));
+  assert.ok(TRENDS.includes("loadBoth(true)"));
   assert.ok(!TRENDS.includes("已按官方明细更新"), "刷新完成提示应已删除");
 });
 
@@ -371,9 +367,8 @@ test("年度图中间月无数据时总额线接上", () => {
   assert.ok(CHART.includes("total: last"));
   // 新增/消耗不伪造：没有流水仍保持 null。
   assert.ok(CHART.includes("up: m.has_flow ? m.up : null"));
-  // 事件只重绘受影响的图，不再全部重载。
-  assert.ok(TRENDS.includes("coversDay"));
-  assert.ok(TRENDS.includes("payloadYear === year"));
+  // 补拉后整体静默重绘：一次请求供两张图，旧图不清空（不闪空白）。
+  assert.match(TRENDS, /cache\.current\.clear\(\);\s*loadBoth\(true\);/);
 });
 
 test("有明细但当天没有余额采样：总额反推，新增/消耗照画", () => {
@@ -407,10 +402,10 @@ test("网页登录成功后统计页立即重载，并作废旧每日汇总缓�
     /usage_backfill_at[\s\S]{0,120}retain\(\|k, _\| !k\.starts_with\(&prefix\)\)/,
   );
   assert.ok(ENGINE.includes("sync_usage_cache_from_official"));
-  // 前端：统计页监听网页登录事件，先作废缓存再静默重载月度/年度两张图。
+  // 前端：统计页监听网页登录事件，先作废缓存再静默重载合并请求（两张图）。
   assert.match(
     TRENDS,
-    /listen\("ph:\/\/web-login"[\s\S]{0,160}cache\.current\.clear\(\)[\s\S]{0,80}loadDays\(true\)[\s\S]{0,80}loadMonths\(true\)/,
+    /listen\("ph:\/\/web-login"[\s\S]{0,160}cache\.current\.clear\(\)[\s\S]{0,80}loadBoth\(true\)/,
   );
 });
 

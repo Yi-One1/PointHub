@@ -266,6 +266,18 @@ export interface CreditSeries {
 }
 
 /**
+ * 统计页两张图一次取回（`credit_scope_both`）。
+ *
+ * 同一年时后端只扫一遍数据文件，两个投影同源；跨年退化为两次扫描但只有一次 IPC。
+ */
+export interface CreditScopeBoth {
+  /** 月度图：该月逐日 */
+  days: CreditSeries;
+  /** 年度图：固定 12 点 */
+  months: CreditSeries;
+}
+
+/**
  * 统计页的作用域：两张图共用一份。
  *
  * 只传 `account_id`（全局唯一）即可定位账号；`vendor` 与账号平台冲突时后端报错。

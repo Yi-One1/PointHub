@@ -33,15 +33,15 @@ test("新契约：类型与命令一层不落（字段名与 Rust 严格同名�
     assert.match(TYPES, new RegExp(`^\\s+${field}[:?]`, "m"), `CreditSeries 缺字段 ${field}`);
   }
   assert.ok(TYPES.includes("account_id: string | null;"), "CreditScope 的账号字段必须落 snake_case");
+  assert.ok(TYPES.includes("export interface CreditScopeBoth"), "两张图一次取的返回结构要落类型");
   // 结构体整体传参：命令名只在 api.ts 出现，组件不写命令名
   assert.match(
     API,
-    /creditScopeDays: \(scope: CreditScope, year: number, month: number\) =>\s*invoke<CreditSeries>\("credit_scope_days", \{ scope, year, month \}\)/,
+    /creditScopeBoth: \(scope: CreditScope, monthYear: number, month: number, year: number\) =>\s*invoke<CreditScopeBoth>\("credit_scope_both", \{ scope, monthYear, month, year \}\)/,
+    "两张图必须共用一个合并命令（inc/dec 两个旧命令不再由本页调用）",
   );
-  assert.match(
-    API,
-    /creditScopeMonths: \(scope: CreditScope, year: number\) =>\s*invoke<CreditSeries>\("credit_scope_months", \{ scope, year \}\)/,
-  );
+  assert.ok(!API.includes("creditScopeDays"), "旧单图入口已从 api 层移除，避免悄悄退回两次请求");
+  assert.ok(!API.includes("creditScopeMonths"), "旧单图入口已从 api 层移除，避免悄悄退回两次请求");
   assert.ok(!TRENDS.includes('invoke("'), "组件不得直接 invoke：命令名只在 api.ts 出现");
 });
 
@@ -184,10 +184,12 @@ test("作用域三级：平台标签 → 账号下拉，两张图共用一份", 
   // 同一个 scopeObj 喂两张图，切平台/账号即重取（不做前端过滤）
   assert.match(TRENDS, /const scopeObj = useMemo<CreditScope>\(/);
   assert.equal(
-    (TRENDS.match(/creditScopeDays\(scopeObj,|creditScopeMonths\(scopeObj, year\)/g) ?? []).length,
-    2,
-    "两张图各一次请求，作用域都来自 scopeObj",
+    (TRENDS.match(/creditScopeBoth\(scopeObj, cursor\.year, cursor\.month, year\)/g) ?? []).length,
+    1,
+    "两张图共用一次合并请求，作用域都来自 scopeObj",
   );
+  assert.ok(!TRENDS.includes("creditScopeDays("), "不得再各发一次月度请求");
+  assert.ok(!TRENDS.includes("creditScopeMonths("), "不得再各发一次年度请求");
   // 换平台时账号必须一起清掉，否则会拿旧账号去查新平台
   assert.match(TRENDS, /const pickVendor = \(v: string \| null\) => \{\s*setVendor\(v\);\s*setAccountId\(null\);\s*onScope\(v\);/);
 });
@@ -202,14 +204,14 @@ test("作用域 state 在本页内部：App 只给进入时的初始平台", () 
   assert.match(APP, /const openTrends = useCallback\(\(vendor: string \| null\) => \{\s*setTrendScope\(vendor\);\s*setTab\("trends"\);/);
 });
 
-test("补拉事件只重绘受影响的图，且保留旧图不闪空白", () => {
+test("补拉事件按作用域过滤，静默重绘不闪空白", () => {
   assert.match(TRENDS, /listen<BackfillPayload>\("ph:\/\/usage-backfill"/);
   assert.ok(TRENDS.includes("account_id?: string | null;"), "事件已带 account_id，要用来过滤");
   assert.match(TRENDS, /if \(p\?\.account_id && accountId && p\.account_id !== accountId\) return;/);
   assert.match(TRENDS, /if \(p\?\.vendor && vendor && p\.vendor !== vendor\) return;/);
-  // silent 路径不把 days 置空（置空就是闪一下白）
-  assert.match(TRENDS, /if \(!silent\) \{[\s\S]{0,260}setDays\(null\)/);
-  assert.match(TRENDS, /if \(coversDay\) loadDays\(true\);/);
+  // 一次请求供两张图：补完整体静默重绘；silent 路径不把 days 置空（置空就是闪一下白）
+  assert.match(TRENDS, /cache\.current\.clear\(\);\s*loadBoth\(true\);/);
+  assert.match(TRENDS, /if \(!silent\) \{[\s\S]{0,400}setDays\(null\)/);
 });
 
 test("时段切换：标签可点开选择器，未来时段禁用，浮层能逃逸", () => {

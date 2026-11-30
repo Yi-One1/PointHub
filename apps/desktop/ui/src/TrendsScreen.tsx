@@ -3,8 +3,8 @@
  *
  * 这一版与上一版的三个区别（口径变化见 docs/design/stats-redesign.md）：
  *
- * 1. **数据只走一条路**：`credit_scope_days` / `credit_scope_months` 返回的
- *    `CreditSeries` 里，缺数据是 `null` 而不是 0。页面不再 `fillTrend` /
+ * 1. **数据只走一条路**：`credit_scope_both` 一次取回月度与年度两个投影，
+ *    `CreditSeries` 里缺数据是 `null` 而不是 0。页面不再 `fillTrend` /
  *    `maskTrend` —— 那两步的本质就是「把 null 填成 0 / 沿用前值」，与
  *    「缺数据留空」直接冲突。补 0 只发生在 `StatsChart` 画线那一步。
  * 2. **作用域在本页内部**：三级（全部平台 → 平台 → 该平台账号）由本页维护，
@@ -14,8 +14,8 @@
  *    总额是倒推值的读数带 `≈`。
  *
  * 三条约束：两张图各有一份图例 state（合并就是之前两张图连动的 bug）；
- * 月份/年份可能连点，旧响应不许覆盖新选择（见 daySeq / monthSeq）；
- * 补拉事件只重绘受影响的图，且保留旧图不闪空白。
+ * 月份/年份可能连点，旧响应不许覆盖新选择（见 loadSeq）；
+ * 补拉事件按作用域过滤后静默重绘，且保留旧图不闪空白。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -219,24 +219,22 @@ export function TrendsScreen({
   // null = 还在读；拿到信封后结构固定（点数由后端保证），不需要前端裁剪。
   const [days, setDays] = useState<CreditSeries | null>(null);
   const [months, setMonths] = useState<CreditSeries | null>(null);
-  // 两张图的错误各记一份：切月份成功不该顺手抹掉上一年度的失败提示。
-  const [dayError, setDayError] = useState<string | null>(null);
-  const [monthError, setMonthError] = useState<string | null>(null);
+  // 两张图共用一次请求，所以也只有一个错误：失败时两张卡都如实说明。
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   // 两张图各一份图例 state。合并成一份正是本次返工要修的 bug（两张图连动）。
   const [monthVisible, toggleMonth] = useTrendVisible();
   const [yearVisible, toggleYear] = useTrendVisible();
 
-  // 请求序号：连点月份/年份时只认最后一次的结果，先发的旧响应直接丢掉。
-  const daySeq = useRef(0);
-  const monthSeq = useRef(0);
+  // 一次请求同时喂两张图，序号也只留一个：连点月份/年份时只认最后一次的结果。
+  const loadSeq = useRef(0);
 
   // 契约 §8：同一组参数记住最近一次结果，切回来不重新 invoke。
   // 刷新、补拉、网页登录都会 **先清空** 再取——缓存里的正是要作废的旧数据。
+  // 缓存仍按「单张图」存：某张图命中就先画出来，缺的那张等同一次请求回来。
   const cache = useRef(new Map<string, CreditSeries>());
 
-  // 时段起止（`YYYY-MM-DD`）：补拉事件的区间判断与「数据自 … 起」的说明共用这一份。
-  // 两处各算一次，就会出现「事件说覆盖了、页面上说没覆盖」的错位。
+  // 「数据自 … 起」的说明要用到时段边界；日期串只在这里算一次，避免两处各拼一份。
   const monthSpan = daysInMonth(cursor.year, cursor.month);
   const monthStart = `${monthKey(cursor.year, cursor.month)}-01`;
   const monthEnd = `${monthKey(cursor.year, cursor.month)}-${pad2(monthSpan)}`;
@@ -244,73 +242,53 @@ export function TrendsScreen({
   const yearEnd = `${year}-12-31`;
 
   /// `silent` = 后台补完/刷新后的重绘：保留旧图，不出现「正在读取」的空白。
-  const loadDays = useCallback(
+  ///
+  /// 两张图共用一次请求（同一年后端只扫一遍数据文件）；缓存按单张图存，
+  /// 命中就先把那张画出来，另一张等同一个响应。
+  const loadBoth = useCallback(
     (silent: boolean) => {
-      const key = seriesKey(scopeObj, cursor.year, cursor.month);
-      const seq = ++daySeq.current;
+      const dayKey = seriesKey(scopeObj, cursor.year, cursor.month);
+      const monthKey = seriesKey(scopeObj, year, null);
+      const seq = ++loadSeq.current;
       if (!silent) {
-        const hit = cache.current.get(key);
-        if (hit) {
-          setDays(hit);
-          setDayError(null);
+        const dayHit = cache.current.get(dayKey);
+        const monthHit = cache.current.get(monthKey);
+        if (dayHit && monthHit) {
+          setDays(dayHit);
+          setMonths(monthHit);
+          setLoadError(null);
           return;
         }
-        setDays(null);
-        setDayError(null);
-      }
-      api
-        .creditScopeDays(scopeObj, cursor.year, cursor.month)
-        .then((series) => {
-          if (seq !== daySeq.current) return;
-          if (cache.current.size > 60) cache.current.clear();
-          cache.current.set(key, series);
-          setDays(series);
-          setDayError(null);
-        })
-        .catch((e) => {
-          if (seq === daySeq.current) setDayError(String(e));
-        });
-    },
-    [scopeObj, cursor.year, cursor.month],
-  );
-
-  const loadMonths = useCallback(
-    (silent: boolean) => {
-      const key = seriesKey(scopeObj, year, null);
-      const seq = ++monthSeq.current;
-      if (!silent) {
-        const hit = cache.current.get(key);
-        if (hit) {
-          setMonths(hit);
-          setMonthError(null);
-          return;
+        if (!dayHit) {
+          setDays(null);
         }
-        setMonths(null);
-        setMonthError(null);
+        if (!monthHit) {
+          setMonths(null);
+        }
+        setLoadError(null);
       }
       api
-        .creditScopeMonths(scopeObj, year)
-        .then((series) => {
-          if (seq !== monthSeq.current) return;
+        .creditScopeBoth(scopeObj, cursor.year, cursor.month, year)
+        .then((both) => {
+          if (seq !== loadSeq.current) return;
           if (cache.current.size > 60) cache.current.clear();
-          cache.current.set(key, series);
-          setMonths(series);
-          setMonthError(null);
+          cache.current.set(dayKey, both.days);
+          cache.current.set(monthKey, both.months);
+          setDays(both.days);
+          setMonths(both.months);
+          setLoadError(null);
         })
         .catch((e) => {
-          if (seq === monthSeq.current) setMonthError(String(e));
+          if (seq !== loadSeq.current) return;
+          setLoadError(String(e));
         });
     },
-    [scopeObj, year],
+    [scopeObj, cursor.year, cursor.month, year],
   );
 
   useEffect(() => {
-    loadDays(false);
-  }, [loadDays]);
-
-  useEffect(() => {
-    loadMonths(false);
-  }, [loadMonths]);
+    loadBoth(false);
+  }, [loadBoth]);
 
   // 刷新状态由 App 统一持有：任何一页点刷新，切到统计页也保持「刷新中」。
   const refreshing = busy === "refresh";
@@ -318,12 +296,11 @@ export function TrendsScreen({
     await onRefresh();
     // 刷新会落新快照、补上官方明细，缓存整体作废；两张图静默重绘，不闪空白。
     cache.current.clear();
-    loadDays(true);
-    loadMonths(true);
+    loadBoth(true);
   };
 
-  // 后端把缺失的官方明细补齐后会发这条事件：只重绘被它影响到的图。
-  // 事件带平台 / 账号 / 区间，避免「补某个账号某一年」时把所有图都重画一遍。
+  // 后端把缺失的官方明细补齐后会发这条事件：按作用域过滤，再静默重绘两张图。
+  // 事件带平台 / 账号 / 区间，别的平台/账号的补拉不该惊动这一页。
   type BackfillPayload = {
     vendor?: string | null;
     account_id?: string | null;
@@ -335,11 +312,10 @@ export function TrendsScreen({
     // 作用域对不上就直接跳过：补的是别的平台/别的账号，这两张图不会变。
     if (p?.vendor && vendor && p.vendor !== vendor) return;
     if (p?.account_id && accountId && p.account_id !== accountId) return;
-    const coversDay = !p?.from || !p?.to || (p.from <= monthEnd && p.to >= monthStart);
+    // 两张图共用一次请求，补完就整体静默重绘：命中旧图不会闪空白，
+    // 未受影响的图拿到的是同样的数据，看不出重绘。
     cache.current.clear();
-    if (coversDay) loadDays(true);
-    const payloadYear = p?.from ? Number(p.from.slice(0, 4)) : null;
-    if (payloadYear === null || payloadYear === year) loadMonths(true);
+    loadBoth(true);
   };
   useEffect(() => {
     let alive = true;
@@ -372,8 +348,7 @@ export function TrendsScreen({
         const { listen } = await import("@tauri-apps/api/event");
         const off = await listen("ph://web-login", () => {
           cache.current.clear();
-          loadDays(true);
-          loadMonths(true);
+          loadBoth(true);
         });
         if (alive) unlisten = off;
         else off();
@@ -385,7 +360,7 @@ export function TrendsScreen({
       alive = false;
       unlisten?.();
     };
-  }, [loadDays, loadMonths]);
+  }, [loadBoth]);
 
   const atCurMonth = cursor.year === curYear && cursor.month === curMonth;
   const canPrevMonth = !(cursor.year <= MIN_YEAR && cursor.month === 1);
@@ -559,7 +534,7 @@ export function TrendsScreen({
                 />
               </div>
               <StatsLegend visible={monthVisible} onToggle={toggleMonth} />
-              {dayError && <p className="hint warn">{dayError}</p>}
+              {loadError && <p className="hint warn">{loadError}</p>}
               {days === null ? (
                 <p className="panel-empty">正在读取…</p>
               ) : days.first_flow === null ? (
@@ -602,7 +577,7 @@ export function TrendsScreen({
                 />
               </div>
               <StatsLegend visible={yearVisible} onToggle={toggleYear} />
-              {monthError && <p className="hint warn">{monthError}</p>}
+              {loadError && <p className="hint warn">{loadError}</p>}
               {months === null ? (
                 <p className="panel-empty">正在读取…</p>
               ) : months.first_flow === null ? (

@@ -1337,6 +1337,8 @@ impl Engine {
     /// 用「上一次余额」推算今日新增。拿不到就是 None，不硬算。
     fn estimate_gain(&self, account_id: &str, now_balance: Option<f64>) -> Option<f64> {
         let now = now_balance?;
+        // 4000 行按「每账号每天 4 条」约覆盖最近百余天，找「今天之前最后一条」足够；
+        // `load_snapshots` 现在只从文件尾部读这么多，不再整份历史读入。
         let history = self.store.load_snapshots(4000).ok()?;
         // 找该账号今天之前的最后一条
         let today = chrono::Local::now().date_naive();
@@ -3167,6 +3169,9 @@ impl Engine {
             .iter()
             .map(|a| (a.id.clone(), BTreeSet::new()))
             .collect();
+        // 4000 行 ≈ 每账号每天 4 条时最近百余天：连签只认本机证据、逐日累计，
+        // 正常连签远短于这个窗口。文件真的超过上限时，store 会记一条截断日志，
+        // 不再像过去那样静默少算。
         for snap in self.store.load_snapshots(4000).unwrap_or_default() {
             if snap.checked_in_today != Some(true) {
                 continue;
@@ -3591,7 +3596,7 @@ impl Engine {
     /// 一次扫描：作用域内每账号的余额曲线（锚点 + 逐日倒推）与每日官方明细。
     ///
     /// 月度/年度两个投影都只调它一次，所以两边口径不可能不一致。
-    /// 文件只读两次：`load_snapshots(20000)` 与 `load_usage_cache()`，
+    /// 文件只读两次：`load_snapshots(20000)`（从文件尾部读）与 `load_usage_cache()`，
     /// 日期循环里**不碰 store**。
     fn walk_scope(
         &self,
@@ -6844,6 +6849,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn aggregate_keeps_account_whose_last_snapshot_fell_out_of_tail() {
+        // 「很久没签」的账号最后一条快照排在最前，之后是 5000 条活跃账号的快照：
+        // 旧的「只读尾部 4000 行」会让它在总览里整个消失（余额少一截且不报错）。
+        let (dir, e, accs) = stats_engine(
+            "stale-tail",
+            &[(Vendor::WorkBuddy, "活跃"), (Vendor::WorkBuddy, "很久没签")],
+        );
+        let (active, stale) = (&accs[0], &accs[1]);
+        let line = |acc: &Account, at: i64, balance: f64| {
+            let mut snap = VendorSnapshot::empty(acc, at);
+            snap.balance = Some(balance);
+            serde_json::to_string(&snap).unwrap()
+        };
+
+        let mut body = String::new();
+        body.push_str(&line(stale, 1_700_000_000, 7.5));
+        body.push('\n');
+        for i in 1..=5000i64 {
+            body.push_str(&line(active, 1_700_000_000 + i, 100.0 + i as f64));
+            body.push('\n');
+        }
+        std::fs::write(e.store.path_of(ph_core::files::HISTORY), body).unwrap();
+
+        let agg = e.aggregate();
+        assert_eq!(agg.balance_known, 2, "久未签到的账号不能从总览消失");
+        assert_eq!(agg.total_balance, 7.5 + 5100.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     // --------------------------------- 统计页作用域序列（契约 stats-redesign §9）
 
     use chrono::Datelike;
@@ -7865,7 +7900,7 @@ mod tests {
             }
             report(&format!("{label}｜月度 credit_points_days"), month, &meta);
             report(&format!("{label}｜年度 credit_points_months"), year, &meta);
-            report(&format!("{label}｜仅 load_snapshots(20000)"), read, &meta);
+            report(&format!("{label}｜仅 load_snapshots(20000)（尾部读）"), read, &meta);
             report(&format!("{label}｜仅 load_usage_cache"), cache, &meta);
             let _ = std::fs::remove_dir_all(&dir);
         }

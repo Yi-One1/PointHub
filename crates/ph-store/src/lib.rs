@@ -485,6 +485,76 @@ pub mod purge {
     ];
 }
 
+// ------------------------------------------------------------ 尾部读取
+//
+// `history.jsonl` 只追加、不轮转，行数会随时间增长。整份 `read_to_string`
+// 会让每次统计的耗时跟着文件长度走，所以这里统一「从尾部反向分块读、
+// 够了就停」：IO 只与需要的行数有关，与历史规模无关。
+
+/// 反向读取的块大小。64 KiB 在 SSD 上约一次寻道，能覆盖约 280 行真实快照。
+const TAIL_CHUNK: usize = 64 * 1024;
+
+/// 从尾部反向分块读，逐行回调（**最新一行在前**）。
+///
+/// 回调返回 `false` 立即停止，不再读更早的块——这是「不整文件读入」的保证。
+/// 空行与纯空白行、非 UTF-8 行都跳过（与旧实现「只解析能解析的行」一致）。
+/// `chunk_size` 单独传参，测试用小块逐个跨越边界，不需要造 64 KiB 的夹具。
+fn scan_tail_lines<R: std::io::Read + std::io::Seek>(
+    reader: &mut R,
+    len: u64,
+    chunk_size: usize,
+    visit: &mut impl FnMut(&str) -> bool,
+) -> Result<()> {
+    use std::io::SeekFrom;
+
+    let chunk_size = chunk_size.max(1) as u64;
+    let mut end = len;
+    // 反向扫描时当前行还没凑齐的字节（倒序累积），遇到 '\n' 才拼接成行。
+    let mut cur: Vec<u8> = Vec::new();
+    while end > 0 {
+        let start = end.saturating_sub(chunk_size);
+        let mut chunk = vec![0u8; (end - start) as usize];
+        reader
+            .seek(SeekFrom::Start(start))
+            .map_err(|e| Error::Io(e.to_string()))?;
+        reader
+            .read_exact(&mut chunk)
+            .map_err(|e| Error::Io(e.to_string()))?;
+        end = start;
+        for &b in chunk.iter().rev() {
+            if b != b'\n' {
+                cur.push(b);
+                continue;
+            }
+            if !cur.is_empty() {
+                cur.reverse();
+                let keep_going = visit_line(&cur, visit);
+                cur.clear();
+                if !keep_going {
+                    return Ok(());
+                }
+            }
+        }
+    }
+    if !cur.is_empty() {
+        cur.reverse();
+        visit_line(&cur, visit);
+    }
+    Ok(())
+}
+
+/// 把一行字节交给回调：空白行与坏编码跳过（`true` 表示继续）。
+fn visit_line(bytes: &[u8], visit: &mut impl FnMut(&str) -> bool) -> bool {
+    let Ok(line) = std::str::from_utf8(bytes) else {
+        return true;
+    };
+    let line = line.trim();
+    if line.is_empty() {
+        return true;
+    }
+    visit(line)
+}
+
 /// 数据仓。
 pub struct Store {
     root: PathBuf,
@@ -584,32 +654,101 @@ impl Store {
     }
 
     /// 读取最近 N 条快照（按文件顺序，不做时间排序——文件本身就是时序的）。
+    ///
+    /// 从文件尾部反向分块读，只解析最后 `limit` 个非空行：IO 只与 `limit` 有关，
+    /// 不随 `history.jsonl` 的历史规模增长（旧实现整份读入，`limit` 只限制解析量）。
     pub fn load_snapshots(&self, limit: usize) -> Result<Vec<VendorSnapshot>> {
         let p = self.path_of(files::HISTORY);
-        if !p.exists() {
+        if limit == 0 || !p.exists() {
             return Ok(Vec::new());
         }
-        let raw = std::fs::read_to_string(&p).map_err(|e| Error::Io(e.to_string()))?;
+        let mut f = std::fs::File::open(&p).map_err(|e| Error::Io(e.to_string()))?;
+        let len = f.metadata().map_err(|e| Error::Io(e.to_string()))?.len();
         let mut out: Vec<VendorSnapshot> = Vec::new();
-        // 倒着取最后 limit 行，避免把几年历史全读进内存。
-        let lines: Vec<&str> = raw.lines().filter(|l| !l.trim().is_empty()).collect();
-        let start = lines.len().saturating_sub(limit);
-        for line in &lines[start..] {
+        let mut lines = 0usize;
+        let mut truncated = false;
+        scan_tail_lines(&mut f, len, TAIL_CHUNK, &mut |line| {
+            lines += 1;
+            // 多读一行只为确认「还有更早的行」；读到就停，不再解析。
+            if lines > limit {
+                truncated = true;
+                return false;
+            }
             if let Ok(s) = serde_json::from_str::<VendorSnapshot>(line) {
                 out.push(s);
             }
+            true
+        })?;
+        if truncated {
+            self.log_history_cap(limit);
         }
+        out.reverse();
         Ok(out)
     }
 
     /// 每个账号的最后一条快照。
+    ///
+    /// **不再只读尾部 4000 行**：账号长期没签到、最后一条快照掉出尾部时，
+    /// 它会从「每账号最后余额」里整个消失（总览余额少一截，且不报错）。
+    /// 现在反向扫到「`accounts.json` 里的账号都找到」为止：正常情况一两块就够，
+    /// 冷门账号多扫几块，账号不消失。
+    ///
+    /// `accounts.json` 为空（首次启动 / 单测直接写历史）时保持旧口径：
+    /// 只看尾部 4000 行，避免异常数据把整份历史读穿。
     pub fn latest_by_account(&self) -> Result<std::collections::BTreeMap<String, VendorSnapshot>> {
-        let all = self.load_snapshots(4000)?;
-        let mut map = std::collections::BTreeMap::new();
-        for s in all {
-            map.insert(s.account_id.clone(), s);
+        use std::collections::{BTreeMap, HashSet};
+
+        let p = self.path_of(files::HISTORY);
+        if !p.exists() {
+            return Ok(BTreeMap::new());
         }
+        let known: HashSet<String> = self
+            .load_accounts()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|a| a.id)
+            .collect();
+        let mut f = std::fs::File::open(&p).map_err(|e| Error::Io(e.to_string()))?;
+        let len = f.metadata().map_err(|e| Error::Io(e.to_string()))?.len();
+        let mut map: BTreeMap<String, VendorSnapshot> = BTreeMap::new();
+        let mut remaining = known.len();
+        let mut scanned = 0usize;
+        scan_tail_lines(&mut f, len, TAIL_CHUNK, &mut |line| {
+            scanned += 1;
+            if known.is_empty() && scanned > 4000 {
+                return false;
+            }
+            let Ok(s) = serde_json::from_str::<VendorSnapshot>(line) else {
+                return known.is_empty() || remaining > 0;
+            };
+            // 反向扫描：第一次见到某账号，就是它的最后一条快照。
+            if (known.is_empty() || known.contains(&s.account_id))
+                && !map.contains_key(&s.account_id)
+            {
+                if !known.is_empty() {
+                    remaining -= 1;
+                }
+                map.insert(s.account_id.clone(), s);
+            }
+            known.is_empty() || remaining > 0
+        })?;
         Ok(map)
+    }
+
+    /// 历史超过读取上限时的提示日志。
+    ///
+    /// 每个上限值只在进程内记一次：统计页刷新很频繁，逐次写日志只会刷屏。
+    /// 有这一行，`dropped` 就不再是「静默」——用户能从 `logs/` 看到被截断。
+    fn log_history_cap(&self, limit: usize) {
+        use std::sync::{Mutex, OnceLock};
+        static LOGGED: OnceLock<Mutex<std::collections::BTreeSet<usize>>> = OnceLock::new();
+        let logged = LOGGED.get_or_init(|| Mutex::new(std::collections::BTreeSet::new()));
+        let first = logged.lock().map(|mut s| s.insert(limit)).unwrap_or(false);
+        if first {
+            self.log(&format!(
+                "history.jsonl 超过 {limit} 行上限：本次只读最近 {limit} 行，更早的快照未参与统计（不会删文件）"
+            ));
+        }
     }
 
     // ------------------------------------------------------------ 官方明细缓存
@@ -994,6 +1133,175 @@ mod tests {
         let latest = s.latest_by_account().unwrap();
         assert_eq!(latest.get(&a.id).unwrap().balance, Some(1100.0));
         assert_eq!(s.history_line_count(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 旧实现（整份读入后取最后 limit 个非空行）：只活在测试里当对照。
+    fn legacy_load(raw: &str, limit: usize) -> Vec<VendorSnapshot> {
+        let lines: Vec<&str> = raw.lines().filter(|l| !l.trim().is_empty()).collect();
+        let start = lines.len().saturating_sub(limit);
+        lines[start..]
+            .iter()
+            .filter_map(|l| serde_json::from_str::<VendorSnapshot>(l).ok())
+            .collect()
+    }
+
+    fn snapshot_line(account: &str, at: i64, balance: f64) -> String {
+        serde_json::to_string(&serde_json::json!({
+            "account_id": account,
+            "vendor": "workbuddy",
+            "captured_at": at,
+            "balance": balance,
+        }))
+        .unwrap()
+    }
+
+    fn assert_same_snapshots(got: &[VendorSnapshot], want: &[VendorSnapshot], tag: &str) {
+        assert_eq!(got.len(), want.len(), "{tag}：条数不一致");
+        for (i, (g, w)) in got.iter().zip(want.iter()).enumerate() {
+            assert_eq!(g.account_id, w.account_id, "{tag}：第 {i} 条账号不一致");
+            assert_eq!(g.captured_at, w.captured_at, "{tag}：第 {i} 条时间不一致");
+            assert_eq!(g.balance, w.balance, "{tag}：第 {i} 条余额不一致");
+        }
+    }
+
+    #[test]
+    fn load_snapshots_matches_legacy_tail_semantics() {
+        // 空行、坏行、末尾没有换行：尾部读取必须和旧的「整份读入取最后 N 行」逐字段一致。
+        let dir = tmpdir("tail-semantics");
+        let s = Store::open(&dir).unwrap();
+        let body = [
+            snapshot_line("a", 100, 10.0),
+            String::new(),
+            "不是 JSON".to_string(),
+            snapshot_line("b", 200, 20.0),
+            snapshot_line("a", 300, 30.0),
+            "   ".to_string(),
+        ]
+        .join("\r\n");
+        std::fs::write(s.path_of(ph_core::files::HISTORY), &body).unwrap();
+
+        for limit in 0..=7 {
+            let got = s.load_snapshots(limit).unwrap();
+            let want = legacy_load(&body, limit);
+            assert_same_snapshots(&got, &want, &format!("limit={limit}"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 统计实际读了多少字节的读取器，用来证明「没有整文件读入」。
+    struct CountingReader<R> {
+        inner: R,
+        bytes: std::rc::Rc<std::cell::Cell<usize>>,
+    }
+
+    impl<R: std::io::Read> std::io::Read for CountingReader<R> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.inner.read(buf)?;
+            self.bytes.set(self.bytes.get() + n);
+            Ok(n)
+        }
+    }
+
+    impl<R: std::io::Seek> std::io::Seek for CountingReader<R> {
+        fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+            self.inner.seek(pos)
+        }
+    }
+
+    #[test]
+    fn tail_scan_reads_tail_only() {
+        // 20 万字节的旧记录 + 末尾 3 行；只需要最后 2 行就必须停，且跨块边界也要拼对。
+        let mut body = String::new();
+        while body.len() < 200_000 {
+            body.push_str(&snapshot_line("old", 1, 1.0));
+            body.push('\n');
+        }
+        for i in 0..3i64 {
+            body.push_str(&snapshot_line(&format!("n{i}"), 900 + i, 9.0));
+            body.push('\n');
+        }
+
+        let counter = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let mut reader = CountingReader {
+            inner: std::io::Cursor::new(body.clone().into_bytes()),
+            bytes: counter.clone(),
+        };
+        let mut seen: Vec<String> = Vec::new();
+        // 37 是质数：强制每行都跨块，专门验边界拼接。
+        scan_tail_lines(&mut reader, body.len() as u64, 37, &mut |line| {
+            if seen.len() == 2 {
+                return false;
+            }
+            seen.push(line.to_string());
+            true
+        })
+        .unwrap();
+
+        assert_eq!(seen.len(), 2);
+        // 反向扫描：先看到最新的 n2，再是 n1。
+        assert!(seen[0].contains("\"n2\""), "{}", seen[0]);
+        assert!(seen[1].contains("\"n1\""), "{}", seen[1]);
+        let read = counter.get();
+        assert!(
+            read < 2000,
+            "只该读末尾几行，实际读了 {read} 字节（文件 {} 字节）",
+            body.len()
+        );
+    }
+
+    #[test]
+    fn latest_by_account_finds_accounts_beyond_tail() {
+        // 账号「很久没签」的最后一条快照排在第 1 行，之后是 5000 条活跃账号的快照：
+        // 旧的「只读尾部 4000 行」会让它整个消失。
+        let dir = tmpdir("latest-deep");
+        let s = Store::open(&dir).unwrap();
+        let active = Account::new(Vendor::WorkBuddy, "活跃", "h1");
+        let stale = Account::new(Vendor::WorkBuddy, "很久没签", "h2");
+        s.save_accounts(&[active.clone(), stale.clone()]).unwrap();
+
+        let mut body = String::new();
+        body.push_str(&snapshot_line(&stale.id, 100, 7.5));
+        body.push('\n');
+        let mut last = 0;
+        for i in 0..5000i64 {
+            last = 1_000 + i;
+            body.push_str(&snapshot_line(&active.id, last, 100.0 + i as f64));
+            body.push('\n');
+        }
+        std::fs::write(s.path_of(ph_core::files::HISTORY), &body).unwrap();
+        assert!(s.history_line_count() > 4000);
+
+        let latest = s.latest_by_account().unwrap();
+        assert_eq!(
+            latest.get(&stale.id).map(|s| s.balance),
+            Some(Some(7.5)),
+            "超出尾部 4000 行的账号也不能从「每账号最后余额」里消失"
+        );
+        assert_eq!(latest.get(&active.id).map(|s| s.captured_at), Some(last));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn history_cap_is_logged() {
+        // 超过读取上限不再是静默：日志里要能看到是哪一档上限截断的。
+        let dir = tmpdir("cap-log");
+        let s = Store::open(&dir).unwrap();
+        let mut body = String::new();
+        for i in 0..500i64 {
+            body.push_str(&snapshot_line("a", i, i as f64));
+            body.push('\n');
+        }
+        std::fs::write(s.path_of(ph_core::files::HISTORY), &body).unwrap();
+
+        assert_eq!(s.load_snapshots(499).unwrap().len(), 499);
+        let logs = std::fs::read_dir(s.path_of(ph_core::files::LOGS_DIR))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(logs.contains("499 行上限"), "截断必须留下日志：{logs}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

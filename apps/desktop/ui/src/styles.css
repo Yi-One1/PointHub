@@ -871,7 +871,11 @@ html[data-theme="dark"] .go.solid {
 
 .taxis {
   font-size: 9.5px;
-  fill: var(--faint);
+  /* 坐标轴刻度是正文级的信息（日期 / 数值），不是装饰。
+     --faint 在浅色主题只有 2.58:1、深色 4.05:1，都低于无障碍要求的 4.5:1，
+     11.5px 的小字最吃亏。改用 --muted：浅色 4.68:1、深色 6.74:1，两套主题都过。
+     回归由 test/contrast.test.mjs 盯着。 */
+  fill: var(--muted);
   font-variant-numeric: tabular-nums;
 }
 

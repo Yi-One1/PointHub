@@ -132,6 +132,8 @@ pub fn run() {
             web_login::web_login,
             commands::set_account_enabled,
             commands::save_settings,
+            commands::set_platform_order,
+            commands::set_account_order,
             commands::default_settings,
             commands::open_data_dir,
             commands::relocate_data,

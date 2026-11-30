@@ -53,4 +53,7 @@ export const SETTINGS_FIELD_SECTIONS: Record<keyof Settings, SettingsSectionId> 
   auto_refresh_minutes: "checkin",
   update: "update",
   platform_schedules: "checkin",
+  // 顺序由总览 / 账号页拖拽维护，不单独占设置项；归属表要求每个字段有分类。
+  platform_order: "general",
+  account_order: "general",
 };

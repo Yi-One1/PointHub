@@ -129,9 +129,37 @@ pub struct OutcomeView {
     pub credit: Option<i64>,
 }
 
+/// 按 `settings` 里的用户顺序重排账号视图。
+///
+/// 平台顺序优先，其次平台内账号顺序；不在用户列表里的（新导入）保持原相对顺序，
+/// 追加到该平台末尾。`sort_by_key` 是稳定排序，所以「未排过」的账号不会乱跳。
+pub(crate) fn order_account_views(accounts: &mut Vec<AccountView>, settings: &Settings) {
+    let vendors = settings.ordered_vendors();
+    accounts.sort_by_key(|a| {
+        let vendor = Vendor::parse(&a.vendor);
+        let vendor_rank = vendor
+            .and_then(|v| vendors.iter().position(|x| *x == v))
+            .unwrap_or(usize::MAX);
+        let account_rank = vendor
+            .map(|v| settings.account_rank(v, &a.id))
+            .unwrap_or(usize::MAX);
+        (vendor_rank, account_rank)
+    });
+}
+
+/// 按 `settings.platform_order` 重排平台能力表；缺项按 `Vendor::ALL` 补齐。
+pub(crate) fn order_platform_views(platforms: &mut Vec<PlatformCapView>, settings: &Settings) {
+    let vendors = settings.ordered_vendors();
+    platforms.sort_by_key(|p| {
+        Vendor::parse(&p.vendor)
+            .and_then(|v| vendors.iter().position(|x| *x == v))
+            .unwrap_or(usize::MAX)
+    });
+}
+
 pub(crate) fn build_state(engine: &ph_engine::Engine) -> StateView {
     let latest = engine.latest_snapshots();
-    let accounts = engine
+    let mut accounts: Vec<AccountView> = engine
         .accounts()
         .iter()
         .map(|a| {
@@ -176,7 +204,7 @@ pub(crate) fn build_state(engine: &ph_engine::Engine) -> StateView {
         })
         .collect();
 
-    let platforms = ph_providers::all_capabilities()
+    let mut platforms: Vec<PlatformCapView> = ph_providers::all_capabilities()
         .into_iter()
         .map(|(v, c)| PlatformCapView {
             vendor: v.id().to_string(),
@@ -189,6 +217,9 @@ pub(crate) fn build_state(engine: &ph_engine::Engine) -> StateView {
             verified: c.verified,
         })
         .collect();
+
+    order_account_views(&mut accounts, engine.settings());
+    order_platform_views(&mut platforms, engine.settings());
 
     StateView {
         version: ph_core::VERSION.to_string(),
@@ -261,7 +292,7 @@ fn build_remote_state(
         ..
     } = view;
 
-    let accounts = remote_accounts
+    let mut accounts = remote_accounts
         .into_iter()
         .map(|a| {
             let verified = Vendor::parse(&a.vendor)
@@ -302,7 +333,7 @@ fn build_remote_state(
         })
         .collect();
 
-    let platforms = ph_providers::all_capabilities()
+    let mut platforms: Vec<PlatformCapView> = ph_providers::all_capabilities()
         .into_iter()
         .map(|(v, c)| PlatformCapView {
             vendor: v.id().to_string(),
@@ -315,6 +346,9 @@ fn build_remote_state(
             verified: c.verified,
         })
         .collect();
+
+    order_account_views(&mut accounts, &settings);
+    order_platform_views(&mut platforms, &settings);
 
     StateView {
         version: ph_core::VERSION.to_string(),
@@ -1398,6 +1432,49 @@ pub async fn save_settings(
     Ok(local)
 }
 
+/// 只改设置里的顺序并返回新视图；远程模式下同样返回电脑端视图。
+async fn save_order(
+    state: &SharedState,
+    mutate: impl FnOnce(&mut Settings),
+) -> Result<StateView, String> {
+    let (saved, local) = {
+        let mut engine = state.engine.lock().await;
+        let mut settings = engine.settings().clone();
+        mutate(&mut settings);
+        engine
+            .update_settings(settings)
+            .map_err(|e| e.user_message())?;
+        (engine.settings().clone(), build_state(&engine))
+    };
+    if saved.mode == AppMode::Remote {
+        return Ok(remote_state(state, saved, local).await);
+    }
+    Ok(local)
+}
+
+/// 保存平台显示顺序（拖拽结束后调用）。
+#[tauri::command]
+pub async fn set_platform_order(
+    state: State<'_, SharedState>,
+    platforms: Vec<String>,
+) -> Result<StateView, String> {
+    save_order(state.inner(), |s| s.platform_order = platforms).await
+}
+
+/// 保存某平台内的账号显示顺序（拖拽结束后调用）。
+#[tauri::command]
+pub async fn set_account_order(
+    state: State<'_, SharedState>,
+    vendor: String,
+    accounts: Vec<String>,
+) -> Result<StateView, String> {
+    let v = Vendor::parse(&vendor).ok_or_else(|| format!("未知平台：{vendor}"))?;
+    save_order(state.inner(), |s| {
+        s.account_order.insert(v.id().to_string(), accounts);
+    })
+    .await
+}
+
 #[tauri::command]
 pub fn set_ball(app: AppHandle, enabled: bool) -> Result<(), String> {
     apply_ball(&app, enabled)
@@ -1929,6 +2006,97 @@ mod android_vault_tests {
             patch.contains("VaultKeys.init(this)"),
             "Activity 启动前没有把上下文交给 Rust"
         );
+    }
+}
+
+#[cfg(test)]
+mod order_tests {
+    use super::{order_account_views, order_platform_views, AccountView, PlatformCapView};
+    use ph_core::Settings;
+
+    fn account(vendor: &str, id: &str) -> AccountView {
+        AccountView {
+            id: id.into(),
+            vendor: vendor.into(),
+            vendor_display: vendor.into(),
+            label: id.into(),
+            hint: String::new(),
+            enabled: true,
+            checkin_enabled: true,
+            travel_enabled: false,
+            schedule_text: String::new(),
+            schedule_hhmm: String::new(),
+            balance: None,
+            checked_in_today: None,
+            streak_days: None,
+            today_gain: None,
+            travel_state: None,
+            travel_location: None,
+            captured_at: None,
+            last_checkin_at: None,
+            retry_after: None,
+            last_error: None,
+            has_credential: true,
+            can_checkin: true,
+            can_travel: false,
+            verified: true,
+            nickname: None,
+            label_custom: false,
+            source: None,
+        }
+    }
+
+    fn platform(vendor: &str) -> PlatformCapView {
+        PlatformCapView {
+            vendor: vendor.into(),
+            display: vendor.into(),
+            checkin: true,
+            travel: false,
+            balance: true,
+            token_refresh: true,
+            usage: true,
+            verified: true,
+        }
+    }
+
+    #[test]
+    fn accounts_follow_platform_order_then_saved_account_order() {
+        let mut settings = Settings::default();
+        settings.platform_order = vec!["qoder-cn".into(), "workbuddy".into()];
+        settings.account_order.insert(
+            "workbuddy".into(),
+            vec!["wb-2".into(), "wb-1".into()],
+        );
+
+        let mut accounts = vec![
+            account("workbuddy", "wb-1"),
+            account("trae-cn", "trae-1"),
+            account("qoder-cn", "q-1"),
+            account("workbuddy", "wb-2"),
+            account("workbuddy", "wb-new"),
+        ];
+        order_account_views(&mut accounts, &settings);
+
+        let ids: Vec<&str> = accounts.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["q-1", "wb-2", "wb-1", "wb-new", "trae-1"],
+            "平台按用户顺序；平台内按账号顺序；未排过的账号追加到末尾"
+        );
+    }
+
+    #[test]
+    fn platforms_follow_saved_order_and_backfill() {
+        let mut settings = Settings::default();
+        settings.platform_order = vec!["qoder-cn".into()];
+        let mut platforms = vec![
+            platform("workbuddy"),
+            platform("trae-cn"),
+            platform("qoder-cn"),
+        ];
+        order_platform_views(&mut platforms, &settings);
+        let ids: Vec<&str> = platforms.iter().map(|p| p.vendor.as_str()).collect();
+        assert_eq!(ids, vec!["qoder-cn", "workbuddy", "trae-cn"]);
     }
 }
 

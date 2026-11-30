@@ -14,10 +14,23 @@ import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const UI_DIR = path.resolve(HERE, "..");
+const ROOT = path.resolve(UI_DIR, "..", "..", "..");
 const APP = readFileSync(path.join(UI_DIR, "src", "App.tsx"), "utf8");
 const TYPES = readFileSync(path.join(UI_DIR, "src", "types.ts"), "utf8");
 const API = readFileSync(path.join(UI_DIR, "src", "api.ts"), "utf8");
 const CSS = readFileSync(path.join(UI_DIR, "src", "styles.css"), "utf8");
+const SETTINGS_RS = readFileSync(
+  path.join(ROOT, "crates", "ph-core", "src", "settings.rs"),
+  "utf8",
+);
+const COMMANDS_RS = readFileSync(
+  path.join(ROOT, "apps", "desktop", "src-tauri", "src", "commands.rs"),
+  "utf8",
+);
+const LIB_RS = readFileSync(
+  path.join(ROOT, "apps", "desktop", "src-tauri", "src", "lib.rs"),
+  "utf8",
+);
 
 test("账号页每个平台一张卡，与总览页同构", () => {
   assert.match(
@@ -79,4 +92,60 @@ test("账号副标题与页面其他小字同一字体，不再单独用等宽�
     "副标题不应再单独指定等宽字体：中文会回退到另一套字体，11px 下显糊",
   );
   assert.match(rule[1], /font-variant-numeric: tabular-nums;/, "时间数字仍需等宽对齐");
+});
+
+// ========== G2 新增 ==========
+
+test("G2 排序持久化：Settings 增加平台 / 账号顺序且老配置可读", () => {
+  assert.match(SETTINGS_RS, /pub platform_order: Vec<String>/);
+  assert.match(SETTINGS_RS, /pub account_order: BTreeMap<String, Vec<String>>/);
+  assert.match(SETTINGS_RS, /#\[serde\(default\)\]\s*pub platform_order/);
+  // 用户顺序优先，缺项按 Vendor::ALL 补齐；非法 / 重复项丢弃
+  assert.match(SETTINGS_RS, /pub fn ordered_vendors\(&self\) -> Vec<Vendor>/);
+  assert.match(SETTINGS_RS, /pub fn account_rank\(&self, vendor: Vendor, account_id: &str\) -> usize/);
+  assert.ok(SETTINGS_RS.includes("Vendor::parse(raw)"), "非法平台 id 要过滤");
+  // 老 settings.json 没有这两个字段也能反序列化
+  assert.ok(SETTINGS_RS.includes("old_settings_without_order_fields_still_load"));
+});
+
+test("G2 后端统一排序：StateView 的账号与平台按用户顺序输出", () => {
+  assert.match(COMMANDS_RS, /pub\(crate\) fn order_account_views/);
+  assert.match(COMMANDS_RS, /pub\(crate\) fn order_platform_views/);
+  // 本地视图与远程视图都必须调用，避免两种模式顺序不同
+  // 本地视图与远程视图都必须调用，避免两种模式顺序不同（测试用例里也会出现一次）
+  assert.ok(
+    (COMMANDS_RS.match(/order_account_views\(&mut accounts/g) || []).length >= 2,
+    "本地和远程两处 build 都要排序账号",
+  );
+  assert.ok(
+    (COMMANDS_RS.match(/order_platform_views\(&mut platforms/g) || []).length >= 2,
+    "本地和远程两处 build 都要排序平台",
+  );
+  assert.match(COMMANDS_RS, /settings\.account_rank\(v, &a\.id\)/);
+  assert.match(COMMANDS_RS, /settings\.ordered_vendors\(\)/);
+});
+
+test("G2 新增两个排序命令并已注册", () => {
+  assert.match(COMMANDS_RS, /pub async fn set_platform_order\(/);
+  assert.match(COMMANDS_RS, /pub async fn set_account_order\(/);
+  assert.ok(COMMANDS_RS.includes("未知平台"), "非法平台要拒绝而不是静默写入");
+  assert.ok(LIB_RS.includes("commands::set_platform_order"));
+  assert.ok(LIB_RS.includes("commands::set_account_order"));
+  // 前端 api 同步
+  assert.match(API, /setPlatformOrder: \(platforms: string\[\]\)/);
+  assert.match(API, /setAccountOrder: \(vendor: string, accounts: string\[\]\)/);
+  assert.match(TYPES, /platform_order: string\[\]/);
+  assert.match(TYPES, /account_order: Record<string, string\[\]>/);
+});
+
+test("G2 前端所有平台 / 账号列表都从 StateView 的顺序渲染", () => {
+  // 总览、账号、明细、球面、统计页都按 view.platforms / view.accounts 的顺序，
+  // 不再手写 Vendor 常量排序。
+  assert.ok(!/Vendor::ALL|\["workbuddy", "trae-cn"/.test(APP), "前端不应硬编码平台顺序");
+  assert.match(APP, /const order = view\.platforms\.map\(\(p\) => p\.vendor\);/);
+  assert.match(APP, /for \(const a of view\.accounts\)/);
+  assert.ok(
+    !APP.includes("sort((a, b) => a.created_at - b.created_at)"),
+    "前端不能再用创建时间覆盖用户顺序",
+  );
 });

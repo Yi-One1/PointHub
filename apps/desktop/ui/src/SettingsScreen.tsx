@@ -678,7 +678,14 @@ export default function SettingsScreen({
               </section>
             ) : (
             <section className="panel">
-              {(draft.platform_schedules ?? []).map((p) => {
+              {(draft.platform_schedules ?? [])
+                .slice()
+                .sort(
+                  (a, b) =>
+                    view.platforms.findIndex((x) => x.vendor === a.vendor) -
+                    view.platforms.findIndex((x) => x.vendor === b.vendor),
+                )
+                .map((p) => {
                 const accounts = view.accounts.filter((a) => a.vendor === p.vendor);
                 // 平台显示名沿用能力表（总览/关于页同一份），不在设置页另造一张表。
                 const display =

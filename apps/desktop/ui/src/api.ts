@@ -74,6 +74,12 @@ export const api = {
   setAccountEnabled: (id: string, enabled: boolean) =>
     invoke<void>("set_account_enabled", { id, enabled }),
   saveSettings: (settings: Settings) => invoke<StateView>("save_settings", { settings }),
+  /** 保存平台显示顺序（总览 / 账号页拖拽结束后调用） */
+  setPlatformOrder: (platforms: string[]) =>
+    invoke<StateView>("set_platform_order", { platforms }),
+  /** 保存某平台内的账号显示顺序（拖拽结束后调用） */
+  setAccountOrder: (vendor: string, accounts: string[]) =>
+    invoke<StateView>("set_account_order", { vendor, accounts }),
   /** 各分区的出厂默认值，用于「恢复默认设置」 */
   defaultSettings: () => invoke<Settings>("default_settings"),
   setBall: (enabled: boolean) => invoke<void>("set_ball", { enabled }),

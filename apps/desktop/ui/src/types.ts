@@ -95,6 +95,10 @@ export interface Settings {
   auto_refresh_minutes: number;
   update: UpdateSettings;
   platform_schedules: PlatformSchedule[];
+  /** 平台显示顺序（vendor id）；缺省项由后端补在末尾 */
+  platform_order: string[];
+  /** 每个平台内的账号显示顺序：vendor id -> 账号 id 列表 */
+  account_order: Record<string, string[]>;
 }
 
 export interface Aggregate {

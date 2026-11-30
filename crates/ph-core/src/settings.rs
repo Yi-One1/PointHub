@@ -1,5 +1,6 @@
 use crate::model::Vendor;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// 运行模式。
 ///
@@ -255,6 +256,13 @@ pub struct Settings {
     /// 读取后由 `ensure_platform_schedules()` 补齐。
     #[serde(default)]
     pub platform_schedules: Vec<PlatformSchedule>,
+    /// 平台的显示顺序（vendor id）。缺项 / 非法项由 `ordered_vendors()` 收敛。
+    #[serde(default)]
+    pub platform_order: Vec<String>,
+    /// 每个平台内的账号显示顺序：vendor id -> 账号 id 列表。
+    /// 不在列表里的账号（新导入）自动追加到该平台末尾。
+    #[serde(default)]
+    pub account_order: BTreeMap<String, Vec<String>>,
 }
 
 impl Default for Settings {
@@ -276,6 +284,8 @@ impl Default for Settings {
                 .iter()
                 .map(|v| PlatformSchedule::default_for(*v))
                 .collect(),
+            platform_order: Vec::new(),
+            account_order: BTreeMap::new(),
         }
     }
 }
@@ -324,6 +334,33 @@ impl Settings {
             p.spread_minutes = MAX_SPREAD_MINUTES;
         }
         p
+    }
+
+    /// 平台显示顺序：用户排过的在前，没排过的按 `Vendor::ALL` 顺序补在后面。
+    ///
+    /// 非法 id 与重复项在这里就丢掉，调用方（界面 / 状态构建）不需要再防御。
+    pub fn ordered_vendors(&self) -> Vec<Vendor> {
+        let mut out: Vec<Vendor> = Vec::with_capacity(Vendor::ALL.len());
+        for raw in &self.platform_order {
+            let Some(v) = Vendor::parse(raw) else { continue };
+            if !out.contains(&v) {
+                out.push(v);
+            }
+        }
+        for v in Vendor::ALL {
+            if !out.contains(&v) {
+                out.push(v);
+            }
+        }
+        out
+    }
+
+    /// 某平台内的账号排序位置；不在用户顺序里的返回 `usize::MAX`（排最后）。
+    pub fn account_rank(&self, vendor: Vendor, account_id: &str) -> usize {
+        self.account_order
+            .get(vendor.id())
+            .and_then(|ids| ids.iter().position(|id| id == account_id))
+            .unwrap_or(usize::MAX)
     }
 }
 
@@ -423,5 +460,48 @@ mod tests {
         s.platform_schedules.clear();
         let wb = s.platform_schedule(Vendor::WorkBuddy);
         assert_eq!((wb.hour, wb.minute, wb.spread_minutes), (0, 10, 5));
+    }
+
+    #[test]
+    fn platform_order_keeps_user_order_and_backfills_missing() {
+        let mut s = Settings::default();
+        assert_eq!(s.ordered_vendors(), Vendor::ALL.to_vec(), "默认按 Vendor::ALL");
+
+        s.platform_order = vec!["qoder-cn".into(), "trae-cn".into()];
+        assert_eq!(
+            s.ordered_vendors(),
+            vec![Vendor::QoderCn, Vendor::TraeCn, Vendor::WorkBuddy],
+            "用户排过的在前，未列出的补在末尾"
+        );
+
+        // 非法 id 与重复项会被丢掉，不会让某个平台消失。
+        s.platform_order = vec!["bogus".into(), "trae-cn".into(), "trae-cn".into()];
+        assert_eq!(
+            s.ordered_vendors(),
+            vec![Vendor::TraeCn, Vendor::WorkBuddy, Vendor::QoderCn]
+        );
+    }
+
+    #[test]
+    fn account_rank_follows_saved_order_and_unknown_goes_last() {
+        let mut s = Settings::default();
+        s.account_order.insert(
+            "workbuddy".into(),
+            vec!["acc-b".into(), "acc-a".into()],
+        );
+        assert_eq!(s.account_rank(Vendor::WorkBuddy, "acc-b"), 0);
+        assert_eq!(s.account_rank(Vendor::WorkBuddy, "acc-a"), 1);
+        assert_eq!(s.account_rank(Vendor::WorkBuddy, "acc-new"), usize::MAX);
+        // 其他平台没有顺序表，全部排最后。
+        assert_eq!(s.account_rank(Vendor::TraeCn, "acc-b"), usize::MAX);
+    }
+
+    #[test]
+    fn old_settings_without_order_fields_still_load() {
+        // 0.18 及更早的 settings.json 没有 platform_order / account_order。
+        let s: Settings = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
+        assert!(s.platform_order.is_empty());
+        assert!(s.account_order.is_empty());
+        assert_eq!(s.ordered_vendors(), Vendor::ALL.to_vec());
     }
 }

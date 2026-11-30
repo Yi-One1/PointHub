@@ -1741,7 +1741,7 @@ textarea {
 }
 
 .stats-select {
-  min-width: 180px;
+  min-width: 220px;
 }
 
 /* 时段切换器中间的标签：点一下弹出选择器 */
@@ -1794,6 +1794,47 @@ textarea {
   border: 1px solid var(--line);
   border-radius: 10px;
   box-shadow: var(--shadow-hover);
+}
+
+/* 月份弹层顶部的年份条：月份本身不带年份，不能先换年就永远回不到别的年份 */
+.per-year {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 1px 2px 5px;
+  margin-bottom: 3px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.per-year-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.per-year-arrow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+}
+
+.per-year-arrow:hover:not(:disabled) {
+  background: var(--bg);
+  color: var(--text);
+}
+
+.per-year-arrow:disabled {
+  opacity: 0.38;
 }
 
 .per-opt {
@@ -3147,6 +3188,92 @@ html[data-window="ball"] body {
 
 .usage-select {
   min-width: 220px;
+}
+
+/* 平台下拉（见 PlatformSelect.tsx）：原生 select 的 option 放不了图标。
+   宽度与两个页面的账号下拉对齐（min-width 220），保证并排时不一大一小。 */
+.pselect {
+  min-width: 220px;
+}
+
+.pselect-trigger {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pselect-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pselect-caret {
+  flex: none;
+  color: var(--muted);
+}
+
+.pselect-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+}
+
+.pselect-menu {
+  position: fixed;
+  z-index: 61;
+  max-height: 320px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: var(--shadow-hover);
+}
+
+.pselect-opt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  border: none;
+  border-radius: 7px;
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: left;
+}
+
+.pselect-opt:hover {
+  background: var(--bg);
+  color: var(--text);
+}
+
+.pselect-opt.active {
+  background: var(--bg);
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* 「全部平台」没有图标，占位保证文字与带图标的选项左对齐 */
+.pselect-spacer {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
+.pselect-opt-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .usage-picker-account {

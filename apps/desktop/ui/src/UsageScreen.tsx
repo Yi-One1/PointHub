@@ -4,6 +4,7 @@
  * 与账号卡片弹窗共用 `useUsage`、时间范围、列表和分页，保证两处口径一致。
  */
 import { useEffect, useMemo, useState } from "react";
+import { PlatformSelect } from "./PlatformSelect";
 import type { StateView } from "./types";
 import {
   UsageFooter,
@@ -187,18 +188,18 @@ export function UsageScreen({
         <>
           <div className="usage-picker">
             <div className="field">
-              <label>平台</label>
-              <select
-                className="select usage-select"
+              <label htmlFor="usage-platform">平台</label>
+              <PlatformSelect
+                id="usage-platform"
+                labelText="平台"
                 value={platformId ?? ""}
-                onChange={(e) => selectPlatform(e.target.value)}
-              >
-                {groups.map((g) => (
-                  <option key={g.vendor} value={g.vendor}>
-                    {g.display}
-                  </option>
-                ))}
-              </select>
+                choices={groups.map((g) => ({
+                  value: g.vendor,
+                  label: g.display,
+                  vendor: g.vendor,
+                }))}
+                onChange={selectPlatform}
+              />
             </div>
             <div className="field">
               <label>账号</label>

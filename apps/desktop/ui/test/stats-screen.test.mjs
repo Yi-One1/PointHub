@@ -18,6 +18,8 @@ const read = (p) => readFileSync(path.join(UI_DIR, ...p.split("/")), "utf8");
 
 const STATS = read("src/StatsChart.tsx");
 const TRENDS = read("src/TrendsScreen.tsx");
+const USAGE = read("src/UsageScreen.tsx");
+const PICKER = read("src/PlatformSelect.tsx");
 const STATS_LIB = read("src/stats.ts");
 const API = read("src/api.ts");
 const TYPES = read("src/types.ts");
@@ -174,10 +176,10 @@ test("曲线图键盘可达：Tab 能进、方向键逐点读数", () => {
 });
 
 test("作用域三级：平台下拉 → 账号下拉，两张图共用一份", () => {
-  // 第一级：与「积分明细」页同一套下拉；「全部平台」是空值选项
-  assert.match(TRENDS, /<select\s+id="stats-platform"\s+className="select stats-select"/);
-  assert.match(TRENDS, /<option value="">全部平台<\/option>/);
-  assert.match(TRENDS, /view\.platforms\.map\(\(p\) => \(/);
+  // 第一级：与「积分明细」页同一个带图标的平台下拉；「全部平台」是空值选项
+  assert.match(TRENDS, /<PlatformSelect\s+id="stats-platform"/);
+  assert.match(TRENDS, /\{ value: "", label: "全部平台" \}/);
+  assert.match(TRENDS, /\.\.\.view\.platforms\.map\(\(p\) => \(\{/);
   assert.ok(!TRENDS.includes("<VendorIcon"), "平台改成下拉后不再用图标按钮");
   // 账号下拉在平台右侧（同一行），选中具体平台后才出现
   assert.match(TRENDS, /<div className="stats-picker">/);
@@ -407,4 +409,34 @@ test("量字宽的字体必须逐字等于副行实际渲染的字体", () => {
     bodyFont[1].trim(),
     "NOTE_FONT 的字族要和 body 逐字一致，否则量出来的宽度不是渲染出来的宽度",
   );
+});
+
+test("S3 返工：两页筛选框同宽、平台下拉带图标、月份弹层能换年", () => {
+  // ① 统计页与积分明细页的平台/账号框同宽：都是 min-width 220（上限沿用 .select 的 260）
+  assert.match(CSS, /\.usage-select \{\s*min-width: 220px;/, "积分明细页的筛选框宽度");
+  assert.match(CSS, /\.stats-select \{\s*min-width: 220px;/, "统计页的账号框要跟上同一宽度");
+  assert.match(CSS, /\.pselect \{\s*min-width: 220px;/, "自定义平台下拉与原生 select 同宽");
+
+  // ③ 原生 select 的 option 放不了图标，两个页面都改用 PlatformSelect
+  assert.match(TRENDS, /<PlatformSelect\s+id="stats-platform"/);
+  assert.match(USAGE, /<PlatformSelect\s+id="usage-platform"/);
+  assert.match(USAGE, /choices=\{groups\.map\(\(g\) => \(\{/);
+  assert.ok(!/<select[\s\S]{0,120}value=\{platformId/.test(USAGE), "平台那一级不再是原生 select");
+  // 触发按钮与每个选项都带当前平台的图标
+  assert.match(PICKER, /current\?\.vendor \? <VendorIcon vendor=\{current\.vendor\} size=\{14\} \/>/);
+  assert.match(PICKER, /c\.vendor \? \(\s*<VendorIcon vendor=\{c\.vendor\} size=\{14\} \/>/);
+  // 浮层同样要能逃逸、页面滚动关闭、自己滚动不关闭
+  assert.match(PICKER, /createPortal\(/);
+  assert.match(PICKER, /closest\?\.\("\.pselect-menu"\)/);
+  assert.match(CSS, /\.pselect-menu \{[^}]*overscroll-behavior: contain/);
+
+  // ② 月份弹层顶部要有年份条：否则只能选「今年」的 12 个月，回不到别的年份
+  assert.match(TRENDS, /yearNav=\{\{\s*year: cursor\.year,/);
+  assert.match(TRENDS, /const stepCursorYear = \(delta: number\) => \{/);
+  // 换回今年时月份要夹到今天，不能停在未来的月份上
+  assert.match(TRENDS, /month: next === curYear \? Math\.min\(prev\.month, curMonth\) : prev\.month/);
+  assert.match(TRENDS, /canPrev: cursor\.year > MIN_YEAR/);
+  assert.match(TRENDS, /canNext: cursor\.year < curYear/);
+  assert.match(TRENDS, /\{yearNav && \(/);
+  assert.match(CSS, /\.per-year \{[^}]*grid-column: 1 \/ -1/);
 });

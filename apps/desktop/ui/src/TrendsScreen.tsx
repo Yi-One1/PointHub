@@ -23,6 +23,7 @@ import { api } from "./api";
 import { StatsChart, StatsLegend } from "./StatsChart";
 import { coverageLine, seriesKey, toStatsPoints, yearOptions } from "./stats";
 import { useTrendVisible } from "./TrendChart";
+import { PlatformSelect } from "./PlatformSelect";
 import type { CreditScope, CreditSeries, StateView } from "./types";
 
 /// 与后端 `credit_scope_days` / `credit_scope_months` 的年份校验保持一致。
@@ -69,6 +70,7 @@ function PeriodNav({
   items,
   value,
   onPick,
+  yearNav,
 }: {
   label: string;
   prevAria: string;
@@ -82,6 +84,13 @@ function PeriodNav({
   items: PeriodItem[];
   value: number;
   onPick: (v: number) => void;
+  /// 月份弹层顶部的年份条：月份选择器本身不带年份，不先换年就只能翻今年。
+  yearNav?: {
+    year: number;
+    canPrev: boolean;
+    canNext: boolean;
+    onStep: (delta: number) => void;
+  };
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
   const [at, setAt] = useState<{ left: number; top: number } | null>(null);
@@ -194,6 +203,49 @@ function PeriodNav({
               onClick={close}
             />
             <div className="per-menu" role="listbox" style={{ left: at.left, top: at.top }}>
+              {yearNav && (
+                <div className="per-year">
+                  <button
+                    type="button"
+                    className="per-year-arrow"
+                    onClick={() => yearNav.onStep(-1)}
+                    disabled={!yearNav.canPrev}
+                    aria-label="上一年"
+                    title="上一年"
+                  >
+                    <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true">
+                      <path
+                        d="M10 3 5 8l5 5"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                  </button>
+                  <span className="per-year-label">{yearNav.year} 年</span>
+                  <button
+                    type="button"
+                    className="per-year-arrow"
+                    onClick={() => yearNav.onStep(1)}
+                    disabled={!yearNav.canNext}
+                    aria-label="下一年"
+                    title="下一年"
+                  >
+                    <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true">
+                      <path
+                        d="M6 3l5 5-5 5"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                  </button>
+                </div>
+              )}
               {items.map((it) => (
                 <button
                   key={it.value}
@@ -455,6 +507,18 @@ export function TrendsScreen({
     });
   };
 
+  /// 月份弹层里的年份条：换年后月份保留；换回今年时不能停在还没到的月份上。
+  const stepCursorYear = (delta: number) => {
+    setCursor((prev) => {
+      const next = prev.year + delta;
+      if (next < MIN_YEAR || next > curYear) return prev;
+      return {
+        year: next,
+        month: next === curYear ? Math.min(prev.month, curMonth) : prev.month,
+      };
+    });
+  };
+
   /// 换平台：账号不再是同一个平台的了，必须一起清掉，否则会拿旧账号去查新平台。
   const pickVendor = (v: string | null) => {
     setVendor(v);
@@ -534,19 +598,20 @@ export function TrendsScreen({
       <div className="stats-picker">
         <div className="field">
           <label htmlFor="stats-platform">平台</label>
-          <select
+          <PlatformSelect
             id="stats-platform"
-            className="select stats-select"
+            labelText="平台"
             value={vendor ?? ""}
-            onChange={(e) => pickVendor(e.target.value === "" ? null : e.target.value)}
-          >
-            <option value="">全部平台</option>
-            {view.platforms.map((p) => (
-              <option key={p.vendor} value={p.vendor}>
-                {p.display}
-              </option>
-            ))}
-          </select>
+            choices={[
+              { value: "", label: "全部平台" },
+              ...view.platforms.map((p) => ({
+                value: p.vendor,
+                label: p.display,
+                vendor: p.vendor,
+              })),
+            ]}
+            onChange={(v) => pickVendor(v === "" ? null : v)}
+          />
         </div>
         {/* 三级作用域的第三级：选中具体平台后才有「账号」这一档 */}
         {vendor !== null && (
@@ -596,6 +661,12 @@ export function TrendsScreen({
                   items={monthItems}
                   value={cursor.month}
                   onPick={(m) => setCursor((prev) => ({ ...prev, month: m }))}
+                  yearNav={{
+                    year: cursor.year,
+                    canPrev: cursor.year > MIN_YEAR,
+                    canNext: cursor.year < curYear,
+                    onStep: stepCursorYear,
+                  }}
                 />
               </div>
               <div className="tlegend-line">

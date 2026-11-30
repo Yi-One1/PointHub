@@ -450,6 +450,9 @@ test("G1 UsageRangeBar：选日期时即时收敛，不再有报错和禁用确�
   assert.ok(!USAGE_LIST.includes("disabled={draftError !== null}"), "确定按钮不应再因错误而禁用");
   assert.ok(!USAGE_LIST.includes("useMemo"), "不再需要 useMemo 算错误");
   assert.ok(USAGE_LIST.includes('className="usage-range-hint">最多可选 30 天'), "hint 改为静态提示");
+  // 禁用手动键盘输入，只允许点日历选
+  assert.ok(USAGE_LIST.includes('onKeyDown={(e) => e.preventDefault()}'), "键盘输入被阻止");
+  assert.ok(USAGE_LIST.includes('onInput={(e) => e.preventDefault()}'), "input 事件也被阻止，防粘贴");
 });
 
 test("G1 明细页底部：显示条目数和总页数", () => {

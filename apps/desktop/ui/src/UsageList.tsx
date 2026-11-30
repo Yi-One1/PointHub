@@ -313,6 +313,9 @@ export function UsageRangeBar({
                   value={draftFrom}
                   max={today}
                   onChange={(e) => changeFrom(e.target.value)}
+                  onKeyDown={(e) => e.preventDefault()}
+                  onKeyUp={(e) => e.preventDefault()}
+                  onInput={(e) => e.preventDefault()}
                 />
               </label>
               <span className="usage-range-dash">–</span>
@@ -323,6 +326,9 @@ export function UsageRangeBar({
                   value={draftTo}
                   max={today}
                   onChange={(e) => changeTo(e.target.value)}
+                  onKeyDown={(e) => e.preventDefault()}
+                  onKeyUp={(e) => e.preventDefault()}
+                  onInput={(e) => e.preventDefault()}
                 />
               </label>
             </div>

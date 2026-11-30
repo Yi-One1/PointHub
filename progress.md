@@ -1,28 +1,34 @@
 # 项目进展交接（progress）
 
 > 给新对话看的**当前快照**：只写结论与可验证事实，过程细节见 `CHANGELOG.md`、
-> `docs/SPEC.md`、`DECISIONS.md`。最后更新：2026-11-30，当前源码版本 **v0.20.0**
-> （本轮统计页收尾进行中，G1 已提交）。
-> 测试基线：`cargo test --workspace` **215**（另 2 条 perf 探针为 `#[ignore]`）/
+> `docs/SPEC.md`、`DECISIONS.md`。最后更新：2026-12-01，当前源码版本 **v0.20.0**
+> （本轮统计页收尾进行中，G1 / G2 已提交）。
+> 测试基线：`cargo test --workspace` **218**（另 2 条 perf 探针为 `#[ignore]`）/
 > 桌面端 **25** / `npm test` **221**，全绿；`tsc --noEmit` 与 `vite build` 通过。
 > **数字会过期也会撞**——报基线必须带命令，判据用「0 failed / 0 skipped」。
 
 仓库：`https://github.com/Yi-One1/PointHub`（`main`）
 最新发布：<https://github.com/Yi-One1/PointHub/releases/tag/v0.19.0>
 
-**当前状态（2026-11-30 23:27）**
+**当前状态（2026-12-01）**
 - 源码已升到 **0.20.0**（`Cargo.toml [workspace.package] version`），**尚未出包**。
-- 本地领先 `origin/main` **8 个提交**，**用户决定暂不推送**；Windows / 安卓产物仍是
+- 本地领先 `origin/main` **10 个提交**，**用户决定暂不推送**；Windows / 安卓产物仍是
   0.19.0 的（`dist/` 视为交付历史，构建脚本拒绝覆盖）。
-- 统计页重做已提交并通过验收；本轮统计页收尾 G1（⑤② 两条断言）已提交 `ae26f38`，
-  等用户验收后进入 G2（① 两投影合并）。
+- 统计页重做已提交并通过验收；收尾 G1（⑤② 断言，`ae26f38`）与 G2（① 合并命令，
+  `b58e7ea`）都已验收。下一步只剩 G3（④ 存储层完整改造）。
 
 ---
 
 ## 一、已完成的事项
 
-### 0.21.0（进行中，2026-11-30）
+### 0.21.0（进行中，2026-12-01）
 
+- **G2 两投影合并为一条命令**（`b58e7ea`）：引擎新增 `credit_scope_both`——同一年一次
+  `walk_scope` 供月度/年度两个投影，跨年退化为两次扫描但仍只有一次 IPC；未来月占位点
+  由投影自己产出（`date` 为真实日历日），不从并集筛。旧 `credit_points_days` /
+  `credit_points_months` 改为调它，签名与文案不变。Tauri 新增并注册
+  `credit_scope_both`，补拉同年只规划一次。前端 `TrendsScreen` 一次请求供两张图
+  （缓存按单图命中、错误收敛为一份）。契约补 §7.1。
 - **G1 ⑤ 未来月占位点日期断言**（`ae26f38`）：查询年份不是当年时，月度 28 点与年度
   12 点的 `date` 逐点断言为真实月末（`crates/ph-engine/src/lib.rs`
   `credit_future_placeholders_carry_real_month_end_dates`）。此前只断长度，占位日期写坏
@@ -31,8 +37,9 @@
   `x/text-anchor` 收敛到同一份 `singleMarks` 布局；新增源码级接线断言
   （`test/stats-screen.test.mjs`），并补 `start` 分支矩形方向与反证
   （`test/stats.test.mjs`）。已反证：把标签 `x` 改回点中心 `cx` 会让新断言变红。
-- 验证：`cargo test --workspace` **215 / 0 failed / 2 ignored**、`npm test` **221/221**、
-  `tsc --noEmit` 通过。
+- 验证（G1 + G2）：`cargo test --workspace` **218 / 0 failed / 2 ignored**（G1 时为 215，
+  G2 新增 3 条）、桌面端 **25**、`npm test` **221/221**、`tsc --noEmit` 与
+  `vite build` 通过。
 
 ### 0.20.0（2026-11-30）
 
@@ -137,9 +144,10 @@
 
 ### 立刻能做的（等用户一句话）
 
-- [ ] **推送**：本地领先 `origin/main` **8 个提交**（`eae907e` 测试基建、`751cc2c` CI、
+- [ ] **推送**：本地领先 `origin/main` **10 个提交**（`eae907e` 测试基建、`751cc2c` CI、
       `ea28cdb` 统计页重做、`4061509` 版本与文档、`48031db` 对比度修复、`3417d41` 文档同步、
-      `e5bf49c` progress 整理、`ae26f38` 两条断言）。
+      `e5bf49c` progress 整理、`ae26f38` 两条断言、`d387610` 文档收口、
+      `b58e7ea` G2 合并命令）。
       推送会触发新加的 GitHub Actions。**用户 2026-11-30 明确「暂不推送」**。
 - [ ] **出包**：Windows 便携版 / 安装版与安卓包都还是 0.19.0 的产物。版本号**已升到 0.20.0**，
       出包跑 `scripts\build-windows.ps1`（`-Installer` 同时出安装版）；安卓见 `docs/ANDROID.md`。
@@ -156,34 +164,15 @@
 
 ### 统计页收尾剩下的债（0.20.0 登记）
 
-**顺序（已对齐，不要打乱）**：⑤② 两条断言已落地（`ae26f38`），下一步只做 ① 合并，
-最后做 ④ 存储层。理由不变：断言先落地，① 才有回归保险。
+**顺序（已对齐，不要打乱）**：⑤② 两条断言（`ae26f38`）→ ① 合并（`b58e7ea`）都已收口，
+只剩 ④ 存储层完整改造。理由不变：断言先落地，① 才有回归保险。
 
-> 已收口（`ae26f38`）：**⑤ 非当年未来月占位点 `date`** 与 **② 单点标签接线断言**。
-> 当前证据为源码级：`credit_future_placeholders_carry_real_month_end_dates`、
-> `stats-screen.test.mjs` 的接线断言、`stats.test.mjs` 的 `start` 分支与反证。
-> 真机截图仍只证明当次观感，不再是唯一证据。
+> 已收口：**⑤ 非当年未来月占位点 `date`**、**② 单点标签接线断言**（`ae26f38`）、
+> **① 两投影合并为一条命令**（`b58e7ea`）。
+> ① 的落地形态：`credit_scope_both(scope, month_year, month, year)`——同一年一次
+> `walk_scope`，跨年退化两次；旧命令单向调它；前端只发一个请求。
+> 当前证据为源码级断言 + 3 条新增引擎测试，不再依赖真机截图。
 
-- [ ] **① 两投影合并为一条命令**：现在月度卡与年度卡各发一个请求，一次挂载共 4 次 store 读
-      （`TrendsScreen.tsx:262` / `:292` 各一个 `invoke`，每个命令内部各读明细 + 各读快照），
-      合并后降为 2 次。顺带解掉「超过 20000 行后积分曲线静默消失」——这是**附赠品，
-      不是动机**，但改完必须验。
-      - 验收判据（缺一条都不算真合并）：
-        1. **同一年才合并**，跨年退化两次——两条旧命令都要有退化分支；
-        2. **未来月占位点由投影自己产出，且 `date` 是真实日期（`> today`）**。合并后
-           `walk_scope` 窗口 `to = min(12-31, today)`，未来月在并集里一个点都没有；若写成
-           「从并集筛」就会少点、破坏「定长不跳点」；
-        3. **`walk_scope` 的日索引必须是已算好 `total/accounts/up/down/sampled` 的
-           `CreditPoint`**，不能是裸余额 + 明细。否则两个投影仍各自做「`accounts == 0` →
-           `total = None`」「`sampled` = 全部账号都有实测」这类判定，等于省了读盘却把规则
-           复制两份——正是这轮反复在防的东西。判据：合并后「`sampled` 只看 `all_sampled`」
-           这类判定全工程只允许出现一处；
-        4. `accounts_total` / `first_flow` 收进 `ScopeWalk`；
-        5. `credit_scope_both` 为增量新增，两条旧命令改为调它（不许反向依赖）；
-        6. **三处边界判据合并后仍只有一处定义**。真正的失效不是「多读两次盘」，而是
-           `total` 的 `MAX_LOOKBACK_DAYS`、`up/down` 的明细覆盖、`sampled` 的 `all_sampled`
-           各写一遍，合并后一旦不同步，就会出现「图例 6 个账号、某段曲线只算 5 个」的
-           **沉默错**——不报错、不崩，只是数字偏了。
 - [ ] **④ `load_snapshots` 无界读全文件 + 超限后起点错位**：现在整文件读入再取尾。
       实测三点 4,200 行 23 ms / 17,520 行 58.8 ms / 20,000 行 97.6 ms，年度投影在硬上限
       形态 135.8 ms——**耗时随快照行数增长（IO 主导）**，瓶颈在读盘不在算法，算法侧收益
@@ -218,8 +207,8 @@
 | 预览启动 | 双击 `1. 一键启动预览.bat`（默认已安装数据副本；`-Refresh` 重克隆） |
 | Windows 打包 | `scripts\build-windows.ps1`；`-Installer` 同时出安装包 |
 | 版本同步 | `powershell -File scripts\sync-version.ps1`（读 `Cargo.toml` 同步其余三处） |
-| 前端测试 | `cd apps\desktop\ui; npm test`（219 项） |
-| Rust 测试 | `cargo test --workspace`（214 项，另 2 条 perf 探针需 `--ignored`） |
+| 前端测试 | `cd apps\desktop\ui; npm test`（221 项） |
+| Rust 测试 | `cargo test --workspace`（218 项，另 2 条 perf 探针需 `--ignored`） |
 | 桌面端测试 | `cd apps\desktop\src-tauri; cargo test`（25 项；用 `--manifest-path` 的写法在部分沙箱里会被拦） |
 | 前端构建 | `cd apps\desktop\ui; npm run build` |
 | 单实例验证 | `powershell -File scripts\test-single-instance.ps1` |
@@ -228,6 +217,12 @@
 
 ### 验证过的证据
 
+- 2026-12-01 G2 复跑：`cargo test --workspace` **218 / 0 failed / 2 ignored**（新增
+  `credit_scope_both_same_year_is_one_source_for_both_projections` /
+  `..._cross_year_falls_back_to_two_projections` / `..._future_month_is_projected_not_filtered`）、
+  桌面端 **25**、`npm test` **221/221**；`tsc --noEmit` 与 `vite build` 通过。
+  前端接线断言已改为「一次合并请求」：`stats-screen.test.mjs` 断言命令唯一、
+  `trends.test.mjs` 断言单错误态与静默重绘路径。
 - 2026-11-30 G1 复跑：`cargo test --workspace` **215 / 0 failed / 2 ignored**、
   `npm test` **221/221**、`tsc --noEmit` 通过。反证：把单点标签 `x={m.at.x}` 改回
   `x={m.cx}`，接线断言立即变红（已还原）。

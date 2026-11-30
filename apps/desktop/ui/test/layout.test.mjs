@@ -89,6 +89,9 @@ test("自绘标题栏：主窗口去掉系统边框，按钮齐全", () => {
   assert.ok(TITLEBAR.includes("@tauri-apps/api/window"));
   // 纯浏览器预览没有窗口 API：按钮必须隐藏，不能留死按钮。
   assert.ok(TITLEBAR.includes("__TAURI_INTERNALS__"));
+  // 还原图标是「后框 + 前框」两条独立描边；旧版共用边线看起来像缺口。
+  assert.ok(TITLEBAR.includes('d="M3.4 3.4V1.8h4.4v4.4H6.2"'), "还原图标缺少后框");
+  assert.ok(TITLEBAR.includes('d="M1.8 3.4h4.4v4.4H1.8z"'), "还原图标缺少前框");
 });
 
 test("标题栏颜色取自主题变量，窄屏隐藏", () => {

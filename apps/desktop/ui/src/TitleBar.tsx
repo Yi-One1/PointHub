@@ -81,8 +81,9 @@ export function TitleBar({ title }: { title: string }) {
           >
             {maximized ? (
               <svg viewBox="0 0 10 10" aria-hidden="true">
-                <path d="M3.2 3.2h3.6v3.6H3.2z" />
-                <path d="M3.2 3.2V1.9h3.6v1.3M6.8 6.8v1.3H3.2V6.8" />
+                {/* 还原：后面一个方框 + 前面一个错位方框，与 Windows 习惯一致 */}
+                <path d="M3.4 3.4V1.8h4.4v4.4H6.2" />
+                <path d="M1.8 3.4h4.4v4.4H1.8z" />
               </svg>
             ) : (
               <svg viewBox="0 0 10 10" aria-hidden="true">

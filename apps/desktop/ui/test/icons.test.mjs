@@ -11,11 +11,15 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { NO_PYTHON_REASON, findPythonWithPillow } from "./python-with-pillow.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const UI_DIR = path.resolve(HERE, "..");
 const ROOT = path.resolve(HERE, "../../../..");
 const SRC_DIR = path.join(ROOT, "用户提供的文件", "软件图标");
+/** 源图不入库（含用户私有资产），CI 上没有这个目录；缺它就跳过像素比对，不假装通过。 */
+const HAS_SRC = existsSync(SRC_DIR);
+const NO_SRC_REASON = "本机没有 用户提供的文件/软件图标/，跳过像素比对（源图不入库，本地放回后自动生效）";
 const TAURI_DIR = path.join(ROOT, "apps", "desktop", "src-tauri");
 const ICONS = path.join(TAURI_DIR, "icons");
 const ANDROID_RES = path.join(TAURI_DIR, "gen", "android", "app", "src", "main", "res");
@@ -51,11 +55,15 @@ function icoEntries(file) {
   return { buf, entries };
 }
 
-test("打包 PNG 尺寸正确（像素与四周留白由 --check 校验）", () => {
+test("打包 PNG 尺寸正确（像素与四周留白由 --check 校验）", (t) => {
   for (const [name, size] of Object.entries(BUNDLE_ICONS)) {
     const out = path.join(ICONS, name);
     assert.ok(existsSync(out), `缺少 ${name}`);
     assert.deepEqual(pngSize(out), { width: size, height: size }, `${name} 尺寸不对`);
+  }
+  if (!HAS_SRC) {
+    t.skip(NO_SRC_REASON);
+    return;
   }
   assert.ok(existsSync(path.join(SRC_DIR, "pointhub-appicon-256.png")), "缺少源图，无法校验像素");
 });
@@ -136,19 +144,28 @@ test("Android mipmap 已写入（工程存在时）", () => {
 });
 
 test("图标像素与源图一致（调用 gen-app-icons.py --check）", (t) => {
-  const r = spawnSync("python", [path.join("scripts", "gen-app-icons.py"), "--check"], {
+  if (!HAS_SRC) {
+    t.skip(NO_SRC_REASON);
+    return;
+  }
+  const py = findPythonWithPillow();
+  if (!py) {
+    t.skip(NO_PYTHON_REASON);
+    return;
+  }
+  const r = spawnSync(py.cmd, [...py.prefix, path.join("scripts", "gen-app-icons.py"), "--check"], {
     cwd: ROOT,
     encoding: "utf8",
   });
-  if (r.error?.code === "ENOENT") {
-    t.skip("本机没有 python，跳过像素级校验");
-    return;
-  }
   assert.equal(r.status, 0, `图标像素校验失败：\n${r.stdout}${r.stderr}`);
 });
 
 test("桌面/任务栏图标由 256px 母图缩小，而不是把小图放大", (t) => {
   // 32px 曾经用 32px 源再放大 1.25 倍，任务栏与桌面快捷方式明显发虚。
+  if (!HAS_SRC) {
+    t.skip(NO_SRC_REASON);
+    return;
+  }
   const code = [
     "import importlib.util, sys",
     "from PIL import Image, ImageChops, ImageStat",
@@ -163,11 +180,12 @@ test("桌面/任务栏图标由 256px 母图缩小，而不是把小图放大", 
     "small = g.tight(Image.open(g.source(32)).convert('RGBA'), 32, g.BUNDLE_ZOOM)",
     "print(diff(got, big), diff(got, small))",
   ].join("\n");
-  const r = spawnSync("python", ["-c", code, ROOT], { encoding: "utf8" });
-  if (r.error?.code === "ENOENT") {
-    t.skip("本机没有 python，跳过清晰度来源校验");
+  const py = findPythonWithPillow();
+  if (!py) {
+    t.skip(NO_PYTHON_REASON);
     return;
   }
+  const r = spawnSync(py.cmd, [...py.prefix, "-c", code, ROOT], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
   const [fromBig, fromSmall] = r.stdout.trim().split(/\s+/).map(Number);
   assert.ok(fromBig < 0.6, `32px 图标与「256→32」结果不一致（差 ${fromBig}），可能又走了放大路径`);

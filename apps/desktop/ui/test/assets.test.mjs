@@ -10,6 +10,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { NO_PYTHON_REASON, findPythonWithPillow } from "./python-with-pillow.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const UI_DIR = path.resolve(HERE, "..");
@@ -66,9 +67,15 @@ test("平台图标：三平台都是 128×128 透明 PNG", () => {
 });
 
 test("平台图标已裁掉多余留白（四周透明边不超过 2%）", (t) => {
+  const py = findPythonWithPillow();
+  if (!py) {
+    t.skip(NO_PYTHON_REASON);
+    return;
+  }
   const r = spawnSync(
-    "python",
+    py.cmd,
     [
+      ...py.prefix,
       "-c",
       [
         "import sys",
@@ -88,10 +95,6 @@ test("平台图标已裁掉多余留白（四周透明边不超过 2%）", (t) =
     ],
     { encoding: "utf8" }
   );
-  if (r.error?.code === "ENOENT") {
-    t.skip("本机没有 python，跳过留白校验");
-    return;
-  }
   assert.equal(r.status, 0, `平台图标留白过大（会被缩得很小）：\n${r.stdout}${r.stderr}`);
 });
 

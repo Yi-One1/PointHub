@@ -173,11 +173,14 @@ test("曲线图键盘可达：Tab 能进、方向键逐点读数", () => {
   assert.match(CSS, /\.stats-chart svg:focus-visible\s*\{[^}]*outline/, "焦点必须可见");
 });
 
-test("作用域三级：平台标签 → 账号下拉，两张图共用一份", () => {
-  // 第一级：全部平台 + 各平台（带 VendorIcon）
-  assert.ok(TRENDS.includes("全部平台"));
-  assert.ok(TRENDS.includes("<VendorIcon vendor={p.vendor} size={14} />"));
-  // 第二级：选中具体平台后才出现账号下拉（含「全部账号」）
+test("作用域三级：平台下拉 → 账号下拉，两张图共用一份", () => {
+  // 第一级：与「积分明细」页同一套下拉；「全部平台」是空值选项
+  assert.match(TRENDS, /<select\s+id="stats-platform"\s+className="select stats-select"/);
+  assert.match(TRENDS, /<option value="">全部平台<\/option>/);
+  assert.match(TRENDS, /view\.platforms\.map\(\(p\) => \(/);
+  assert.ok(!TRENDS.includes("<VendorIcon"), "平台改成下拉后不再用图标按钮");
+  // 账号下拉在平台右侧（同一行），选中具体平台后才出现
+  assert.match(TRENDS, /<div className="stats-picker">/);
   assert.match(TRENDS, /\{vendor !== null && \(/);
   assert.ok(TRENDS.includes("<option value=\"\">全部账号</option>"));
   assert.match(TRENDS, /view\.accounts\.filter\(\(a\) => a\.vendor === vendor\)/);
@@ -307,7 +310,7 @@ test("图高与窄屏：月度 ≥240、年度 ≥230，≤760px 单列且横轴
   assert.match(TRENDS, /height=\{230\}/);
   const m = TRENDS.match(/height=\{(\d+)\}/g) ?? [];
   assert.ok(m.length >= 2);
-  assert.match(CSS, /@media \(max-width: 760px\) \{[\s\S]{0,400}\.stats-account \{/);
+  assert.match(CSS, /@media \(max-width: 760px\) \{[\s\S]{0,400}\.stats-picker \{/);
   // 抽稀按可用宽度算（纯函数在 stats.ts，行为见 stats.test.mjs）
   assert.match(STATS, /const step = labelStride\(points\.length, innerW, labelAll\);/);
 });
@@ -350,8 +353,9 @@ test("时段左侧空白有交代：数据自 … 起 / 该时段还没有官方
   assert.match(CSS, /\.stats-coverage \{[^}]*font-size: 12px/);
   assert.match(CSS, /\.stats-coverage \{[^}]*margin: 0 0 0 auto/);
   assert.match(CSS, /\.tlegend-line \{[^}]*display: flex/);
-  // 副标题不能再写「不倒推成 0」（与「缺明细补 0 连续」矛盾）
-  assert.ok(TRENDS.includes("缺官方明细的日子按无变化连线，悬停读数显示 —"));
+  // 副标题只说用户视角的一句话，不写「每月 1 号到月末」「悬停显示 —」这类实现细节
+  assert.ok(TRENDS.includes('<p className="sub">看积分的来去：新增了多少、消耗了多少、还剩多少。</p>'));
+  assert.ok(!TRENDS.includes("缺官方明细的日子按无变化连线"), "实现口径从页头小字里拿掉");
   assert.ok(!TRENDS.includes("不倒推成 0"), "旧口径的句子要删掉");
 });
 

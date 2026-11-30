@@ -100,7 +100,7 @@ credit_scope_both(state, app, scope: ScopeInput, month_year: i32, month: u32, ye
 - **`backfill_pending` 必须在同一把锁内、`spawn` 规划之前算好**：`Engine::usage_backfill_pending(&self, scope, focus, today)` 只查两件事——聚焦月份（`focus` 所在月 1 日至 `min(月末, today)`）的明细缓存有没有逐日覆盖（`usage_range_covered`）、该区间是否在 `USAGE_BACKFILL_TTL` 节流窗口内。不要在规划之后再判：规划时即写 `usage_backfill_at`，之后怎么问都是「不会再补」，界面就永远拿不到加载态。这里**故意不扫快照证据**：证据门槛只决定年度窗口补哪些月，聚焦月份无条件补拉，用证据判断会得出与规划相反的结论。
 - **补拉期间先显示加载态，不许先下结论**：响应里的 `backfill_pending === true` 表示「已经在补，图马上会变」。空态文案必须先渲染「正在加载官方明细…」，看完再回落到「该时段还没有官方明细」/「所选时段还没有官方数据」；否则用户切到 10 月会先被告诉「没有明细」，过一会又冒出曲线，前后自相矛盾。前端用 `Set<seriesKey>` 记 pending（按作用域+年+月隔离，切月不受上一份结果影响），`ph://usage-backfill` 到达时清空并静默重绘；事件**无论有没有补到数据、成功还是失败都要发**，否则加载态撤不掉。另设 60 秒兜底清空（事件丢失/任务异常时不能永远转圈）。
 
-前端：两张图共用同一 `TrendScope` state，平台标签 → `vendor`、账号下拉 → `account_id`，切换即重取，不做前端过滤；面板切月度/年度只换请求参数，不重置 scope。新类型写 `types.ts`（`CreditPoint` / `CreditSeries` / `CreditScopeBoth`），`api.ts` 加 `creditScopeBoth`（旧的 `creditScopeDays` / `creditScopeMonths` 从前端移除，本页只走合并命令），组件不写命令名。**覆盖说明（「数据自 … 起，此前无官方明细」）与图例同一行、靠右**：它只在一部分月份出现，若单独占一行，切月时会把图表上下推，看起来像抖动。
+前端：两张图共用同一 `TrendScope` state，**平台用与「积分明细」页同一套下拉**（含「全部平台」；选中具体平台后账号下拉出现在同一行右侧）→ `vendor` / `account_id`，切换即重取，不做前端过滤；面板切月度/年度只换请求参数，不重置 scope。新类型写 `types.ts`（`CreditPoint` / `CreditSeries` / `CreditScopeBoth`），`api.ts` 加 `creditScopeBoth`（旧的 `creditScopeDays` / `creditScopeMonths` 从前端移除，本页只走合并命令），组件不写命令名。**覆盖说明（「数据自 … 起，此前无官方明细」）与图例同一行、靠右**：它只在一部分月份出现，若单独占一行，切月时会把图表上下推，看起来像抖动。
 
 - 曲线**沿用 `TrendChart.tsx` 的 `smoothPath`（Fritsch–Carlson），不重写公式**；每个 key 单独切「连续非 `null` 区间」逐段调用（单点区间它已画成短横线）。取 0 只在一处：`const plot = (v: number | null) => v ?? 0`，读数 `v == null ? "—" : fmt(v)`，禁止组件里散落 `|| 0`。
 - 悬停读数：`≈` 只加在积分线（`sampled === false`；新增/消耗是明细直接求和，加 ≈ 等于把真数据说成估算）。`total === null` 按 `accounts` + 有无 `up/down` 判**三态**，不许合并成一句：`0 < accounts < accounts_total` → 「只含 N/M 个账号」（覆盖不足，补拉也补不回）；`accounts === 0` 且 `up/down` 全 null → 「该范围还没有官方明细」；`accounts === 0` 但 `up/down` 有值 → 「这段只有流水，无余额快照」（§8 末句：更早年份允许只有流水）。**未来点（未来月或本月今天之后）不属于这三态**：年度图的未来月与本月补齐的占位点 `total/accounts/up/down` 全空，但那不是「缺明细」（§6 要求占位不跳点），落进第 2 态就是对着未发生的日期说假话，须单独第四态「还没到，暂无数据」（短版「还没到」），且不得带补拉暗示。动作类提示（点刷新补拉）只放页级/面板空状态，不放进悬停卡——`.ttip` 是 `pointer-events: none`，写进去就是误导；`first_flow === null` 走空状态，不画假线。**轴的显隐与画哪几条线，按线独立判定**（哪条线整段无点，该线与其轴都不出现，判据落在 `stats.ts` 的 `presenceOf` / `visibilityOf` 纯函数里，组件不许再有 `visible.includes(...)` 式的布尔）：把三条线压进一个 `hasFlow` 布尔，就会在「关掉消耗、只剩全 null 的新增」时画出一条不存在的右轴——和三态的坑同源，别在组合判断上再压一次。
@@ -111,6 +111,7 @@ credit_scope_both(state, app, scope: ScopeInput, month_year: i32, month: u32, ye
 - **弹层自己的滚动不算「页面滚动」**：年份列表到今年有二十多项，必然要滚轮或拖右侧滚动条；关闭弹层的判据只能是 scroll 事件的 `target` 不在 `.per-menu` 内。再加 `overscroll-behavior: contain`，滚到顶/底也不把滚动传给页面，否则会「滚到底 → 页面动 → 弹层关」。
 - **选项永不折行**：弹层 3 列，宽度 **216px**（`open()` 里的定位常量 `W` 必须与 CSS 同值）；加粗的选中项「2026 年」在旧宽度 180px 下会被折成两行，看起来像选中了两格。`white-space: nowrap` 守住这条。
 - **符号用矢量，不用字体**：`‹` `›` 是 16px 内联 SVG（`.per-arrow`），`▾` 是 10px SVG（`.per-caret`）。字体里的 `‹` `›` 笔画细、放大也发灰，且字号会被 `.trends-page .tsec-head .seg-item`（权重更高）覆盖——改字号这条路上次就没生效。
+- **页头小字写用户视角的一句话**：「看积分的来去：新增了多少、消耗了多少、还剩多少。」不写「每月 1 号到月末」「悬停读数显示 —」这类实现口径——那是给维护者看的，不是给用户看的；口径细节留在本文档与悬停卡里。
 
 ## 8. 性能与上限（定死的数字）
 

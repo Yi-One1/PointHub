@@ -1726,18 +1726,22 @@ textarea {
   font-size: 14px;
 }
 
-/* 统计页三级作用域的第二级：选中具体平台后才出现的账号下拉 */
-.stats-account {
+/* 统计页作用域两级：平台下拉 →（选中平台后）账号下拉，挂在同一行；
+   与「积分明细」页同一套 select 样式，账号跟在平台右侧。 */
+.stats-picker {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 10px;
+  align-items: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
 }
 
-.stats-account > label {
-  flex: none;
-  font-size: 11.5px;
-  color: var(--muted);
+.stats-picker .field {
+  margin-bottom: 0;
+}
+
+.stats-select {
+  min-width: 180px;
 }
 
 /* 时段切换器中间的标签：点一下弹出选择器 */
@@ -1869,18 +1873,19 @@ textarea {
   white-space: nowrap;
 }
 
-/* 窄屏：作用域两级改成上下排，否则平台网格 + 账号下拉会把卡片撑出横向滚动 */
+/* 窄屏：作用域两级改成上下排，下拉各占整行，避免横向滚动 */
 @media (max-width: 760px) {
-  .stats-account {
-    flex-direction: column;
+  .stats-picker {
     align-items: stretch;
-    gap: 4px;
   }
 
-  .stats-account .select {
+  .stats-picker .field {
+    flex: 1 1 100%;
+  }
+
+  .stats-select {
     width: 100%;
     min-width: 0;
-    max-width: none;
   }
 
   .trends-page .tsec-head {

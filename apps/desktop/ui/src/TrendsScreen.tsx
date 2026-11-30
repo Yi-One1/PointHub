@@ -23,7 +23,6 @@ import { api } from "./api";
 import { StatsChart, StatsLegend } from "./StatsChart";
 import { coverageLine, seriesKey, toStatsPoints, yearOptions } from "./stats";
 import { useTrendVisible } from "./TrendChart";
-import { VendorIcon } from "./VendorIcon";
 import type { CreditScope, CreditSeries, StateView } from "./types";
 
 /// 与后端 `credit_scope_days` / `credit_scope_months` 的年份校验保持一致。
@@ -517,9 +516,7 @@ export function TrendsScreen({
       <div className="head">
         <div>
           <h1>统计</h1>
-          <p className="sub">
-            每月 1 号到月末、每年 1–12 月；缺官方明细的日子按无变化连线，悬停读数显示 —。
-          </p>
+          <p className="sub">看积分的来去：新增了多少、消耗了多少、还剩多少。</p>
         </div>
         <div className="acts">
           <button
@@ -533,35 +530,31 @@ export function TrendsScreen({
         </div>
       </div>
 
-      <div className="field">
-        <label>平台</label>
-        <div className="seg seg-platforms">
-          <button
-            className={`seg-item ${vendor === null ? "active" : ""}`}
-            onClick={() => pickVendor(null)}
-            title="全部平台"
+      {/* 平台 / 账号两级作用域：与「积分明细」页同一套下拉，账号跟在平台右侧 */}
+      <div className="stats-picker">
+        <div className="field">
+          <label htmlFor="stats-platform">平台</label>
+          <select
+            id="stats-platform"
+            className="select stats-select"
+            value={vendor ?? ""}
+            onChange={(e) => pickVendor(e.target.value === "" ? null : e.target.value)}
           >
-            <span className="seg-label">全部平台</span>
-          </button>
-          {view.platforms.map((p) => (
-            <button
-              key={p.vendor}
-              className={`seg-item ${vendor === p.vendor ? "active" : ""}`}
-              onClick={() => pickVendor(p.vendor)}
-              title={p.display}
-            >
-              <VendorIcon vendor={p.vendor} size={14} />
-              <span className="seg-label">{p.display}</span>
-            </button>
-          ))}
+            <option value="">全部平台</option>
+            {view.platforms.map((p) => (
+              <option key={p.vendor} value={p.vendor}>
+                {p.display}
+              </option>
+            ))}
+          </select>
         </div>
         {/* 三级作用域的第三级：选中具体平台后才有「账号」这一档 */}
         {vendor !== null && (
-          <div className="stats-account">
+          <div className="field">
             <label htmlFor="stats-account">账号</label>
             <select
               id="stats-account"
-              className="select"
+              className="select stats-select"
               value={accountId ?? ""}
               onChange={(e) => setAccountId(e.target.value === "" ? null : e.target.value)}
             >

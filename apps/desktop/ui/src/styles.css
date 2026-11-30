@@ -143,11 +143,11 @@ button:disabled {
 }
 
 .tb-btn svg {
-  width: 10px;
-  height: 10px;
+  width: 14px;
+  height: 14px;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.1;
+  stroke-width: 1.2;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -166,7 +166,9 @@ button:disabled {
 .app {
   display: grid;
   grid-template-columns: var(--rail-w) minmax(0, 1fr);
-  height: 100%;
+  /* 只吃标题栏剩下的高度：写 height:100% 会按整个 shell 计算，底部会被顶出窗口。 */
+  flex: 1;
+  min-height: 0;
 }
 
 .rail {
@@ -2177,10 +2179,19 @@ html[data-window="ball"] body {
 .settings-screen {
   position: fixed;
   inset: 0;
+  /* 给自绘标题栏让位：固定定位不参与 .shell 的 flex 布局，不写 top 会盖住窗口按钮。 */
+  top: 38px;
   z-index: 60;
   background: var(--bg);
   display: flex;
   min-height: 0;
+}
+
+/* 手机没有标题栏，设置页重新占满整屏。必须写在基础规则之后，否则会被 top:38px 盖掉。 */
+@media (max-width: 760px) {
+  .settings-screen {
+    top: 0;
+  }
 }
 
 .settings-main {

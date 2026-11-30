@@ -96,8 +96,18 @@ test("标题栏颜色取自主题变量，窄屏隐藏", () => {
   assert.match(rule(".titlebar"), /border-bottom:\s*1px solid var\(--line\);/);
   assert.match(rule(".tb-btn.close:hover"), /background:\s*#e81123;/);
   assert.match(CSS, /@media \(max-width: 760px\)[\s\S]*?\.titlebar \{\s*display: none;/);
-  // 内容区不能再撑满 100vh，否则标题栏会把它顶出窗口。
-  assert.match(rule(".app"), /height:\s*100%;/);
+  // 内容区只吃标题栏剩下的高度；height:100% 会按整个 shell 计算，底部被顶出窗口。
+  assert.match(rule(".app"), /flex:\s*1;/);
+  assert.match(rule(".app"), /min-height:\s*0;/);
+  assert.ok(!/height:\s*100%;/.test(rule(".app")), "内容区不要再按整个 shell 算高度");
+});
+
+test("标题栏图标尺寸与设置页让位", () => {
+  assert.match(rule(".tb-btn svg"), /width:\s*14px;/);
+  assert.match(rule(".tb-btn svg"), /height:\s*14px;/);
+  // 设置页是固定定位的全屏层，不跳过标题栏就会把窗口按钮盖住。
+  assert.match(rule(".settings-screen"), /top:\s*38px;/);
+  assert.match(CSS, /@media \(max-width: 760px\)[\s\S]*?\.settings-screen \{\s*top: 0;/);
 });
 
 test("窗口按钮的权限已声明", () => {

@@ -190,7 +190,7 @@ test("明细页按需取数，不进 bootstrap；按页替换而不是无限追�
   assert.ok(API.includes("accountId: string,"));
   assert.ok(API.includes('invoke<UsagePage>("usage_detail"'));
   assert.ok(!USAGE_LIST.includes("setItems((prev) => [...prev, ...res.items]);"));
-  assert.ok(USAGE_LIST.includes("setData(res);"), "翻页后直接替换当前页");
+  assert.ok(USAGE_LIST.includes("setState({ accountId, data: res });"), "翻页后直接替换当前页，并记住所属账号");
   assert.ok(USAGE_SCREEN.includes("data?.official"));
   assert.ok(!USAGE_SCREEN.includes('vendor === "workbuddy"'));
 });
@@ -462,4 +462,29 @@ test("G1 明细页底部：显示条目数和总页数", () => {
   );
   assert.ok(!USAGE_LIST.includes('共 {total} 条数据"'), "旧的只显示条数的文案已移除");
   assert.ok(USAGE_LIST.includes("const pages = Math.max(1, Math.ceil(total / pageSize))"), "pages 变量已在组件内计算");
+});
+
+// ========== G1 明细隔离与行 key ==========
+
+test("明细行 key 唯一且切账号不沿用上一个账号的数据", () => {
+  // 官方 id 可能与旧缓存或同会话重复，前端用索引兜底。
+  assert.match(USAGE_LIST, /export function usageRowKey\(item: UsageItem, index: number\): string/);
+  assert.ok(USAGE_LIST.includes("key={usageRowKey(it, idx)}"), "明细行必须用稳定 key");
+  // 数据带账号归属：旧账号的响应不显示。
+  assert.match(
+    USAGE_LIST,
+    /const data = state && state\.accountId === accountId \? state\.data : null;/,
+  );
+  assert.ok(USAGE_LIST.includes("setState({ accountId, data: res })"), "请求结果要记录所属账号");
+});
+
+test("明细页平台与账号选择始终同源", () => {
+  assert.match(
+    USAGE_SCREEN,
+    /const a = accounts\.find\(\(x\) => x\.id === accountId\);\s*if \(a\) return a\.vendor;/,
+  );
+  assert.ok(
+    USAGE_SCREEN.includes("if (a && a.vendor !== platformId) setPlatformId(a.vendor);"),
+    "账号换了平台也要同步平台框",
+  );
 });

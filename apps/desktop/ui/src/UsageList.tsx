@@ -141,7 +141,10 @@ export function useUsage(
   page: number,
   pageSize: number,
 ) {
-  const [data, setData] = useState<UsagePage | null>(null);
+  // 数据连同「属于哪个账号」一起存：切账号后旧账号的行立刻不再暴露，
+  // 避免请求失败或变慢时把上一个账号（例如 Qoder）的明细留在界面上。
+  // 同一账号内翻页/改范围仍保留旧列表，防止闪白。
+  const [state, setState] = useState<{ accountId: string; data: UsagePage } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const seq = useRef(0);
@@ -173,7 +176,7 @@ export function useUsage(
           force,
         );
         if (mine !== seq.current) return;
-        setData(res);
+        setState({ accountId, data: res });
         const key = `${accountId}|${range.from}|${range.to}`;
         if (force) {
           autoRefreshed.current = null;
@@ -218,11 +221,14 @@ export function useUsage(
 
   useEffect(() => {
     if (!accountId) {
-      setData(null);
+      setState(null);
       return;
     }
     void load(false);
   }, [accountId, load]);
+
+  // 只认当前账号的数据；旧账号的请求结果即使晚到也不会被显示。
+  const data = state && state.accountId === accountId ? state.data : null;
 
   return {
     data,
@@ -509,6 +515,11 @@ export function UsageSummary({
   );
 }
 
+/** 明细行的 React key：官方 id 可能与旧缓存/同会话重复，索引兜底保证唯一。 */
+export function usageRowKey(item: UsageItem, index: number): string {
+  return `${item.id}-${index}`;
+}
+
 /** 表头与数据行共用同一套 grid 列宽。 */
 export function UsageRows({ items }: { items: UsageItem[] }) {
   return (
@@ -519,14 +530,14 @@ export function UsageRows({ items }: { items: UsageItem[] }) {
         <span>来源</span>
         <span>积分</span>
       </div>
-      {items.map((it) => {
+      {items.map((it, idx) => {
         const zero = it.delta === 0;
         const spend = it.delta < 0;
         // 0 不是「获得」：去掉符号，用灰色中性色，避免被误读成新增。
         const sign = zero ? "" : spend ? "-" : "+";
         const tone = zero ? "ink" : spend ? "ruby" : "jade";
         return (
-          <div className="usage-row" key={it.id}>
+          <div className="usage-row" key={usageRowKey(it, idx)}>
             <time>{usageTime(it)}</time>
             <div className="usage-main">
               <b>{it.title}</b>

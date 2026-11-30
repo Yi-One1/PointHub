@@ -71,14 +71,12 @@ export function UsageScreen({
     return accounts[0]?.id ?? null;
   });
 
-  // 平台选择：从当前 accountId 推断，或取第一个平台。
+  // 平台选择：跟着当前账号走。若从 localStorage 恢复了账号，平台必须同源，
+  // 否则账号下拉框会没有可选项、看起来像「换了账号却还是上一个账号的数据」。
   const [platformId, setPlatformId] = useState<string | null>(() => {
-    if (initialAccountId) {
-      const a = view.accounts.find((x) => x.id === initialAccountId);
-      if (a) return a.vendor;
-    }
-    if (accounts[0]) return accounts[0].vendor;
-    return groups[0]?.vendor ?? null;
+    const a = accounts.find((x) => x.id === accountId);
+    if (a) return a.vendor;
+    return accounts[0]?.vendor ?? groups[0]?.vendor ?? null;
   });
   const [range, setRange] = useState<UsageRange>(() => presetRange("7"));
   const [page, setPage] = useState(1);
@@ -90,6 +88,14 @@ export function UsageScreen({
     setAccountId(accounts[0]?.id ?? null);
     setPage(1);
   }, [accounts, accountId]);
+
+  // 账号与平台必须始终一致：账号被别处改动、平台停在别的平台时立刻对齐，
+  // 保证账号框里的选项就是当前明细的来源。
+  useEffect(() => {
+    if (!accountId) return;
+    const a = accounts.find((x) => x.id === accountId);
+    if (a && a.vendor !== platformId) setPlatformId(a.vendor);
+  }, [accountId, accounts, platformId]);
 
   // 从总览页/账号页跳进来时，自动切到指定账号，并同步 platformId。
   useEffect(() => {

@@ -455,7 +455,7 @@ impl QoderCnProvider {
             if let Some(e) = http::map_status(status, &body) {
                 return Err(e);
             }
-            rows.extend(parse_web_grants(&body));
+            rows.extend(parse_web_grants(&body, page));
             let (_, has_more) = page_meta(&body, page);
             if !has_more || page >= 10 {
                 break;
@@ -1087,10 +1087,13 @@ fn parse_web_usage(body: &Value, page: u32) -> (Vec<UsageItem>, usize, bool) {
                 parts.push(format!("类型：{}", localize_qoder_operation(k)));
             }
         }
+        // 同一个会话的所有行共用 `aggregation_id`，单用它会让整页 id 相同；
+        // 前端按 id 做 React key，重复 key 会残留上一账号的行、并让每页条数错乱。
+        // 这里把页码与行号一起编进去，保证同会话、跨页都唯一。
         let id = http::pick_str(row, &["aggregation_id", "session_id", "id"])
             .unwrap_or_else(|| format!("{}-{i}", at.unwrap_or(0)));
         items.push(UsageItem {
-            id: format!("qoder-{id}"),
+            id: format!("qoder-{id}-p{page}-{i}"),
             at,
             time_text: at.map(fmt_at),
             delta: -credits.abs(),
@@ -1104,7 +1107,7 @@ fn parse_web_usage(body: &Value, page: u32) -> (Vec<UsageItem>, usize, bool) {
     (items, total, has_more)
 }
 
-fn parse_web_grants(body: &Value) -> Vec<UsageItem> {
+fn parse_web_grants(body: &Value, page: u32) -> Vec<UsageItem> {
     let rows = body
         .get("quota_histories")
         .and_then(Value::as_array)
@@ -1124,7 +1127,8 @@ fn parse_web_grants(body: &Value) -> Vec<UsageItem> {
                 .map(|s| localize_grant(&s))
                 .unwrap_or_else(|| "Qoder 发放".into());
             Some(UsageItem {
-                id: format!("qoder-grant-{}-{i}", at.unwrap_or(0)),
+                // 跨页可能撞上同一毫秒与行号，页码同样要编进 id。
+                id: format!("qoder-grant-p{page}-{}-{i}", at.unwrap_or(0)),
                 at,
                 time_text: at.map(fmt_at),
                 delta: amount,
@@ -1432,7 +1436,7 @@ mod tests {
         assert_eq!(items.len(), 1, "0 消耗行忽略");
         assert_eq!(total, 30);
         assert!(more);
-        assert_eq!(items[0].id, "qoder-agg-1");
+        assert!(items[0].id.starts_with("qoder-agg-1-p1-"), "同会话行 id 必须带页码与行号");
         assert!((items[0].delta + 12.5).abs() < 1e-9);
         assert_eq!(items[0].title, "advanced");
         assert!(items[0]
@@ -1456,6 +1460,44 @@ mod tests {
     }
 
     #[test]
+    fn web_usage_rows_share_session_but_ids_are_unique() {
+        // 真实接口里同一会话的每一行都带同一个 aggregation_id；
+        // id 不能只取它，否则 React 的 key 会重复。
+        let body = json!({
+            "data": [
+                { "begin_at": 1_795_000_000_000i64, "credits": 1.0, "aggregation_id": "agg-x" },
+                { "begin_at": 1_795_000_000_000i64, "credits": 2.0, "aggregation_id": "agg-x" },
+                { "begin_at": 1_795_000_060_000i64, "credits": 3.0, "aggregation_id": "agg-x" }
+            ],
+            "page_result": { "next_page": 2, "total_size": 3 }
+        });
+        let (first, _, _) = parse_web_usage(&body, 1);
+        let (second, _, _) = parse_web_usage(&body, 2);
+        assert_eq!(first.len(), 3);
+        let mut ids: Vec<String> = first.iter().chain(second.iter()).map(|i| i.id.clone()).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), 6, "同会话、跨页的明细行 id 必须两两不同");
+    }
+
+    #[test]
+    fn web_grants_rows_are_unique_across_pages() {
+        let body = json!({
+            "quota_histories": [
+                { "effective_at": 1_795_000_000_000i64, "change_amount": 100, "description": "每日签到" },
+                { "effective_at": 1_795_000_000_000i64, "change_amount": 300, "description": "每日签到" }
+            ]
+        });
+        let first = parse_web_grants(&body, 1);
+        let second = parse_web_grants(&body, 2);
+        assert_eq!(first.len(), 2);
+        let mut ids: Vec<String> = first.iter().chain(second.iter()).map(|i| i.id.clone()).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), 4, "同毫秒的发放行、跨页都必须有不同 id");
+    }
+
+    #[test]
     fn web_grants_keep_positive_amounts_only() {
         let body = json!({
             "quota_histories": [
@@ -1463,7 +1505,7 @@ mod tests {
                 { "effective_at": 1_795_000_000_000i64, "change_amount": -20, "description": "过期" }
             ]
         });
-        let rows = parse_web_grants(&body);
+        let rows = parse_web_grants(&body, 1);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].title, "每日签到");
         assert_eq!(rows[0].kind, "grant");

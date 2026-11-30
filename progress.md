@@ -3,8 +3,8 @@
 > 给新对话看的**当前快照**：只写结论与可验证事实，过程细节见 `CHANGELOG.md`、
 > `docs/SPEC.md`、`DECISIONS.md`。最后更新：2026-12-01，当前版本 **v0.21.0**。
 > 测试基线（报数必须带命令，判据是「0 failed / 0 skipped」）：
-> `cargo test --workspace` **226**（另 2 条 perf 探针 `#[ignore]`）/
-> `apps/desktop/src-tauri` **25** / `apps/desktop/ui` `npm test` **224**；
+> `cargo test --workspace` **228**（另 2 条 perf 探针 `#[ignore]`）/
+> `apps/desktop/src-tauri` **25** / `apps/desktop/ui` `npm test` **226**；
 > `tsc --noEmit`、`vite build` 通过。
 
 仓库：<https://github.com/Yi-One1/PointHub>（`main`）
@@ -16,10 +16,21 @@
   tag `v0.21.0` 指向发布提交。
 - 统计页本轮问题清单 **S1 数据口径 / S2 切换器交互 / S3 筛选与文案** 全部验收通过；
   统计页收尾 G1–G3 也已收口。
+- 新一轮三问修复进行中：**G1 积分明细隔离已交付验收**；G2 总览状态语义待验收后开工。
 
 ---
 
 ## 一、已完成的事项
+
+### 本轮修复 · G1 积分明细隔离（2026-12-01，待发版）
+
+- **根因**：Qoder 网页明细把同一会话的所有行都赋成同一个 `id`（真实缓存 28 行共用一个
+  `qoder-...`），前端 `key={it.id}` 重复；叠加切换账号时 `useUsage` 保留旧 `data`、
+  `UsageScreen` 的平台框固定取第一个平台，导致「其他账号看到同样的 Qoder 行、每页不是 10 条」。
+- **修复**：Qoder 行 id 加入页码与行号（发放行同样），前端 `usageRowKey` 加索引兜底；
+  `useUsage` 只暴露属于当前 `accountId` 的数据；平台框跟随恢复的账号初始化并在账号变化时同步。
+- **测试**：Rust 新增「同会话/跨页 id 唯一」「同毫秒发放行跨页唯一」；前端新增 2 条接线断言。
+  基线 228 / 25 / 226，全绿。
 
 ### 0.21.0（2026-12-01）
 
@@ -114,8 +125,8 @@
 | 预览启动 | 双击 `1. 一键启动预览.bat`（默认已安装数据副本；`-Refresh` 重克隆） |
 | Windows 打包 | `scripts\build-windows.ps1`；`-Installer` 同时出安装包 |
 | 版本同步 | `powershell -File scripts\sync-version.ps1` |
-| 前端测试 | `cd apps\desktop\ui; npm test`（224 项） |
-| Rust 测试 | `cargo test --workspace`（226 项，另 2 条 perf 探针需 `--ignored`） |
+| 前端测试 | `cd apps\desktop\ui; npm test`（226 项） |
+| Rust 测试 | `cargo test --workspace`（228 项，另 2 条 perf 探针需 `--ignored`） |
 | 桌面端测试 | `cd apps\desktop\src-tauri; cargo test`（25 项） |
 | 前端构建 | `cd apps\desktop\ui; npm run build` |
 | 发布自检 | `powershell -File scripts\verify-release.ps1`（加 `-Remote` 比对 Release 资产哈希） |

@@ -59,17 +59,29 @@ test("账号名可点开就地改名，Enter 提交、Esc 取消", () => {
   assert.match(CSS, /\.acct-name-input \{/);
 });
 
-test("账号页与总览页的副标题都只显示来源与签到时间", () => {
-  // 两处（账号行、总览平台行）必须同一口径，否则会出现「一边改了另一边没改」。
-  const subs = APP.match(/\[importSourceText\(a\.source\), a\.schedule_text\]/g) ?? [];
-  assert.equal(subs.length, 2, `副标题口径只落地了 ${subs.length} 处，应为 2 处`);
+test("总览账号小字只留签到时间与连签，不再挂指纹提示与导入来源", () => {
+  const start = APP.indexOf('<div className="rhint"');
+  assert.ok(start > 0, "总览账号行应使用 .rhint");
+  const rhint = APP.slice(start, APP.indexOf("</div>", start));
+  assert.ok(!rhint.includes("title="), "总览小字不应再有悬停提示");
+  assert.ok(!rhint.includes("importSourceText"), "总览小字不应再显示导入来源");
+  assert.ok(rhint.includes("a.schedule_text"), "签到时间仍需保留");
+  assert.ok(rhint.includes("连签 ${a.streak_days} 天"), "连签后缀仍需保留");
   assert.ok(!/^\s*\{a\.hint\}\s*$/m.test(APP), "仍有地方把令牌指纹当成正文渲染");
-  assert.ok(APP.includes("令牌指纹 ${a.hint}"), "悬停提示应说明指纹是什么、干什么用");
+});
+
+test("账号页保留导入来源与指纹悬停提示", () => {
+  assert.equal(
+    (APP.match(/\[importSourceText\(a\.source\), a\.schedule_text\]/g) ?? []).length,
+    1,
+    "账号页应保留导入来源与签到时间",
+  );
   assert.equal(
     (APP.match(/title=\{accountMetaTitle\(a\)\}/g) ?? []).length,
-    2,
-    "两页应共用同一份悬停文案",
+    1,
+    "账号页应保留同一份悬停文案",
   );
+  assert.ok(APP.includes("令牌指纹 ${a.hint}"), "悬停提示应说明指纹是什么、干什么用");
 });
 
 test("导入来源有中文文案", () => {

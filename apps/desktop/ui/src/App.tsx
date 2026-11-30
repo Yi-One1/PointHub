@@ -845,10 +845,8 @@ function Overview({
                         {!a.enabled && <span className="tag tag-muted">已停用</span>}
                         {!a.has_credential && <span className="tag tag-warn">缺凭据</span>}
                       </div>
-                      <div className="rhint" title={accountMetaTitle(a)}>
-                        {[importSourceText(a.source), a.schedule_text]
-                          .filter(Boolean)
-                          .join(" · ")}
+                      <div className="rhint">
+                        {a.schedule_text}
                         {a.streak_days !== null && a.streak_days > 0 ? ` · 连签 ${a.streak_days} 天` : ""}
                       </div>
                     </button>

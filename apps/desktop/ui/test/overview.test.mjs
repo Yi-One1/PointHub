@@ -196,3 +196,32 @@ test("G2 连签口径：界面用本机快照严格推算，不再直接读平�
     "AccountView 仍保留 streak_days 字段，供前端统一显示",
   );
 });
+
+// ========== 总览状态语义：未开始 vs 未采样 ==========
+
+test("今天已采样但平台未给出签到状态时显示「未开始」而不是「未采样」", () => {
+  const idle = APP.indexOf('text: "未开始"');
+  const notSampled = APP.indexOf('text: "未采样"');
+  assert.ok(idle > 0, "缺少「未开始」状态");
+  assert.ok(notSampled > idle, "「未采样」必须排在「未开始」之后，只留给今天完全没快照的账号");
+  assert.ok(
+    APP.includes("if (sampledToday(a.captured_at)) {"),
+    "「未开始」必须以今天是否采样为前置条件",
+  );
+  assert.ok(
+    APP.includes("a.snapshot_note?.trim()"),
+    "「未开始」要带上快照里的平台说明",
+  );
+  // 真失败仍优先于「未开始」。
+  assert.ok(
+    APP.indexOf("if (a.last_error)") < idle,
+    "last_error（真失败）必须优先于「未开始」",
+  );
+});
+
+test("AccountView 暴露 snapshot_note 并完成本地/远程映射", () => {
+  assert.match(COMMANDS, /pub snapshot_note: Option<String>/);
+  assert.match(COMMANDS, /snapshot_note: snap\.and_then\(\|s\| s\.note\.clone\(\)\)/);
+  assert.match(COMMANDS, /snapshot_note: None/);
+  assert.match(TYPES, /snapshot_note: string \| null;/);
+});

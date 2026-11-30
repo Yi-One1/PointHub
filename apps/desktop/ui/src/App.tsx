@@ -1059,6 +1059,15 @@ function statusOf(a: AccountView): { kind: string; text: string; hint: string } 
   if (!a.can_checkin) return { kind: "idle", text: "未接入", hint: "该平台签到端点待实测" };
   if (a.checked_in_today === true) return { kind: "ok", text: "今日已签", hint: "今天已领到" };
   if (a.checked_in_today === false) return { kind: "todo", text: "待签到", hint: "今天还没领" };
+  // 今天采样成功、但平台没有给出「今天是否已签」（常见于领取窗口还没开）。
+  // 这不是「没采样」，也不能当成失败，用中性文案带上平台说明。
+  if (sampledToday(a.captured_at)) {
+    return {
+      kind: "idle",
+      text: "未开始",
+      hint: a.snapshot_note?.trim() || "今天已采样，平台尚未给出签到状态",
+    };
+  }
   return { kind: "idle", text: "未采样", hint: "还没有拉到余额" };
 }
 

@@ -422,6 +422,27 @@ impl TraeCnProvider {
         http::map_status(status, body)
     }
 
+    /// 状态接口返回业务码时的分类。
+    ///
+    /// 业务码必须**先于** `enable` 判断：令牌过期时接口仍会带 `enable=false`，
+    /// 若先看 `enable` 会把「登录态失效」误判成「活动未开启」。
+    fn classify_status_reply(body: &Value) -> Option<(CheckinStatus, String)> {
+        match http::code_of(body) {
+            None | Some(0) => None,
+            Some(1001) => Some((
+                CheckinStatus::AuthFailed,
+                "Trae 登录态已失效，请重新登录网页或重新导入令牌（code=1001）".into(),
+            )),
+            Some(code) => Some((
+                CheckinStatus::Failed,
+                format!(
+                    "签到状态查询失败（code={code}）：{}",
+                    http::msg_of(body)
+                ),
+            )),
+        }
+    }
+
     /// 余额是失败可忽略的附加信息：拿不到就留空，不影响签到。
     async fn balance(&self, cred: &Credential) -> Result<Option<f64>> {
         let (status, body) = self.post_json(cred, BALANCE_PATH).await?;
@@ -579,12 +600,13 @@ impl Provider for TraeCnProvider {
         if let Some(e) = Self::surface(status, &body) {
             return Err(e);
         }
-        let code = http::code_of(&body);
-        if let Some(code) = code.filter(|c| *c != 0) {
-            return Err(Error::Upstream(format!(
-                "Trae 签到状态查询失败（code={code}）：{}",
-                http::msg_of(&body)
-            )));
+        // 令牌过期时接口仍会返回 `enable=false`，必须先把业务码翻译成可操作提示，
+        // 否则采样失败会被总览显示成一句英文的「上次失败」。
+        if let Some((status, message)) = Self::classify_status_reply(&body) {
+            return Err(match status {
+                CheckinStatus::AuthFailed => Error::Auth(message),
+                _ => Error::Upstream(message),
+            });
         }
 
         let data = body.get("data").unwrap_or(&body);
@@ -632,6 +654,17 @@ impl Provider for TraeCnProvider {
                 at: now,
             });
         }
+        if let Some((status, message)) = Self::classify_status_reply(&pre_body) {
+            return Ok(CheckinOutcome {
+                account_id: account.id.clone(),
+                vendor: Vendor::TraeCn,
+                status,
+                credit: None,
+                streak_days: None,
+                message,
+                at: now,
+            });
+        }
         if let Some(false) = pre_body.get("enable").and_then(Value::as_bool) {
             return Ok(CheckinOutcome {
                 account_id: account.id.clone(),
@@ -640,20 +673,6 @@ impl Provider for TraeCnProvider {
                 credit: None,
                 streak_days: None,
                 message: "Trae 签到活动当前未开启".into(),
-                at: now,
-            });
-        }
-        if let Some(code) = http::code_of(&pre_body).filter(|c| *c != 0) {
-            return Ok(CheckinOutcome {
-                account_id: account.id.clone(),
-                vendor: Vendor::TraeCn,
-                status: CheckinStatus::Failed,
-                credit: None,
-                streak_days: None,
-                message: format!(
-                    "签到状态查询失败（code={code}）：{}",
-                    http::msg_of(&pre_body)
-                ),
                 at: now,
             });
         }
@@ -682,6 +701,18 @@ impl Provider for TraeCnProvider {
                 credit: None,
                 streak_days: None,
                 message: e.user_message(),
+                at: now,
+            });
+        }
+
+        if let Some((status, message)) = Self::classify_status_reply(&body) {
+            return Ok(CheckinOutcome {
+                account_id: account.id.clone(),
+                vendor: Vendor::TraeCn,
+                status,
+                credit: None,
+                streak_days: None,
+                message,
                 at: now,
             });
         }
@@ -1433,6 +1464,36 @@ mod tests {
             .expect("9074 必须判为凭据问题");
         assert!(matches!(err, Error::Auth(_)));
         assert!(TraeCnProvider::surface(200, &json!({ "code": 0 })).is_none());
+    }
+
+    #[test]
+    fn auth_code_wins_over_disabled_campaign() {
+        // 令牌过期时平台仍会带 enable=false；必须先认出 1001，不能误判为「活动未开启」。
+        let (status, message) = TraeCnProvider::classify_status_reply(&json!({
+            "enable": false,
+            "code": 1001,
+            "message": "We're sorry, but we are not able to authenticate you"
+        }))
+        .expect("1001 必须被识别");
+        assert!(matches!(status, CheckinStatus::AuthFailed));
+        assert!(message.contains("重新登录") && message.contains("重新导入"), "{message}");
+    }
+
+    #[test]
+    fn disabled_campaign_without_code_is_neutral() {
+        assert!(TraeCnProvider::classify_status_reply(&json!({ "enable": false, "code": 0 })).is_none());
+        assert!(TraeCnProvider::classify_status_reply(&json!({ "enable": false })).is_none());
+    }
+
+    #[test]
+    fn other_codes_stay_failed_with_code_in_message() {
+        let (status, message) = TraeCnProvider::classify_status_reply(&json!({
+            "code": 5001,
+            "message": "boom"
+        }))
+        .expect("非 0 业务码要被识别");
+        assert!(matches!(status, CheckinStatus::Failed));
+        assert!(message.contains("5001") && message.contains("boom"), "{message}");
     }
 
     #[test]

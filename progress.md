@@ -3,8 +3,8 @@
 > 给新对话看的**当前快照**：只写结论与可验证事实，过程细节见 `CHANGELOG.md`、
 > `docs/SPEC.md`、`DECISIONS.md`。最后更新：2026-12-01，当前版本 **v0.21.0**。
 > 测试基线（报数必须带命令，判据是「0 failed / 0 skipped」）：
-> `cargo test --workspace` **228**（另 2 条 perf 探针 `#[ignore]`）/
-> `apps/desktop/src-tauri` **25** / `apps/desktop/ui` `npm test` **226**；
+> `cargo test --workspace` **231**（另 2 条 perf 探针 `#[ignore]`）/
+> `apps/desktop/src-tauri` **25** / `apps/desktop/ui` `npm test` **228**；
 > `tsc --noEmit`、`vite build` 通过。
 
 仓库：<https://github.com/Yi-One1/PointHub>（`main`）
@@ -16,7 +16,7 @@
   tag `v0.21.0` 指向发布提交。
 - 统计页本轮问题清单 **S1 数据口径 / S2 切换器交互 / S3 筛选与文案** 全部验收通过；
   统计页收尾 G1–G3 也已收口。
-- 新一轮三问修复进行中：**G1 积分明细隔离已交付验收**；G2 总览状态语义待验收后开工。
+- 新一轮三问修复进行中：**G1 积分明细隔离、G2 总览状态语义均已交付验收**。
 
 ---
 
@@ -31,6 +31,18 @@
   `useUsage` 只暴露属于当前 `accountId` 的数据；平台框跟随恢复的账号初始化并在账号变化时同步。
 - **测试**：Rust 新增「同会话/跨页 id 唯一」「同毫秒发放行跨页唯一」；前端新增 2 条接线断言。
   基线 228 / 25 / 226，全绿。
+
+### 本轮修复 · G2 总览状态语义（2026-12-01，待发版）
+
+- **Trae「上次失败」根因**：本机导入的 IDE 令牌已过期，签到预检先看 `enable=false` 再看业务码，
+  把 `code=1001` 误判成「活动未开启」；采样刷新又把英文认证错误原文写进 `last_error`。
+  现在业务码先于 `enable` 分类：`1001` 统一成「登录态已失效，请重新登录网页或重新导入令牌」，
+  其它非 0 码仍按失败处理；`enable=false` 且无业务码才是中性的「未开始」。
+- **Qoder「未采样」根因**：快照实际成功，但平台在领取窗口外不返回签到状态（`checked_in_today=null`）。
+  `AccountView` 新增 `snapshot_note`（本地取最新快照说明，远程为空）；总览在 `last_error` 之后、
+  「未采样」之前新增分支：今天有快照但状态未知 → 「未开始」+ 平台说明；只有今天完全没快照才叫「未采样」。
+- **测试**：Trae 新增 3 条分类断言（1001 压过 enable、无码的未开启为中性、其它码保留 code）；
+  前端新增 2 条状态/字段接线断言。基线 231 / 25 / 228，全绿。
 
 ### 0.21.0（2026-12-01）
 
@@ -125,8 +137,8 @@
 | 预览启动 | 双击 `1. 一键启动预览.bat`（默认已安装数据副本；`-Refresh` 重克隆） |
 | Windows 打包 | `scripts\build-windows.ps1`；`-Installer` 同时出安装包 |
 | 版本同步 | `powershell -File scripts\sync-version.ps1` |
-| 前端测试 | `cd apps\desktop\ui; npm test`（226 项） |
-| Rust 测试 | `cargo test --workspace`（228 项，另 2 条 perf 探针需 `--ignored`） |
+| 前端测试 | `cd apps\desktop\ui; npm test`（228 项） |
+| Rust 测试 | `cargo test --workspace`（231 项，另 2 条 perf 探针需 `--ignored`） |
 | 桌面端测试 | `cd apps\desktop\src-tauri; cargo test`（25 项） |
 | 前端构建 | `cd apps\desktop\ui; npm run build` |
 | 发布自检 | `powershell -File scripts\verify-release.ps1`（加 `-Remote` 比对 Release 资产哈希） |

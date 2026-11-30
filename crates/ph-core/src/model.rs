@@ -349,6 +349,13 @@ pub struct VendorSnapshot {
     pub balance: Option<f64>,
     #[serde(default)]
     pub checked_in_today: Option<bool>,
+    /// 该账号当前是否存在可执行的签到活动。
+    ///
+    /// `Some(false)` 表示平台明确没有给这个账号任何签到任务（例如 Qoder 客户端里
+    /// 根本没有签到入口），调度应暂停自动签到，界面显示「无签到活动」；
+    /// `None` 表示平台没提供这类信息（其它平台保持原行为）。
+    #[serde(default)]
+    pub checkin_available: Option<bool>,
     #[serde(default)]
     pub streak_days: Option<i64>,
     #[serde(default)]
@@ -371,6 +378,7 @@ impl VendorSnapshot {
             captured_at: at,
             balance: None,
             checked_in_today: None,
+            checkin_available: None,
             streak_days: None,
             daily_credit: None,
             today_gain: None,

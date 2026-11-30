@@ -64,6 +64,8 @@ const WEB_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.
 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 /// 领取窗口是每天 10:00 刷新，到次日 10:00 结束；文案按这个口径写。
 const WINDOW_HINT: &str = "每天 10:00 刷新，领取窗口到次日 10:00";
+/// 平台没有给该账号任何签到活动时的说明（官方客户端同样没有签到入口）。
+const NO_ACTIVITY: &str = "该账号没有签到活动（官方客户端也没有签到入口）";
 
 /// 网页登录账号信息。
 #[derive(Debug, Clone, Default)]
@@ -689,9 +691,11 @@ impl Provider for QoderCnProvider {
 
         match self.fetch_campaigns(cred).await {
             Ok(payload) => {
+                let has_claim = has_claim_campaigns(&payload);
+                snap.checkin_available = Some(has_claim);
                 let active = active_campaigns(&payload, now);
                 if active.is_empty() {
-                    notes.push(format!("当前不在领取窗口（{WINDOW_HINT}）"));
+                    notes.push(no_active_note(&payload));
                 } else {
                     let claimed = active.iter().all(|c| claim_status(c) == "CLAIMED");
                     snap.checked_in_today = Some(claimed);
@@ -722,6 +726,7 @@ impl Provider for QoderCnProvider {
         Self::token(cred)?;
         let now = chrono::Local::now().timestamp();
         let payload = self.fetch_campaigns(cred).await?;
+        let has_claim = has_claim_campaigns(&payload);
         let active = active_campaigns(&payload, now);
 
         if active.is_empty() {
@@ -731,7 +736,11 @@ impl Provider for QoderCnProvider {
                 status: CheckinStatus::NotEligible,
                 credit: None,
                 streak_days: None,
-                message: format!("当前不在 Qoder 领取窗口（{WINDOW_HINT}）"),
+                message: if has_claim {
+                    format!("当前不在 Qoder 领取窗口（{WINDOW_HINT}）")
+                } else {
+                    NO_ACTIVITY.into()
+                },
                 at: now,
             });
         }
@@ -904,6 +913,26 @@ fn claim_amount(c: &Value) -> i64 {
         .and_then(|b| b.get("amount"))
         .and_then(|a| a.as_i64().or_else(|| a.as_f64().map(|f| f as i64)))
         .unwrap_or(100)
+}
+
+/// 这个账号有没有「可领取 Credits」的活动（不看时间窗口）。
+///
+/// 与 [`active_campaigns`] 的区别：返回 `false` 表示平台压根没给这个账号
+/// 签到任务（例如官方客户端里没有签到入口），应显示「无签到活动」并暂停调度；
+/// 只有 `true` 且窗口外才说「不在领取窗口」。
+fn has_claim_campaigns(payload: &Value) -> bool {
+    campaign_rows(payload)
+        .iter()
+        .any(|c| action_type(c) == "CLAIM_BENEFIT")
+}
+
+/// 没有「当前窗口内」活动时的说明：区分「本来就没有活动」与「只是还没到窗口」。
+fn no_active_note(payload: &Value) -> String {
+    if has_claim_campaigns(payload) {
+        format!("当前不在领取窗口（{WINDOW_HINT}）")
+    } else {
+        NO_ACTIVITY.into()
+    }
 }
 
 /// 当前窗口内、可领取 Credits 的活动。
@@ -1395,8 +1424,7 @@ mod tests {
     }
 
     #[test]
-    fn heatmap_rows_become_daily_usage() {
-        let body = json!({
+    fn heatmap_rows_become_daily_usage() {        let body = json!({
             "items": [
                 { "date": "2026-11-20", "value": 0 },
                 { "date": "2026-11-25", "value": 29.95 },
@@ -1543,5 +1571,32 @@ mod tests {
         assert!(!session.verifier.is_empty());
         assert!(!session.is_expired(chrono::Local::now().timestamp()));
         assert!(session.is_expired(chrono::Local::now().timestamp() + 301));
+    }
+
+    #[test]
+    fn empty_campaigns_mean_no_checkin_activity() {
+        let body = json!({ "campaigns": [] });
+        assert!(!has_claim_campaigns(&body), "空活动列表不能当成有签到任务");
+        assert!(
+            no_active_note(&body).contains("没有签到活动"),
+            "没有活动时要明确说是「无签到活动」，而不是「不在窗口」"
+        );
+    }
+
+    #[test]
+    fn claim_campaign_outside_window_is_not_reported_as_missing() {
+        let body = json!({
+            "campaigns": [{
+                "actionType": "CLAIM_BENEFIT",
+                "startAt": 2_000_000_000_000i64,
+                "endAt": 2_000_086_400_000i64,
+                "claimStatus": "CLAIMABLE"
+            }]
+        });
+        assert!(has_claim_campaigns(&body), "有可领取活动时不能误报无活动");
+        assert!(
+            no_active_note(&body).contains("不在领取窗口"),
+            "有活动但窗口未到时，应提示窗口而不是无活动"
+        );
     }
 }

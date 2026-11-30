@@ -55,6 +55,8 @@ pub struct AccountView {
     /// 最近一次采样的平台说明（例如「当前不在领取窗口」）；总览用它区分
     /// 「已采样但平台未给出签到状态」与「完全没采样」。
     pub snapshot_note: Option<String>,
+    /// 该账号当前是否有可执行的签到活动；`Some(false)` 时界面显示「无签到活动」。
+    pub checkin_available: Option<bool>,
     pub last_checkin_at: Option<i64>,
     /// 失败后的自动重试最早时间（epoch 秒）；给界面展示「稍后重试」用。
     pub retry_after: Option<i64>,
@@ -197,6 +199,7 @@ pub(crate) fn build_state(engine: &ph_engine::Engine) -> StateView {
                 travel_location: snap.and_then(|s| s.travel.as_ref()).and_then(|t| t.location.clone()),
                 captured_at: snap.map(|s| s.captured_at),
                 snapshot_note: snap.and_then(|s| s.note.clone()),
+                checkin_available: snap.and_then(|s| s.checkin_available),
                 last_checkin_at: a.last_checkin_at,
                 retry_after: a.retry_after,
                 last_error: a.last_error.clone(),
@@ -330,6 +333,7 @@ fn build_remote_state(
                 travel_location: a.travel_location,
                 captured_at: a.captured_at,
                 snapshot_note: None,
+                checkin_available: None,
                 last_checkin_at: None,
                 retry_after: None,
                 last_error: a.last_error,
@@ -2328,6 +2332,7 @@ mod order_tests {
             travel_location: None,
             captured_at: None,
             snapshot_note: None,
+            checkin_available: None,
             last_checkin_at: None,
             retry_after: None,
             last_error: None,

@@ -138,6 +138,8 @@ export interface AccountView {
   captured_at: number | null;
   /** 最近一次采样的平台说明，例如「当前不在领取窗口」。 */
   snapshot_note: string | null;
+  /** 该账号是否有可执行的签到活动；false = 显示「无签到活动」并暂停自动签到。 */
+  checkin_available: boolean | null;
   last_checkin_at: number | null;
   /** 失败后的自动重试最早时间（epoch 秒）；用于展示「稍后自动重试」。 */
   retry_after: number | null;

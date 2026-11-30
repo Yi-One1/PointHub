@@ -431,7 +431,9 @@ impl TraeCnProvider {
             None | Some(0) => None,
             Some(1001) => Some((
                 CheckinStatus::AuthFailed,
-                "Trae 登录态已失效，请重新登录网页或重新导入令牌（code=1001）".into(),
+                "Trae 登录态已失效：本机导入的令牌会随客户端切换账号失效，\
+请改用浏览器授权，或切回该账号后重新导入（code=1001）"
+                    .into(),
             )),
             Some(code) => Some((
                 CheckinStatus::Failed,
@@ -1476,7 +1478,10 @@ mod tests {
         }))
         .expect("1001 必须被识别");
         assert!(matches!(status, CheckinStatus::AuthFailed));
-        assert!(message.contains("重新登录") && message.contains("重新导入"), "{message}");
+        assert!(
+            message.contains("浏览器授权") && message.contains("重新导入"),
+            "{message}"
+        );
     }
 
     #[test]

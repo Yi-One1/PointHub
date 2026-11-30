@@ -23,6 +23,10 @@ const COMMANDS = readFileSync(
   path.resolve(UI_DIR, "..", "src-tauri", "src", "commands.rs"),
   "utf8",
 );
+const ENGINE = readFileSync(
+  path.resolve(UI_DIR, "..", "..", "..", "crates", "ph-engine", "src", "lib.rs"),
+  "utf8",
+);
 
 test("KPI 顺序为 积分总额 → 今日新增 → 今日消耗 → 本月领取总积分 → 今日已签", () => {
   const labels = ["积分总额", "今日新增", "今日消耗", "本月领取总积分", "今日已签"];
@@ -224,4 +228,36 @@ test("AccountView 暴露 snapshot_note 并完成本地/远程映射", () => {
   assert.match(COMMANDS, /snapshot_note: snap\.and_then\(\|s\| s\.note\.clone\(\)\)/);
   assert.match(COMMANDS, /snapshot_note: None/);
   assert.match(TYPES, /snapshot_note: string \| null;/);
+});
+
+// ========== 无签到活动：状态与调度 ==========
+
+test("平台明确没有签到活动时显示「无签到活动」", () => {
+  assert.ok(APP.includes("a.checkin_available === false"), "状态判定要读 checkin_available");
+  assert.ok(APP.includes('text: "无签到活动"'), "缺少「无签到活动」文案");
+  const fail = APP.indexOf("if (a.last_error)");
+  const none = APP.indexOf('text: "无签到活动"');
+  const todo = APP.indexOf('text: "待签到"');
+  assert.ok(fail < none && none < todo, "无活动应排在真失败之后、待签到之前");
+  assert.match(TYPES, /checkin_available: boolean \| null;/);
+  assert.match(COMMANDS, /pub checkin_available: Option<bool>/);
+  assert.match(COMMANDS, /checkin_available: snap\.and_then\(\|s\| s\.checkin_available\)/);
+});
+
+test("没有签到活动的账号不再进入自动签到队列", () => {
+  assert.ok(
+    ENGINE.includes(".filter(|a| latest.get(&a.id).and_then(|s| s.checkin_available) != Some(false))"),
+    "due_accounts 必须跳过平台明确说没有活动的账号",
+  );
+});
+
+test("Trae 本机导入面板提示切换 IDE 账号会失效", () => {
+  assert.ok(
+    APP.includes('vendor === "trae-cn"'),
+    "Trae 本机导入要有单独提醒",
+  );
+  assert.ok(
+    APP.includes("IDE 当前登录") && APP.includes("浏览器授权"),
+    "提醒要说明本机导入绑定 IDE 当前账号，并推荐浏览器授权",
+  );
 });

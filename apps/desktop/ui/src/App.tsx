@@ -1055,6 +1055,15 @@ function statusOf(a: AccountView): { kind: string; text: string; hint: string } 
     return { kind: "ok", text: "今日已签", hint: "今天已领到" };
   }
   if (a.last_error) return { kind: "err", text: "上次失败", hint: a.last_error };
+  // 平台明确没有给这个账号任何签到活动（例如 Qoder 客户端里没有签到入口）：
+  // 既不是「未开始」，也不是失败；后端已暂停它的自动签到。
+  if (a.checkin_available === false) {
+    return {
+      kind: "idle",
+      text: "无签到活动",
+      hint: a.snapshot_note?.trim() || "平台没有给该账号签到任务，已暂停自动签到",
+    };
+  }
   // 能力不支持时不给「待签到」——那会让人一直等一个不会发生的动作。
   if (!a.can_checkin) return { kind: "idle", text: "未接入", hint: "该平台签到端点待实测" };
   if (a.checked_in_today === true) return { kind: "ok", text: "今日已签", hint: "今天已领到" };
@@ -1545,6 +1554,13 @@ function AccountsPage({
                         >
                           {importing ? "正在导入…" : `从本机导入 ${cap?.display ?? vendor}`}
                         </button>
+                        {vendor === "trae-cn" && (
+                          <p className="hint">
+                            Trae 本机导入绑定的是 <strong>IDE 当前登录</strong>的账号；
+                            在 IDE 里切换账号会让旧账号的令牌失效。两个账号要长期同时使用，
+                            请改用「浏览器授权」。
+                          </p>
+                        )}
                       </>
                     )}
                   </>

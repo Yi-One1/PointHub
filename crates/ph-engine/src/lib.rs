@@ -3870,10 +3870,15 @@ impl Engine {
     pub fn due_accounts(&self, now: chrono::NaiveDateTime) -> Vec<Account> {
         let today = now.date();
         let now_ts = local_epoch(now);
+        // 平台明确说过「该账号没有签到活动」（例如 Qoder 客户端里没有签到入口）时，
+        // 不再自动尝试，避免每天制造一条「无活动资格」；采样仍会继续，
+        // 平台恢复活动后 checkin_available 变回 true，调度自动恢复。
+        let latest = self.latest_snapshots();
         self.accounts
             .iter()
             // 不是本机执行的账号签不了，选中只会制造「失败」与通知噪音。
             .filter(|a| a.enabled && a.checkin_enabled && self.is_local_executor(a))
+            .filter(|a| latest.get(&a.id).and_then(|s| s.checkin_available) != Some(false))
             .filter(|a| a.schedule.due_today(now, &a.id))
             .filter(|a| {
                 // 今天已经签过的就不再补
@@ -4420,6 +4425,7 @@ mod tests {
             captured_at: 0,
             balance: Some(900.0),
             checked_in_today: Some(true),
+            checkin_available: None,
             streak_days: None,
             daily_credit: Some(100),
             today_gain: None,

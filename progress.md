@@ -3,8 +3,8 @@
 > 给新对话看的**当前快照**：只写结论与可验证事实，过程细节见 `CHANGELOG.md`、
 > `docs/SPEC.md`、`DECISIONS.md`。最后更新：2026-12-01，当前版本 **v0.21.0**。
 > 测试基线（报数必须带命令，判据是「0 failed / 0 skipped」）：
-> `cargo test --workspace` **231**（另 2 条 perf 探针 `#[ignore]`）/
-> `apps/desktop/src-tauri` **25** / `apps/desktop/ui` `npm test` **228**；
+> `cargo test --workspace` **233**（另 2 条 perf 探针 `#[ignore]`）/
+> `apps/desktop/src-tauri` **25** / `apps/desktop/ui` `npm test` **231**；
 > `tsc --noEmit`、`vite build` 通过。
 
 仓库：<https://github.com/Yi-One1/PointHub>（`main`）
@@ -16,7 +16,7 @@
   tag `v0.21.0` 指向发布提交。
 - 统计页本轮问题清单 **S1 数据口径 / S2 切换器交互 / S3 筛选与文案** 全部验收通过；
   统计页收尾 G1–G3 也已收口。
-- 新一轮三问修复进行中：**G1 积分明细隔离、G2 总览状态语义均已交付验收**。
+- 新一轮三问修复：**G1 / G2 已验收通过**；验收补充 **G3 已交付待验收**。
 
 ---
 
@@ -32,12 +32,27 @@
 - **测试**：Rust 新增「同会话/跨页 id 唯一」「同毫秒发放行跨页唯一」；前端新增 2 条接线断言。
   基线 228 / 25 / 226，全绿。
 
+### 本轮修复 · G3 验收补充（2026-12-01，待发版）
+
+- **Trae 令牌为什么一天就失效**：本机导入读的是客户端**当前登录账号**的登录态。真实客户端
+  存储显示 11-30 14:53（UTC+8）已切到「毅One2」，切号会清掉「毅One」的登录态，所以旧令牌
+  当天就报 `code=1001`。结论：本机导入无法让两个账号同时保活；长期方案是**浏览器授权**
+  （应用自持 refresh token + 设备私钥，可自动续期，不受 IDE 切号影响）。
+  已在本机导入面板为 Trae 增加切号提醒，README 同步说明。
+- **Qoder「毅One2」为什么没有签到入口**：只读拉取本机 Qoder 登录态的活动列表为 0 条
+  （`campaigns=0`），与官方客户端没有签到入口一致，不是「没到窗口」。
+  新增快照字段 `checkin_available`：平台没有 `CLAIM_BENEFIT` 活动时为 `false`，
+  总览显示「无签到活动」，`due_accounts` 不再自动尝试；平台恢复活动后采样会自动改回 `true`。
+- **测试**：Qoder 新增「空活动 = 无签到活动」「有活动但窗口外不误报无活动」；
+  Trae 1001 文案改为说明切号原因并推荐浏览器授权；前端新增状态、调度与导入提醒断言。
+  基线 233 / 25 / 231，全绿。
+
 ### 本轮修复 · G2 总览状态语义（2026-12-01，待发版）
 
 - **Trae「上次失败」根因**：本机导入的 IDE 令牌已过期，签到预检先看 `enable=false` 再看业务码，
   把 `code=1001` 误判成「活动未开启」；采样刷新又把英文认证错误原文写进 `last_error`。
-  现在业务码先于 `enable` 分类：`1001` 统一成「登录态已失效，请重新登录网页或重新导入令牌」，
-  其它非 0 码仍按失败处理；`enable=false` 且无业务码才是中性的「未开始」。
+  现在业务码先于 `enable` 分类：`1001` 判为凭据失效（文案在 G3 进一步改成说明切号原因、
+  推荐浏览器授权），其它非 0 码仍按失败处理；`enable=false` 且无业务码才是中性的「未开始」。
 - **Qoder「未采样」根因**：快照实际成功，但平台在领取窗口外不返回签到状态（`checked_in_today=null`）。
   `AccountView` 新增 `snapshot_note`（本地取最新快照说明，远程为空）；总览在 `last_error` 之后、
   「未采样」之前新增分支：今天有快照但状态未知 → 「未开始」+ 平台说明；只有今天完全没快照才叫「未采样」。
@@ -137,8 +152,8 @@
 | 预览启动 | 双击 `1. 一键启动预览.bat`（默认已安装数据副本；`-Refresh` 重克隆） |
 | Windows 打包 | `scripts\build-windows.ps1`；`-Installer` 同时出安装包 |
 | 版本同步 | `powershell -File scripts\sync-version.ps1` |
-| 前端测试 | `cd apps\desktop\ui; npm test`（228 项） |
-| Rust 测试 | `cargo test --workspace`（231 项，另 2 条 perf 探针需 `--ignored`） |
+| 前端测试 | `cd apps\desktop\ui; npm test`（231 项） |
+| Rust 测试 | `cargo test --workspace`（233 项，另 2 条 perf 探针需 `--ignored`） |
 | 桌面端测试 | `cd apps\desktop\src-tauri; cargo test`（25 项） |
 | 前端构建 | `cd apps\desktop\ui; npm run build` |
 | 发布自检 | `powershell -File scripts\verify-release.ps1`（加 `-Remote` 比对 Release 资产哈希） |

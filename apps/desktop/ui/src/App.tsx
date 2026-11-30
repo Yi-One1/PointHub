@@ -332,7 +332,7 @@ export default function App() {
 
   return (
     <div className="shell">
-      <TitleBar title="积分枢纽 PointHub" />
+      <TitleBar title="积分枢纽 PointHub" version={view.version} />
       <div className="app">
         <aside className="rail">
         <div className="brand">

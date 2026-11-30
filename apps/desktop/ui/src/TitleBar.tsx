@@ -9,7 +9,7 @@ function inTauri(): boolean {
 ///
 /// 主窗口已关闭系统边框（`decorations: false`），这一条同时承担窗口拖动与按钮；
 /// 颜色全部取自主题变量，切换深浅色时与界面一起变化。
-export function TitleBar({ title }: { title: string }) {
+export function TitleBar({ title, version }: { title: string; version?: string }) {
   const tauri = inTauri();
   const [maximized, setMaximized] = useState(false);
 
@@ -59,7 +59,10 @@ export function TitleBar({ title }: { title: string }) {
   return (
     <header className="titlebar">
       <div className="tb-drag" data-tauri-drag-region>
-        <span className="tb-title">{title}</span>
+        <span className="tb-title">
+          {title}
+          {version ? <span className="tb-ver">v{version}</span> : null}
+        </span>
       </div>
       {tauri && (
         <div className="tb-controls">

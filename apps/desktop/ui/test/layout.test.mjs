@@ -77,9 +77,13 @@ test("自绘标题栏：主窗口去掉系统边框，按钮齐全", () => {
   assert.ok(!("titleBarStyle" in main), "titleBarStyle 只对 macOS 生效，已由自绘标题栏取代");
 
   assert.equal(
-    (APP.match(/<TitleBar title="积分枢纽 PointHub" \/>/g) ?? []).length,
+    (APP.match(/<TitleBar title="积分枢纽 PointHub"/g) ?? []).length,
     2,
     "加载页与主界面都要有标题栏，否则启动阶段窗口无法拖动",
+  );
+  assert.ok(
+    APP.includes('<TitleBar title="积分枢纽 PointHub" version={view.version} />'),
+    "主界面标题栏应在名称右侧显示版本号",
   );
   assert.ok(APP.includes('className="shell"'), "标题栏与内容应包在 .shell 里");
   assert.ok(TITLEBAR.includes("data-tauri-drag-region"), "拖拽区缺少 data-tauri-drag-region");
@@ -108,6 +112,9 @@ test("标题栏颜色取自主题变量，窄屏隐藏", () => {
 test("标题栏图标尺寸与设置页让位", () => {
   assert.match(rule(".tb-btn svg"), /width:\s*14px;/);
   assert.match(rule(".tb-btn svg"), /height:\s*14px;/);
+  // 版本号跟在名称右侧，用更淡的一档颜色。
+  assert.ok(TITLEBAR.includes("tb-ver"));
+  assert.match(rule(".tb-ver"), /color:\s*var\(--faint\);/);
   // 设置页是固定定位的全屏层，不跳过标题栏就会把窗口按钮盖住。
   assert.match(rule(".settings-screen"), /top:\s*38px;/);
   assert.match(CSS, /@media \(max-width: 760px\)[\s\S]*?\.settings-screen \{\s*top: 0;/);

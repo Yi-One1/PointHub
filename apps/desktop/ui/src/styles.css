@@ -127,6 +127,13 @@ button:disabled {
   white-space: nowrap;
 }
 
+/* 版本号跟在「积分枢纽 PointHub」右侧，比标题再淡一档。 */
+.tb-ver {
+  margin-left: 8px;
+  font-size: 11px;
+  color: var(--faint);
+}
+
 .tb-controls {
   flex: none;
   display: flex;

@@ -1,8 +1,8 @@
 # 项目进展交接（progress）
 
 > 给新对话看的**当前快照**：只写结论与可验证事实，过程细节见 `CHANGELOG.md`、
-> `docs/SPEC.md`、`DECISIONS.md`。最后更新：2026-11-29，当前版本 **v0.18.1**。
-> 测试基线：Rust workspace **194** / 前端 **150**（147 通过 + 3 项需 Pillow；桌面端 23 项）。
+> `docs/SPEC.md`、`DECISIONS.md`。最后更新：2026-11-30，当前版本 **v0.18.1**。
+> 测试基线：Rust workspace **194** / 桌面端 **23** / 前端 **150** 全绿（前端含 3 项图标检查，需 Python 3 + Pillow）。
 
 仓库：`https://github.com/Yi-One1/PointHub`（`main`，2026-11-29 由 `master` 改名）
 最新发布：<https://github.com/Yi-One1/PointHub/releases/tag/v0.18.1>
@@ -107,8 +107,8 @@
 - [ ] **Windows 静默自替换**：需接 Tauri updater 签名链，暂不做（D08）；仍由安装向导确认。
 - [ ] **`snapshot_all` 仍在锁内**：手动刷新余额采样仍持锁；若后续仍感卡顿可再拆。
 - [ ] **历史套餐期无 remain 数据时按全额近似**：接口只返回最近一期剩余 / 已用。
-- [ ] **真机与双机验证欠账**：0.18.0 安卓包真机安装与运行、跨设备 `sync_merge` 双机实测、
-      局域网端到端（均只有单测或模拟验证）。
+- [ ] **真机与双机验证欠账**：0.18.x 安卓包（含 0.18.1）真机安装与运行、跨设备 `sync_merge`
+      双机实测、局域网端到端（均只有单测或模拟验证）。
 
 > 已收口（2026-11-29）：**Qoder CN 官方明细**不再是待办——令牌侧读 `credits-heatmap`
 > 每日消耗合计，网页登录后读按对话流水与官方发放，无网页登录态时获得由本机签到补齐。
@@ -136,7 +136,7 @@
 - Qoder 官方明细从待办移除（代码已实现两级读取），SPEC「下一步」同步。
 - README 能力表 Qoder 明细口径改成实际行为；SPEC 需求 #17 体积更新为 5.7 / 8.8 MB。
 - 产物命名规则写清：本地交付名带中文前缀，Release 用逐字节相同的 ASCII 副本。
-- 补记前端测试的 Python + Pillow 前置条件（缺它表现为 146/149）。
+- 补记前端测试的 Python + Pillow 前置条件（缺它表现为 147/150）。
 - `qoder.rs` 顶部注释从「本版不做刷新」改为实际的 deviceToken/refresh 续期。
 
 ### 0.18.0 构件重打（2026-11-29 18:04）
@@ -161,14 +161,14 @@
 | 项 | 值 |
 |---|---|
 | Windows 正式包 | `dist/积分枢纽PointHub_v0.18.1.exe`（便携）+ `_Setup.exe`（安装版）；历史版本均在 `dist/`。GitHub Release 另用同内容 ASCII 副本 `PointHub_v0.18.1.exe`（MD5 与中文名一致，只为避开 URL 编码） |
-| Android 正式包 | `dist/积分枢纽PointHub_v0.18.1.apk`（universal，9.26 MB，versionName 0.18.1 / versionCode 18001 / targetSdk 36） |
+| Android 正式包 | `dist/积分枢纽PointHub_v0.18.1.apk`（arm64-v8a，9.26 MB，versionName 0.18.1 / versionCode 18001 / targetSdk 36） |
 | 数据目录 | 发行版 `<exe 所在目录>\data`；预览 `dist\data`（D20） |
 | 用户真机安装 | `D:\APP\积分枢纽PointHub\PointHub`，数据在 `D:\...\PointHub\data`——**不要动** |
 | 局域网地址 | `http://<PC 内网 IP>:47821`，配对码见设置页 |
 | 预览启动 | 双击 `1. 一键启动预览.bat` |
 | Windows 打包 | `scripts\build-windows.ps1`；`-Installer` 同时出安装包 |
 | 版本同步 | `powershell -File scripts\sync-version.ps1` |
-| 前端测试 | `cd apps\desktop\ui; npm test`（149 项） |
+| 前端测试 | `cd apps\desktop\ui; npm test`（150 项） |
 | Rust 测试 | `cargo test --workspace`（194 项） |
 | 桌面端测试 | `cargo test -p pointhub --manifest-path apps\desktop\src-tauri\Cargo.toml`（23 项） |
 | 前端构建 | `cd apps\desktop\ui; npm run build` |
@@ -177,8 +177,8 @@
 
 ### 验证过的证据
 
-- 当前基线：`cargo test --workspace` **194 项全绿**；前端 **149/149**；桌面端 **23 项**；
-  `tsc --noEmit` 与 `vite build` 通过。
+- 当前基线：`cargo test --workspace` **194 项全绿**；桌面端 **23 项**；前端 **150/150**；
+  `tsc --noEmit` 与 `vite build` 通过（2026-11-30 复跑确认）。
 - 0.18.0 新增测试：签到自动旅行的触发条件、文案拼接、活动去重与失败抑制；
   历史月份总额反推；今日已签跳过重复签到；Trae 授权昵称替换默认名。
 - 0.18.1 产物：Windows 便携 5,982,208 字节 / 安装包 2,489,973 字节，FileVersion 0.18.1；
@@ -188,14 +188,14 @@
   debug 签名，`aapt` 与 `apksigner` 校验通过）。
 - 真实账号：Trae 网页 `GetUserInfo.UserID` 与导入账号 `platform_uid` 一致；
   WorkBuddy 网页「套餐与积分」与软件数据一致。
-- **未验证**：局域网端到端、跨设备 `sync_merge` 实测、0.18.0 安卓包真机安装与运行。
+- **未验证**：局域网端到端、跨设备 `sync_merge` 实测、0.18.x 安卓包（含 0.18.1）真机安装与运行。
 - 0.18.1 已验证：静默安装后 FileVersion 0.18.1、账号 6 个未丢、统计页 2026-10 与
   2026 年度曲线齐全（全部平台 + WorkBuddy 两处截图核对）。
 - 0.18.1 安卓包已构建并核对 versionCode 18001，**未做真机安装验证**（沿用原欠账）。
 - 安卓构建缺 Pillow 时 `gen-app-icons.py` 会中断整条链路；本次图标未变，跳过该步直接
   跑 `npx @tauri-apps/cli android build --apk --target aarch64` 完成。
 - **环境依赖**：前端 3 条图标断言会调 `scripts/gen-app-icons.py`，需要 Python 3 + Pillow；
-  缺 Pillow 时是 146/149（报 `No module named 'PIL'`），不是代码回归。
+  缺 Pillow 时是 147/150（报 `No module named 'PIL'`），不是代码回归。
 
 ### 隐私与仓库卫生
 

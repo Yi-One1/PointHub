@@ -165,7 +165,7 @@ PointHub/
 需要：**Rust 1.80+**、**Node 18+**、Windows 10/11（自带 WebView2）。
 
 跑前端测试另需 **Python 3 + Pillow**（`pip install pillow`）：其中 3 条图标断言会调用
-`scripts/gen-app-icons.py`，缺 Pillow 时报 `No module named 'PIL'`，表现为 146/149 而不是全绿。
+`scripts/gen-app-icons.py`，缺 Pillow 时报 `No module named 'PIL'`，表现为 147/150 而不是全绿。
 
 ### 只想验收、还不打包：双击 `1. 一键启动预览.bat`
 

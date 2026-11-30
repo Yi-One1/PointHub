@@ -4,7 +4,7 @@
 > **部分落地**（核心在，缺外壳/缺验证）、**未开始**（说清卡在哪）。
 > 不做「看起来做了」的表述。
 
-版本：v0.18.0 · 2026-11-29
+版本：v0.18.1 · 2026-11-29
 
 ---
 
@@ -185,10 +185,10 @@ VendorSnapshot     一次采样
 
 ---
 
-## 六、验收状态（截至 v0.18.0）
+## 六、验收状态（截至 v0.18.1）
 
-- [x] 当前基线：`cargo test --workspace` 194 项、桌面端 23 项、前端 149 项全绿；
-      `tsc --noEmit` 与 `vite build` 通过
+- [x] 当前基线：`cargo test --workspace` 194 项、桌面端 23 项、前端 150 项全绿；
+      `tsc --noEmit` 与 `vite build` 通过（2026-11-30 复跑确认）
 - [x] 前端 `tsc --noEmit` 零错误，`vite build` 成功
 - [x] 桌面端启动、数据目录可创建、CLI 全链路闭环
 - [x] WorkBuddy 真实账号端到端：签到、余额、旅行均跑通
@@ -253,6 +253,10 @@ VendorSnapshot     一次采样
       Windows 便携 / 安装包与 Android arm64 包均已产出；
       workspace 194 / 桌面端 23 / 前端 149 通过
 
+- [x] 0.18.1：统计页切换历史月份时曲线起点不再晚于首个有余额的位置，月度 / 年度
+      两张图共用；Windows 便携 / 安装包与 Android arm64 包（versionCode 18001）
+      均已产出并上传 Release；workspace 194 / 桌面端 23 / 前端 150 通过。
+
 ---
 
 ## 七、下一步（按优先级）
@@ -260,7 +264,7 @@ VendorSnapshot     一次采样
 1. **Windows 静默自替换**：需接 Tauri updater 签名链，暂不做（D08）。
 2. **WorkBuddy 历史套餐期精确补发**：接口只返回最近一期剩余 / 已用，历史期按全额近似；
    接口能力允许时再接入。
-3. 当前功能已发布 0.18.0；后续维护看 `progress.md` 与 `DECISIONS.md`。
+3. 当前功能已发布 0.18.1；后续维护看 `progress.md` 与 `DECISIONS.md`。
 
 > Qoder CN 官方明细已收口（原列为待办）：令牌即可读 `credits-heatmap` 每日消耗合计；
 > 网页登录后经 Cookie + CSRF 读按对话流水与官方发放；无网页登录态时获得记录由本机签到补齐。

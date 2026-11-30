@@ -741,7 +741,8 @@ pub async fn credit_scope_days(
         chrono::NaiveDate::from_ymd_opt(year, month, 1),
         month_end(year, month),
     ) {
-        spawn_usage_backfill_for(&app, &scope, start, end);
+        // 用户正在看的这个月必须补拉，不看证据。
+        spawn_usage_backfill_for(&app, &scope, start, end, Some(start));
     }
     Ok(series)
 }
@@ -772,7 +773,8 @@ pub async fn credit_scope_months(
         chrono::NaiveDate::from_ymd_opt(year, 1, 1),
         chrono::NaiveDate::from_ymd_opt(year, 12, 31),
     ) {
-        spawn_usage_backfill_for(&app, &scope, start, end);
+        // 年度图一屏 12 个月，没有「正在看的那一个月」可强制，仍按证据补拉。
+        spawn_usage_backfill_for(&app, &scope, start, end, None);
     }
     Ok(series)
 }
@@ -816,10 +818,11 @@ pub async fn credit_scope_both(
         chrono::NaiveDate::from_ymd_opt(year, 12, 31),
     ) {
         if month_year == year {
-            spawn_usage_backfill_for(&app, &scope, year_start, year_end);
+            // 用户正在看的那个月必须补拉（证据只说明本地见过，不说明平台没有）。
+            spawn_usage_backfill_for(&app, &scope, year_start, year_end, Some(month_start));
         } else {
-            spawn_usage_backfill_for(&app, &scope, month_start, month_end_day);
-            spawn_usage_backfill_for(&app, &scope, year_start, year_end);
+            spawn_usage_backfill_for(&app, &scope, month_start, month_end_day, Some(month_start));
+            spawn_usage_backfill_for(&app, &scope, year_start, year_end, None);
         }
     }
     Ok(both)
@@ -845,6 +848,7 @@ fn spawn_usage_backfill_for(
     scope: &ph_engine::TrendScope,
     from: chrono::NaiveDate,
     to: chrono::NaiveDate,
+    focus: Option<chrono::NaiveDate>,
 ) {
     let app = app.clone();
     let scope = scope.clone();
@@ -853,7 +857,7 @@ fn spawn_usage_backfill_for(
         // 持锁只做任务规划；网络请求在锁外，不会卡住统计图与明细页。
         let plans = {
             let mut engine = state.engine.lock().await;
-            engine.plan_usage_backfill_for(&scope, from, to)
+            engine.plan_usage_backfill_for(&scope, from, to, focus)
         };
         if plans.is_empty() {
             return;
@@ -906,7 +910,7 @@ fn spawn_usage_backfill(
         // 持锁只做任务规划；网络请求在锁外，不会卡住统计图与明细页。
         let plans = {
             let mut engine = state.engine.lock().await;
-            engine.plan_usage_backfill(vendor, from, to)
+            engine.plan_usage_backfill(vendor, from, to, None)
         };
         if plans.is_empty() {
             return;

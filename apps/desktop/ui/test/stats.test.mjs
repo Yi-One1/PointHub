@@ -591,23 +591,24 @@ test("悬停卡几何：贴左 / 居中 / 贴右都不出绘图区，且卡宽�
   assert.ok(huge.avail <= 400 - pad, "再长的文案也只能用绘图区的宽度");
 });
 
-test("未来月份：第四态优先于「还没有官方明细」，但不抢「含 N/M 个账号」", () => {
-  // 年度图**永远**含未来月。那些点三线全空，按老三态会说「该范围还没有官方明细」——
-  // 那个月还没到，不是缺明细，还会暗示去补拉（悬停卡是 pointer-events:none 的）。
+test("未来点：第四态优先于「还没有官方明细」，但不抢「含 N/M 个账号」", () => {
+  // 年度图**永远**含未来月；本月也补齐到月末，今天之后同样是未来点。
+  // 那些点三线全空，按老三态会说「该范围还没有官方明细」——
+  // 还没到，不是缺明细，还会暗示去补拉（悬停卡是 pointer-events:none 的）。
   assert.equal(
     pointNote(0, 3, false, false, false, true),
-    "未来月份，暂无数据",
-    "未来月不能退成「该范围还没有官方明细」",
+    "还没到，暂无数据",
+    "未来点不能退成「该范围还没有官方明细」",
   );
-  assert.equal(pointNote(0, 3, false, false, true, true), "未来月份", "窄屏走同一套长短版机制");
-  // 防御分支：理论上未来月不会有流水，真出现了也不能说成「没有明细」
-  assert.equal(pointNote(0, 3, false, true, false, true), "未来月份，暂无数据");
+  assert.equal(pointNote(0, 3, false, false, true, true), "还没到", "窄屏走同一套长短版机制");
+  // 防御分支：理论上未来点不会有流水，真出现了也不能说成「没有明细」
+  assert.equal(pointNote(0, 3, false, true, false, true), "还没到，暂无数据");
   // 四态互不相同——否则会有两种成因被说成一句话，用户分不出该不该去补拉
   const four = new Set([
     pointNote(2, 3, false, false, false, false), // 只含 2/3 个账号
     pointNote(0, 3, false, true, false, false), // 这段只有流水，无余额快照
     pointNote(0, 3, false, false, false, false), // 该范围还没有官方明细
-    pointNote(0, 3, false, false, false, true), // 未来月份，暂无数据
+    pointNote(0, 3, false, false, false, true), // 还没到，暂无数据
   ]);
   assert.equal(four.size, 4, "四种成因必须是四句不同的话");
 });

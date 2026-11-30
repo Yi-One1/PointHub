@@ -2393,11 +2393,17 @@ impl Engine {
     ///
     /// 只保留「该月有余额采样 / 签到 / 已有非零明细」的月份：用户整月没操作时，
     /// 平台也没有流水可拉，跳过可以少打很多空请求。
+    ///
+    /// `focus` 是用户此刻正在看的那一天：它所在的月份**不看证据**也要补拉。
+    /// 证据只能证明「本地见过数据」，证明不了「平台没有数据」——10 月本地只有
+    /// 一条明细、没有快照/签到时，旧逻辑会跳过整个 10 月，统计页永远显示
+    /// 「该时段还没有官方明细」，而明细页手动一查就有数据。
     pub fn plan_usage_backfill(
         &mut self,
         vendor: Option<Vendor>,
         from: chrono::NaiveDate,
         to: chrono::NaiveDate,
+        focus: Option<chrono::NaiveDate>,
     ) -> Vec<BackfillAccountPlan> {
         use chrono::Datelike;
 
@@ -2488,9 +2494,13 @@ impl Engine {
                 {
                     continue;
                 }
-                // 只补有数据的月份；当前自然月始终保留（本月的流水还在增长）。
+                // 只补有数据的月份；当前自然月与用户正在看的月份始终保留
+                // （本月流水还在增长；用户正在看的月份要能自证有没有数据）。
                 let current = start.year() == today.year() && start.month() == today.month();
-                if !current && !evidence.contains(&format!("{id}|{}", start.format("%Y-%m"))) {
+                let focused = focus.is_some_and(|f| {
+                    f.year() == start.year() && f.month() == start.month()
+                });
+                if !current && !focused && !evidence.contains(&format!("{id}|{}", start.format("%Y-%m"))) {
                     continue;
                 }
                 self.usage_backfill_at.insert(key, now);
@@ -2516,13 +2526,14 @@ impl Engine {
         scope: &TrendScope,
         from: chrono::NaiveDate,
         to: chrono::NaiveDate,
+        focus: Option<chrono::NaiveDate>,
     ) -> Vec<BackfillAccountPlan> {
         let vendor = match &scope.account_id {
             // 账号作用域：没给平台就用该账号的平台，别按「全部平台」去规划。
             Some(id) => scope.vendor.or_else(|| self.find(id).map(|a| a.vendor)),
             None => scope.vendor,
         };
-        let mut plans = self.plan_usage_backfill(vendor, from, to);
+        let mut plans = self.plan_usage_backfill(vendor, from, to, focus);
         if let Some(id) = scope.account_id.as_deref() {
             plans.retain(|p| p.account_id() == id);
         }
@@ -4161,6 +4172,9 @@ fn fmt_day(day: chrono::NaiveDate) -> String {
 /// 未来月（`last.min(today) < first`）由这里**自己产出**定长占位点，`date` 是
 /// 真实日历日——前端靠 `date > today` 判未来月。不能「从并集里筛」：合并后的
 /// 扫描窗口右端是 `min(12-31, today)`，未来月在那里一个点都没有。
+///
+/// 本月同样补齐到月末：横轴要能显示 12-01 ~ 12-31，只有今天及以前有值。
+/// 否则切到本月时横轴只剩「12-01」，看起来像整月没数据。
 fn project_month_points(
     walk: &ScopeWalk,
     year: i32,
@@ -4185,12 +4199,26 @@ fn project_month_points(
             }
             out
         }
-        (Some(_), Some(_)) => walk
-            .days
-            .iter()
-            .filter(|(day, _)| day.year() == year && day.month() == month)
-            .map(|(_, point)| point.clone())
-            .collect(),
+        (Some(first), Some(last)) => {
+            let mut out: Vec<CreditPoint> = walk
+                .days
+                .iter()
+                .filter(|(day, _)| day.year() == year && day.month() == month)
+                .map(|(_, point)| point.clone())
+                .collect();
+            // 本月：今天之后的日期补成占位点（全 None），横轴才是一整个月。
+            if first <= today && today < last {
+                let mut day = today + chrono::Duration::days(1);
+                while day <= last {
+                    out.push(CreditPoint {
+                        date: fmt_day(day),
+                        ..Default::default()
+                    });
+                    day += chrono::Duration::days(1);
+                }
+            }
+            out
+        }
         _ => Vec::new(),
     };
 
@@ -5208,7 +5236,7 @@ mod tests {
         e.store.append_snapshot(&snap).unwrap();
 
         let from = chrono::NaiveDate::from_ymd_opt(today.year(), 1, 1).unwrap();
-        let plans = e.plan_usage_backfill(Some(Vendor::WorkBuddy), from, today);
+        let plans = e.plan_usage_backfill(Some(Vendor::WorkBuddy), from, today, None);
         assert_eq!(plans.len(), 1, "只给有数据的账号生成任务");
         let months: Vec<String> = plans[0]
             .chunks
@@ -5219,6 +5247,55 @@ mod tests {
             months,
             vec![today.format("%Y-%m").to_string()],
             "只有本月有采样，历史空月不应补拉"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plan_usage_backfill_fetches_focused_month_without_evidence() {
+        // 本地没有任何快照/签到、也没有明细的月份，平台却可能确实有数据
+        // （用户能在明细页手动查到）。用户正在看这个月时必须补拉，
+        // 否则统计页会永远停在「该时段还没有官方明细」。
+        use chrono::Datelike;
+        let dir = tmpdir("usage-backfill-focus");
+        let mut e = Engine::open(Some(dir.clone())).unwrap();
+        e.add_account(
+            Vendor::WorkBuddy,
+            "主号",
+            Credential::from_refresh_token("tok-focus-123456"),
+        )
+        .unwrap();
+        let today = chrono::Local::now().date_naive();
+        let focus = if today.month() == 1 {
+            chrono::NaiveDate::from_ymd_opt(today.year() - 1, 12, 1).unwrap()
+        } else {
+            chrono::NaiveDate::from_ymd_opt(today.year(), today.month() - 1, 1).unwrap()
+        };
+        let key = focus.format("%Y-%m").to_string();
+        let months = |plans: &[BackfillAccountPlan]| -> Vec<String> {
+            plans
+                .first()
+                .map(|p| {
+                    p.chunks
+                        .iter()
+                        .map(|(start, _)| start.format("%Y-%m").to_string())
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+
+        let without = e.plan_usage_backfill(Some(Vendor::WorkBuddy), focus, today, None);
+        assert!(
+            !months(&without).contains(&key),
+            "没有证据的月份默认不补拉：{:?}",
+            months(&without)
+        );
+
+        let with = e.plan_usage_backfill(Some(Vendor::WorkBuddy), focus, today, Some(focus));
+        assert!(
+            months(&with).contains(&key),
+            "用户正在看的月份必须补拉：{:?}",
+            months(&with)
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -7278,6 +7355,12 @@ mod tests {
                     assert_eq!(p.accounts, 0);
                     continue;
                 }
+                if day > today {
+                    // 本月补齐到月末后新增的占位点：不能向前外推。
+                    assert_eq!(p.total, None, "{} 今天之后不能外推", p.date);
+                    assert_eq!(p.accounts, 0);
+                    continue;
+                }
                 if day <= stale_anchor {
                     assert_eq!(
                         p.accounts, 2,
@@ -7570,16 +7653,20 @@ mod tests {
         check(&e.credit_points_months(&all_scope(), 2100));
 
         // 与「无锚点账号的 up/down 仍计入」并存：accounts 只数余额。
+        // 本月已补齐到月末，最后一个点是占位点；今天那个点才是要核对的值。
         let month = e.credit_points_days(&all_scope(), today.year(), today.month());
-        let last = month.points.last().expect("本月至少有一个点");
-        assert_eq!(last.total, Some(1000.0));
-        assert_eq!(last.accounts, 1, "分母是 2，但只有 1 个账号有余额依据");
+        let today_point = point_on(&month, today);
+        assert_eq!(today_point.total, Some(1000.0));
+        assert_eq!(
+            today_point.accounts, 1,
+            "分母是 2，但只有 1 个账号有余额依据"
+        );
         assert_eq!(month.accounts_total, 2);
         if !flow.is_empty() {
             // 昨天的点：明细只写到昨天，所以昨天有 up，今天没有。
             let yesterday = point_on(&month, today - chrono::Duration::days(1));
             assert_eq!(yesterday.up, Some(10.0), "无锚点账号不影响明细合计");
-            assert_eq!(last.up, None, "今天还没有官方明细");
+            assert_eq!(today_point.up, None, "今天还没有官方明细");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -7662,6 +7749,47 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// 本月也要定长：横轴显示整月（12-01 ~ 12-31），今天之后为占位点。
+    ///
+    /// 旧行为只返回今天及以前的点，12 月 1 日切到本月时横轴只剩「12-01」，
+    /// 看起来像整月都没数据。
+    #[test]
+    fn credit_current_month_is_padded_to_month_end() {
+        use chrono::Datelike;
+
+        let (dir, e, accs) = stats_engine("v2-current-month", &[(Vendor::WorkBuddy, "主号")]);
+        let acc = &accs[0];
+        let today = chrono::Local::now().date_naive();
+        push_balance(&e, acc, today, 9, 500.0);
+
+        let series = e.credit_points_days(&all_scope(), today.year(), today.month());
+        let last = month_last(today.year(), today.month());
+        let today_key = today.format("%Y-%m-%d").to_string();
+        assert_eq!(series.points.len(), last.day() as usize);
+        assert_eq!(
+            series.points.last().map(|p| p.date.as_str()),
+            Some(last.format("%Y-%m-%d").to_string().as_str()),
+            "最后一个点必须是月末"
+        );
+        for p in &series.points {
+            if p.date > today_key {
+                assert!(
+                    p.total.is_none() && p.up.is_none() && p.down.is_none(),
+                    "{} 是今天之后，只能占位",
+                    p.date
+                );
+            }
+        }
+        let today_point = series
+            .points
+            .iter()
+            .find(|p| p.date == today_key)
+            .expect("今天必须有点");
+        assert_eq!(today_point.total, Some(500.0));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// 契约 §5「一次倒推，两个投影」：同一年合并后，两张图必须逐字段等于
     /// 各自单图入口的结果；分母、起点、月合计也必须出自同一份逐日值。
     #[test]
@@ -7705,7 +7833,8 @@ mod tests {
         let sum_down: f64 = both.days.points.iter().filter_map(|p| p.down).sum();
         assert_eq!(slot.up, Some(sum_up), "年度月合计必须等于同月逐日之和");
         assert_eq!(slot.down, Some(sum_down));
-        assert_eq!(slot.total, both.days.points.last().and_then(|p| p.total));
+        // 本月补齐到月末后最后一点是占位点；年度取值日仍是今天。
+        assert_eq!(slot.total, point_on(&both.days, today).total);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

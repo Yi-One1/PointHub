@@ -24,8 +24,9 @@ export interface StatsPoint {
   /**
    * 这个横轴位置还没到（`date > today`）。
    *
-   * 年度图**永远**含未来月，那些点的 total/accounts/up/down 全空；不单独标出来
-   * 就会落进「该范围还没有官方明细」——那个月还没到，不是缺明细，还会暗示去补拉。
+   * 年度图**永远**含未来月；本月也补齐到月末（横轴要显示整月），今天之后同样是
+   * 未来点。不单独标出来就会落进「该范围还没有官方明细」——那天/那个月还没到，
+   * 不是缺明细，还会暗示去补拉。
    */
   future: boolean;
 }
@@ -128,11 +129,11 @@ export function pointNote(
   future = false,
 ): string {
   if (!hasTotal) {
-    // 未来月份先于「没有明细」判：那个月还没到，不是缺数据。
-    // 它不抢「含 N/M 个账号」——那句话在 hasTotal 为真时才出现，未来月没有
+    // 未来（含未来月与本月今天之后的日期）先于「没有明细」判：还没到，不是缺数据。
+    // 它不抢「含 N/M 个账号」——那句话在 hasTotal 为真时才出现，未来点没有
     // 账号覆盖，说「含 0/6 个账号」是病句。
     // 文案不带「补拉/刷新」：悬停卡是 pointer-events:none 的，放动作暗示等于骗点击。
-    if (future) return compact ? "未来月份" : "未来月份，暂无数据";
+    if (future) return compact ? "还没到" : "还没到，暂无数据";
     // `accounts === accountsTotal` 时不可能是「只含 2/2 个账号」这种病句，
     // 落到下面两句里去说清楚「是没有快照，还是没有数据」。
     if (accounts > 0 && accountsTotal > 0 && accounts < accountsTotal) {

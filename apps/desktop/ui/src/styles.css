@@ -1746,17 +1746,20 @@ textarea {
   font-variant-numeric: tabular-nums;
 }
 
-/* 翻页符号比正文大一档：‹ › 在 12px 下太细小，点起来得瞄准 */
-.per-arrow {
-  font-size: 17px;
-  line-height: 1;
-  padding: 3px 10px;
+/* 翻页符号用内联 SVG：字体里的 ‹ › 笔画太细，放大到 17px 也发灰，
+   而且字号会被 `.trends-page .tsec-head .seg-item` 覆盖掉。SVG 不受字号影响。 */
+.per-arrow svg {
+  display: block;
 }
 
 .per-caret {
-  font-size: 11px;
-  line-height: 1;
+  display: inline-flex;
+  align-items: center;
   color: var(--faint);
+}
+
+.per-caret svg {
+  display: block;
 }
 
 /* 时段选择器浮层：portal 到 body、fixed 定位（卡片在滚动容器里，绝对定位会被裁） */

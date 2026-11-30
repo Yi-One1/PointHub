@@ -12,7 +12,7 @@
 
 **当前状态（2026-12-01）**
 - 源码已升到 **0.20.0**（`Cargo.toml [workspace.package] version`），**尚未出包**。
-- 本地领先 `origin/main` **16 个提交**，**用户决定暂不推送**；Windows / 安卓产物仍是
+- 本地领先 `origin/main` **17 个提交**，**用户决定暂不推送**；Windows / 安卓产物仍是
   0.19.0 的（`dist/` 视为交付历史，构建脚本拒绝覆盖）。
 - 统计页重做已提交并通过验收；收尾 G1（⑤② 断言，`ae26f38`）、G2（① 合并命令，
   `b58e7ea`）与 G3（④ 存储层完整改造，`b349ec3`）均已提交。本轮问题清单按 S1（数据
@@ -46,8 +46,11 @@
   （`onMouseDown` 阻止默认行为），整图外圈的焦点框只在 Tab 进入时出现；④ 年份弹层
   自己的滚动（滚轮 / 拖右侧滚动条）不再关闭弹层——判据是 scroll 事件的 `target` 不在
   `.per-menu` 内，另加 `overscroll-behavior: contain`；弹层加宽到 216px（定位常量 `W`
-  同步）并给选项加 `white-space: nowrap`，加粗的「2026 年」不再折成两行；⑧ `‹` `›`
-  放大到 17px、`▾` 到 11px。新增 1 条前端接线测试。
+  同步）并给选项加 `white-space: nowrap`，加粗的「2026 年」不再折成两行；⑧ 翻页键与
+  下拉提示改为内联 SVG（16px / 10px）。新增 1 条前端接线测试。**S2 验收返工**：⑧ 最初
+  只调了 `.per-arrow` 的 `font-size`，被 `.trends-page .tsec-head .seg-item`（3 个类）
+  覆盖，实际仍是 13px，`▾` 也只从 9px 到 11px 几乎看不出——改用矢量图标，不受字号规则
+  影响且笔画清晰。
 - **G3 存储层完整改造**（`b349ec3`）：`load_snapshots` 改为尾部反向分块读（64 KiB/块），
   IO 只随 `limit`、不再整份 `read_to_string`；`latest_by_account` 反向扫到
   `accounts.json` 里的账号都找到为止，久未签到账号不再从「每账号最后余额」消失；

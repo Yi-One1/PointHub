@@ -110,7 +110,7 @@ credit_scope_both(state, app, scope: ScopeInput, month_year: i32, month: u32, ye
 - **点图不抢焦点**：鼠标点图表只是为了看读数，`onMouseDown` 要 `preventDefault()`——否则整张图外面会出现一圈焦点框。Tab 进入时焦点环照旧（方向键逐点读数不能因此丢掉）。
 - **弹层自己的滚动不算「页面滚动」**：年份列表到今年有二十多项，必然要滚轮或拖右侧滚动条；关闭弹层的判据只能是 scroll 事件的 `target` 不在 `.per-menu` 内。再加 `overscroll-behavior: contain`，滚到顶/底也不把滚动传给页面，否则会「滚到底 → 页面动 → 弹层关」。
 - **选项永不折行**：弹层 3 列，宽度 **216px**（`open()` 里的定位常量 `W` 必须与 CSS 同值）；加粗的选中项「2026 年」在旧宽度 180px 下会被折成两行，看起来像选中了两格。`white-space: nowrap` 守住这条。
-- **符号不比正文小**：`‹` `›` 17px（`.per-arrow`）、`▾` 11px（`.per-caret`），12px 正文下这三个符号太细小。
+- **符号用矢量，不用字体**：`‹` `›` 是 16px 内联 SVG（`.per-arrow`），`▾` 是 10px SVG（`.per-caret`）。字体里的 `‹` `›` 笔画细、放大也发灰，且字号会被 `.trends-page .tsec-head .seg-item`（权重更高）覆盖——改字号这条路上次就没生效。
 
 ## 8. 性能与上限（定死的数字）
 

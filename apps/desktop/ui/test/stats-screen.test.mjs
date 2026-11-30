@@ -248,10 +248,18 @@ test("S2 切换器：点图不抢焦点，弹层内滚动不关闭，选项不�
   assert.match(CSS, /\.per-menu \{[^}]*width: 216px/);
   assert.match(CSS, /\.per-opt \{[^}]*white-space: nowrap/);
 
-  // ⑧ ‹ › ▾ 比正文大一档，不再需要瞄准
+  // ⑧ 翻页键改用内联 SVG：字体里的 ‹ › ▾ 被 `.trends-page .tsec-head .seg-item`
+  //    的字号规则（权重更高）压住，放大也发灰；16px 矢量箭头不受字号影响。
+  //    前后两个翻页键各一个 16px SVG，中间标签的 ▾ 是 10px SVG。
   assert.match(TRENDS, /className="seg-item per-arrow"/);
-  assert.match(CSS, /\.per-arrow \{[^}]*font-size: 17px/);
-  assert.match(CSS, /\.per-caret \{[^}]*font-size: 11px/);
+  assert.equal(
+    (TRENDS.match(/<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">/g) || []).length,
+    2,
+    "两个翻页键都要用 16px 矢量箭头",
+  );
+  assert.match(TRENDS, /<svg width="10" height="10" viewBox="0 0 10 10">/);
+  assert.match(CSS, /\.per-arrow svg \{[^}]*display: block/);
+  assert.match(CSS, /\.per-caret svg \{[^}]*display: block/);
 });
 
 test("空状态与空图：没有官方明细就提示去刷新，不画假线", () => {

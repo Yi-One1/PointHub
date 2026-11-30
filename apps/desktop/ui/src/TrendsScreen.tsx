@@ -132,7 +132,18 @@ function PeriodNav({
         aria-label={prevAria}
         title={prevTitle}
       >
-        ‹
+        {/* 用内联 SVG 而不是字体里的 ‹：字号会被 .tsec-head 的规则改掉，
+            而且 13px 的 ‹ 笔画太细，放大也发灰。16px 的矢量箭头更清楚。 */}
+        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+          <path
+            d="M10 3 5 8l5 5"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
       </button>
       <button
         ref={trigger}
@@ -144,7 +155,16 @@ function PeriodNav({
       >
         {label}
         <span className="per-caret" aria-hidden="true">
-          ▾
+          <svg width="10" height="10" viewBox="0 0 10 10">
+            <path
+              d="M1.5 3.5 5 6.5l3.5-3"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
         </span>
       </button>
       <button
@@ -154,7 +174,16 @@ function PeriodNav({
         aria-label={nextAria}
         title={nextTitle}
       >
-        ›
+        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+          <path
+            d="M6 3l5 5-5 5"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
       </button>
       {at &&
         createPortal(

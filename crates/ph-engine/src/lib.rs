@@ -30,10 +30,31 @@ pub struct Aggregate {
     pub balance_known: usize,
     /// 最近一次采样时间。
     pub last_sampled_at: Option<i64>,
-    /// 本月签到实际到账的积分之和；`None` 表示这份数据来源没有提供（例如旧版电脑端）。
+    /// 本月获得的积分之和（G4）。
     ///
-    /// 只看 `checkin` 且 `delta > 0` 的流水：旅行、失败、负向调整都不算「领取」。
+    /// 官方明细优先：累加本月官方每日汇总里的 `gained`（签到、活动、礼包等全部发放）；
+    /// 某个账号整月都没有官方数据时，才回退它的本机签到流水。
+    /// `None` 表示既没有官方数据也没有签到流水（例如旧版电脑端）。
     pub claimed_this_month: Option<f64>,
+    /// 今日获得（G4，口径同 `claimed_this_month`，只取今天）。
+    pub today_gained: Option<f64>,
+    /// 今日消耗（G4）。只认官方明细；没有官方数据时为 `None`，不拿余额差伪造。
+    pub today_spent: Option<f64>,
+    /// 上面三项的来源：`usage` 官方明细（至少一个账号命中）/ `checkin` 全部回退本机签到 /
+    /// `none` 没有任何数据。
+    pub flow_source: String,
+}
+
+/// 今日 / 本月积分流量的统一口径（G4）。
+///
+/// 官方明细优先；官方缺失的账号回退本机签到流水，避免 KPI 因为网页未登录直接空白。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FlowTotals {
+    pub today_gained: Option<f64>,
+    pub today_spent: Option<f64>,
+    pub month_gained: Option<f64>,
+    /// `usage` | `checkin` | `none`
+    pub source: &'static str,
 }
 
 /// 今日签到异常，供总览页提示「还有账号没签成功」。
@@ -315,7 +336,8 @@ fn today_start_epoch() -> Option<i64> {
         .map(|d| d.timestamp())
 }
 
-/// 本月 1 日 0 点的 epoch 秒（用于「本月领取总积分」的统计起点）。
+/// 本月 1 日 0 点的 epoch 秒（测试里用来构造「上个月」的流水）。
+#[cfg(test)]
 fn month_start_epoch() -> i64 {
     use chrono::Datelike;
     let now = chrono::Local::now();
@@ -2897,26 +2919,126 @@ impl Engine {
                 agg.pending_count += 1;
             }
         }
+        let flow = self.flow_totals();
         agg.total_balance = total;
-        agg.claimed_this_month = Some(self.claimed_this_month());
+        agg.claimed_this_month = flow.month_gained;
+        agg.today_gained = flow.today_gained;
+        agg.today_spent = flow.today_spent;
+        agg.flow_source = flow.source.to_string();
         agg
     }
 
     /// 本月（本地时区）签到实际到账的积分。
     ///
-    /// 口径是「领取流水」而不是余额差：只累加 `kind == "checkin"` 且 `delta > 0`
-    /// 的事件。派猫猫旅行花掉的积分、失败记录、负向调整都不计入，
-    /// 这样「本月领取」不会因为消费而变小。
+    /// 保留给同步载荷与旧调用方：内部走 `flow_totals`，有官方明细时以官方为准，
+    /// 没有官方数据时才回退签到流水。没有任何数据时返回 0。
     pub fn claimed_this_month(&self) -> f64 {
-        let from = month_start_epoch();
-        self.store
-            .load_all_events()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|e| e.at >= from && e.kind == "checkin")
-            .filter_map(|e| e.delta)
-            .filter(|d| *d > 0)
-            .sum::<i64>() as f64
+        self.flow_totals().month_gained.unwrap_or(0.0)
+    }
+
+    /// 今日 / 本月的「获得、消耗」汇总（G4）。
+    ///
+    /// 规则：
+    /// - 今日：官方当天的每日汇总优先；该账号今天没有官方数据时，回退它今天的签到到账。
+    ///   消耗只认官方，没有就留 `None`，不用余额差伪造。
+    /// - 本月：该账号本月有任意一天官方数据就按官方逐日累加（与明细页「获得」一致）；
+    ///   整月都没有官方数据时才回退本机签到流水。
+    /// - 只统计启用中的账号，与余额合计的口径一致。
+    pub fn flow_totals(&self) -> FlowTotals {
+        use chrono::Datelike;
+
+        let today = chrono::Local::now().date_naive();
+        let month_start = today.with_day(1).unwrap_or(today);
+        let today_key = today.format("%Y-%m-%d").to_string();
+        let month_start_key = month_start.format("%Y-%m-%d").to_string();
+        let usage = self.store.load_usage_cache().unwrap_or_default();
+        let events = self.store.load_all_events().unwrap_or_default();
+
+        // 本机签到流水按账号分桶：今日与本月各一份，避免每个账号重复扫全量。
+        let mut today_checkin: HashMap<&str, f64> = HashMap::new();
+        let mut month_checkin: HashMap<&str, f64> = HashMap::new();
+        for e in &events {
+            if e.kind != "checkin" {
+                continue;
+            }
+            let Some(delta) = e.delta else { continue };
+            if delta <= 0 {
+                continue;
+            }
+            let Some(dt) = ph_core::schedule::local_from_epoch(e.at) else {
+                continue;
+            };
+            let d = dt.date();
+            if d == today {
+                *today_checkin.entry(e.account_id.as_str()).or_default() += delta as f64;
+            }
+            if d >= month_start && d <= today {
+                *month_checkin.entry(e.account_id.as_str()).or_default() += delta as f64;
+            }
+        }
+
+        let mut today_gained = 0f64;
+        let mut today_gained_known = false;
+        let mut today_spent = 0f64;
+        let mut today_spent_known = false;
+        let mut month_gained = 0f64;
+        let mut month_gained_known = false;
+        let mut used_official = false;
+        let mut used_checkin = false;
+
+        for a in self.accounts.iter().filter(|a| a.enabled) {
+            match usage.day(&a.id, &today_key) {
+                Some(day) => {
+                    today_gained += day.gained.max(0.0);
+                    today_gained_known = true;
+                    today_spent += day.spent.max(0.0);
+                    today_spent_known = true;
+                    used_official = true;
+                }
+                None => {
+                    if let Some(gain) = today_checkin.get(a.id.as_str()) {
+                        today_gained += *gain;
+                        today_gained_known = true;
+                        used_checkin = true;
+                    }
+                }
+            }
+
+            let in_month = |key: &str| key >= month_start_key.as_str() && key <= today_key.as_str();
+            let account_days = usage.days.get(&a.id);
+            let has_official_month = account_days
+                .map(|days| days.keys().any(|k| in_month(k)))
+                .unwrap_or(false);
+            if has_official_month {
+                month_gained += account_days
+                    .map(|days| {
+                        days.iter()
+                            .filter(|(k, _)| in_month(k))
+                            .map(|(_, d)| d.gained.max(0.0))
+                            .sum::<f64>()
+                    })
+                    .unwrap_or(0.0);
+                month_gained_known = true;
+                used_official = true;
+            } else if let Some(gain) = month_checkin.get(a.id.as_str()) {
+                month_gained += *gain;
+                month_gained_known = true;
+                used_checkin = true;
+            }
+        }
+
+        FlowTotals {
+            today_gained: today_gained_known.then_some(today_gained),
+            today_spent: today_spent_known.then_some(today_spent),
+            month_gained: month_gained_known.then_some(month_gained),
+            source: if used_official {
+                "usage"
+            } else if used_checkin {
+                "checkin"
+            } else {
+                "none"
+            },
+        }
     }
 
     pub fn latest_snapshots(&self) -> std::collections::BTreeMap<String, VendorSnapshot> {
@@ -3338,7 +3460,12 @@ impl Engine {
             .map(|a| a.id.clone())
             .collect();
         p.next_run_at = self.next_run_at();
-        p.claimed_this_month = Some(self.claimed_this_month());
+        // 与总览 KPI 同口径：官方明细优先，取不到再回退本机签到；都没有就是 None。
+        let flow = self.flow_totals();
+        p.claimed_this_month = flow.month_gained;
+        p.today_gained = flow.today_gained;
+        p.today_spent = flow.today_spent;
+        p.flow_source = Some(flow.source.to_string());
         p
     }
 
@@ -3915,7 +4042,94 @@ mod tests {
             .unwrap();
 
         assert_eq!(e.claimed_this_month(), 15.0);
-        assert_eq!(e.aggregate().claimed_this_month, Some(15.0));
+        let agg = e.aggregate();
+        assert_eq!(agg.claimed_this_month, Some(15.0));
+        assert_eq!(agg.today_gained, Some(15.0), "今天的两笔签到应计入今日新增");
+        assert_eq!(agg.today_spent, None, "没有官方明细时不伪造消耗");
+        assert_eq!(agg.flow_source, "checkin", "全部来自本机签到");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn flow_totals_prefers_official_detail_and_falls_back_to_checkin() {
+        // G4：官方明细优先；官方覆盖今天时不能把同一天的签到流水再加一遍。
+        // 没有官方数据的账号（Qoder 未登录网页）才用本机签到兜底。
+        let dir = tmpdir("flow-totals");
+        let mut e = Engine::open(Some(dir.clone())).unwrap();
+        let wb = e
+            .add_account(
+                Vendor::WorkBuddy,
+                "WB",
+                Credential::from_refresh_token("tok-flow-wb"),
+            )
+            .unwrap();
+        let qoder = e
+            .add_account(
+                Vendor::QoderCn,
+                "Qoder",
+                Credential::from_refresh_token("tok-flow-q"),
+            )
+            .unwrap();
+
+        let today = chrono::Local::now().date_naive();
+        let today_key = today.format("%Y-%m-%d").to_string();
+        let month_key = today.format("%Y-%m-01").to_string();
+        let at_today = local_epoch(today.and_hms_opt(9, 0, 0).unwrap());
+
+        let mut cache = ph_core::UsageCache::default();
+        let wb_days = cache.days.entry(wb.id.clone()).or_default();
+        wb_days.insert(
+            today_key.clone(),
+            ph_core::UsageDay {
+                gained: 7.0,
+                spent: 3.0,
+            },
+        );
+        if month_key != today_key {
+            wb_days.insert(
+                month_key.clone(),
+                ph_core::UsageDay {
+                    gained: 100.0,
+                    spent: 0.0,
+                },
+            );
+        }
+        e.store.save_usage_cache(&cache).unwrap();
+
+        let ev = |at: i64, account: &ph_core::Account, delta: i64| ph_core::ActivityEvent {
+            at,
+            account_id: account.id.clone(),
+            label: account.label.clone(),
+            vendor: account.vendor,
+            kind: "checkin".into(),
+            delta: Some(delta),
+            text: "测试".into(),
+        };
+        // 官方明细已覆盖今天：这笔签到不能重复计入今日新增。
+        e.store.append_event(&ev(at_today, &wb, 50)).unwrap();
+        // Qoder 没有官方数据：今天与本月都用签到流水兜底。
+        e.store.append_event(&ev(at_today, &qoder, 20)).unwrap();
+
+        let official_month = if month_key != today_key {
+            107.0
+        } else {
+            7.0
+        };
+        let flow = e.flow_totals();
+        assert_eq!(flow.today_gained, Some(27.0), "7 官方 + 20 签到兜底");
+        assert_eq!(flow.today_spent, Some(3.0), "消耗只用官方");
+        assert_eq!(
+            flow.month_gained,
+            Some(official_month + 20.0),
+            "WB 走官方月度，Qoder 走签到兜底"
+        );
+        assert_eq!(flow.source, "usage");
+
+        let agg = e.aggregate();
+        assert_eq!(agg.today_gained, Some(27.0));
+        assert_eq!(agg.today_spent, Some(3.0));
+        assert_eq!(agg.claimed_this_month, Some(official_month + 20.0));
+        assert_eq!(agg.flow_source, "usage");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

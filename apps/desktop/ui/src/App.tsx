@@ -541,10 +541,18 @@ function Overview({
   const enabled = view.accounts.filter((a) => a.enabled);
   const done = enabled.filter((a) => a.checked_in_today === true).length;
   const pending = Math.max(enabled.length - done, 0);
-  // 「今日新增 / 今日消耗」直接取走势的最后一天，两处口径天然一致。
+  // G4：三项 KPI 走后端「积分明细聚合」（官方明细优先，缺数据的账号回退本机签到）。
+  // 后端没给出时退回走势最后一天，兼容旧版数据源或空缓存。
   const todayPoint = view.trend.length > 0 ? view.trend[view.trend.length - 1] : null;
-  const todayUp = todayPoint?.up ?? null;
-  const todayDown = todayPoint?.down ?? null;
+  const todayUp = view.aggregate.today_gained ?? todayPoint?.up ?? null;
+  const todayDown = view.aggregate.today_spent ?? todayPoint?.down ?? null;
+  // 小字说明当前数字的来源：官方明细 / 本机签到兜底 / 完全没有数据。
+  const flowLabel =
+    view.aggregate.flow_source === "usage"
+      ? "官方明细聚合"
+      : view.aggregate.flow_source === "checkin"
+        ? "本机签到流水"
+        : "暂无数据";
   // 小于半分的变化当成 0：浮点残差不该让卡片显示「-0」。
   const upPositive = todayUp !== null && todayUp >= 0.005;
   const downPositive = todayDown !== null && todayDown >= 0.005;
@@ -664,7 +672,7 @@ function Overview({
               </>
             )}
           </div>
-          <div className="kfoot">签到实际到账</div>
+          <div className="kfoot">{flowLabel}</div>
         </div>
         <div className="kpi">
           <div className="klabel">今日消耗</div>
@@ -679,7 +687,7 @@ function Overview({
               </>
             )}
           </div>
-          <div className="kfoot">含当天已用掉的</div>
+          <div className="kfoot">{flowLabel}</div>
         </div>
         <div className="kpi">
           <div className="klabel">本月领取总积分</div>
@@ -693,7 +701,7 @@ function Overview({
               </>
             )}
           </div>
-          <div className="kfoot">签到实际到账</div>
+          <div className="kfoot">{flowLabel}</div>
         </div>
         <div className="kpi">
           <div className="klabel">今日已签</div>

@@ -107,8 +107,14 @@ export interface Aggregate {
   pending_count: number;
   balance_known: number;
   last_sampled_at: number | null;
-  /** 本月签到实际到账的积分；null = 数据来源没提供（例如旧版电脑端） */
+  /** 本月获得（官方明细聚合；官方缺失的账号回退本机签到）；null = 没有任何数据 */
   claimed_this_month: number | null;
+  /** 今日获得（官方明细聚合；官方缺失的账号回退本机签到） */
+  today_gained: number | null;
+  /** 今日消耗（只认官方明细）；null = 没有官方数据 */
+  today_spent: number | null;
+  /** 上面三项的来源：usage 官方明细 / checkin 本机签到 / none 没有数据 */
+  flow_source: "usage" | "checkin" | "none";
 }
 
 export interface AccountView {

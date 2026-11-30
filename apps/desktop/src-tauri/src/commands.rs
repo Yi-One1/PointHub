@@ -289,6 +289,9 @@ fn build_remote_state(
         events,
         next_run_at,
         claimed_this_month,
+        today_gained,
+        today_spent,
+        flow_source,
         ..
     } = view;
 
@@ -350,6 +353,19 @@ fn build_remote_state(
     order_account_views(&mut accounts, &settings);
     order_platform_views(&mut platforms, &settings);
 
+    // 新版电脑端直接下发今日口径；旧版没有这两个字段时退回走势最后一天。
+    let remote_today_up = today_gained.or_else(|| trend.last().and_then(|d| d.up));
+    let remote_today_down = today_spent.or_else(|| trend.last().and_then(|d| d.down));
+    let flow_source = flow_source.unwrap_or_else(|| {
+        if remote_today_up.is_some() || remote_today_down.is_some() {
+            "usage".into()
+        } else if claimed_this_month.is_some() {
+            "checkin".into()
+        } else {
+            "none".into()
+        }
+    });
+
     StateView {
         version: ph_core::VERSION.to_string(),
         data_dir: format!("远程 · {server_name}"),
@@ -363,6 +379,9 @@ fn build_remote_state(
             balance_known,
             last_sampled_at,
             claimed_this_month,
+            today_gained: remote_today_up,
+            today_spent: remote_today_down,
+            flow_source: flow_source.into(),
         },
         trend: trend
             .into_iter()
@@ -452,11 +471,41 @@ pub(crate) async fn remote_guard(state: &SharedState) -> Result<(), String> {
 
 // ------------------------------------------------------------------ 查询
 
+/// bootstrap 补拉明细的节流：同一账号 5 分钟内只拉一次，避免每次状态请求都打网络。
+const BOOTSTRAP_USAGE_TTL: i64 = 300;
+
+/// 打开主界面时先把今天（以及本月尚未覆盖的部分）的官方明细补一次。
+///
+/// G4：总览「今日新增 / 今日消耗 / 本月领取」改用积分明细聚合，启动时必须先拉齐
+/// 今天的数据，否则看到的是昨晚的旧值。网络请求在锁外并发执行（D32）。
+async fn refresh_usage_on_bootstrap(state: &SharedState) {
+    let plans = {
+        let engine = state.engine.lock().await;
+        // 至少覆盖到本月 1 日，保证「本月领取」有完整的官方逐日数据。
+        let days = chrono::Datelike::day(&chrono::Local::now().date_naive()) as i64;
+        engine.plan_refresh_usage_all(days.max(1), BOOTSTRAP_USAGE_TTL)
+    };
+    for batch in plans.chunks(2) {
+        let results = ph_engine::Engine::fetch_backfill_batch(batch).await;
+        let mut engine = state.engine.lock().await;
+        for result in results {
+            engine.apply_backfill_account(result);
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn bootstrap(state: State<'_, SharedState>) -> Result<StateView, String> {
-    let (settings, local) = {
+    let settings = {
         let engine = state.engine.lock().await;
-        (engine.settings().clone(), build_state(&engine))
+        engine.settings().clone()
+    };
+    if settings.mode == AppMode::Local {
+        refresh_usage_on_bootstrap(state.inner()).await;
+    }
+    let local = {
+        let engine = state.engine.lock().await;
+        build_state(&engine)
     };
     if settings.mode == AppMode::Remote {
         return Ok(remote_state(state.inner(), settings, local).await);

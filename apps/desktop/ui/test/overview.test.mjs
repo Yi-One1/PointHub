@@ -80,19 +80,20 @@ test("图标不再用滤镜把绿色染灰", () => {
   assert.ok(!CSS.includes(".kval.down .pts"), "仍在使用灰度滤镜方案");
 });
 
-test("两张卡的小字说明与新口径一致：新增看签到流水，消耗含当天已用掉的", () => {
+test("三项 KPI 的小字说明使用积分明细聚合口径（G4）", () => {
+  assert.ok(APP.includes("const flowLabel ="), "缺少 KPI 数据来源标签");
+  assert.ok(APP.includes('"官方明细聚合"'), "缺少官方明细口径文案");
+  assert.ok(APP.includes('"本机签到流水"'), "缺少签到兜底口径文案");
   assert.ok(
-    APP.includes('<div className="kfoot">签到实际到账</div>'),
-    "今日新增的小字应说明来自签到到账",
+    APP.includes('<div className="kfoot">{flowLabel}</div>'),
+    "今日新增 / 今日消耗 / 本月领取的小字应统一显示来源",
   );
-  assert.ok(
-    APP.includes('<div className="kfoot">含当天已用掉的</div>'),
-    "今日消耗的小字应说明包含当天已用掉的部分",
-  );
-  assert.ok(
-    !APP.includes('<div className="kfoot">较昨日余额</div>'),
-    "旧的「较昨日余额」口径说明应已移除",
-  );
+  for (const old of ["签到实际到账", "含当天已用掉的", "较昨日余额"]) {
+    assert.ok(
+      !APP.includes(`<div className="kfoot">${old}</div>`),
+      `旧口径小字应已移除：${old}`,
+    );
+  }
 });
 
 test("红色积分图标已登记且资源存在", () => {
@@ -104,14 +105,28 @@ test("红色积分图标已登记且资源存在", () => {
   assert.ok(statSync(png).size > 1000, "points-ruby.png 体积异常，可能是空文件");
 });
 
-test("新增/消耗来自后端拆分，不在前端自行累加", () => {
+test("三项 KPI 来自后端积分明细聚合，不在前端自行累加", () => {
   assert.match(TYPES, /interface DayPoint \{[\s\S]*up: number \| null;[\s\S]*down: number \| null;/);
-  assert.ok(APP.includes("todayPoint?.up ?? null"));
-  assert.ok(APP.includes("todayPoint?.down ?? null"));
+  assert.match(
+    TYPES,
+    /interface Aggregate \{[\s\S]*today_gained: number \| null;[\s\S]*today_spent: number \| null;[\s\S]*flow_source: "usage" \| "checkin" \| "none";/,
+  );
+  assert.ok(APP.includes("view.aggregate.today_gained ?? todayPoint?.up ?? null"));
+  assert.ok(APP.includes("view.aggregate.today_spent ?? todayPoint?.down ?? null"));
   assert.ok(
     !/events[^\n]*filter\([^\n]*kind === "checkin"/.test(APP),
     "前端不应自己从 events 汇总",
   );
+});
+
+test("G4：bootstrap 先并发补拉官方明细，再构建视图", () => {
+  assert.match(COMMANDS, /const BOOTSTRAP_USAGE_TTL: i64 = 300;/);
+  assert.match(COMMANDS, /engine\.plan_refresh_usage_all\(/);
+  assert.match(COMMANDS, /Engine::fetch_backfill_batch\(batch\)/);
+  // 补拉必须发生在构建视图之前，KPI 才能拿到当天官方数据。
+  const refreshAt = COMMANDS.indexOf("refresh_usage_on_bootstrap(state.inner()).await");
+  const buildAt = COMMANDS.indexOf("let local = {", refreshAt);
+  assert.ok(refreshAt > 0 && buildAt > refreshAt, "bootstrap 应先补拉明细再构建视图");
 });
 
 test("最近活动：卡片只留 4 条，「更多」弹窗复用同一行", () => {

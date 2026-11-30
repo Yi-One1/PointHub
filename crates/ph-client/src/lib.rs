@@ -103,8 +103,13 @@ pub struct RemoteView {
     pub trend: Vec<RemoteDay>,
     pub events: Vec<ActivityEvent>,
     pub next_run_at: Option<i64>,
-    /// 电脑端算好的「本月领取总积分」；旧版电脑端不带时为 None。
+    /// 电脑端算好的「本月获得合计」；旧版电脑端不带时为 None。
     pub claimed_this_month: Option<f64>,
+    /// 电脑端算好的今日获得 / 消耗（官方明细聚合）；旧版电脑端不带时为 None。
+    pub today_gained: Option<f64>,
+    pub today_spent: Option<f64>,
+    /// 电脑端 KPI 口径来源：usage / checkin / none。
+    pub flow_source: Option<String>,
 }
 
 impl RemoteView {
@@ -195,6 +200,9 @@ impl RemoteView {
             events,
             next_run_at: payload.next_run_at,
             claimed_this_month: payload.claimed_this_month,
+            today_gained: payload.today_gained,
+            today_spent: payload.today_spent,
+            flow_source: payload.flow_source.clone(),
         }
     }
 }
@@ -886,6 +894,35 @@ mod tests {
         assert_eq!(v.events[0].account_id, "a2");
         assert_eq!(v.trend.len(), 7);
         assert_eq!(v.trend[6].gain, None, "只有一天数据时没有对比");
+    }
+
+    #[test]
+    fn remote_view_carries_official_flow_and_source() {
+        let cfg = ClientConfig {
+            base_url: "http://pc:1".into(),
+            token: "t".into(),
+            device_id: "phone-9".into(),
+            server_id: "pc-1".into(),
+            server_name: "pc".into(),
+            paired_at: 0,
+        };
+
+        let mut payload = sample_payload();
+        payload.today_gained = Some(27.0);
+        payload.today_spent = Some(3.0);
+        payload.claimed_this_month = Some(120.0);
+        payload.flow_source = Some("usage".into());
+        let v = RemoteView::build(&payload, &cfg);
+        assert_eq!(v.today_gained, Some(27.0));
+        assert_eq!(v.today_spent, Some(3.0));
+        assert_eq!(v.claimed_this_month, Some(120.0));
+        assert_eq!(v.flow_source.as_deref(), Some("usage"));
+
+        // 旧版电脑端不带这些字段：保持 None，界面回退走势最后一天，不伪造 0。
+        let old = RemoteView::build(&sample_payload(), &cfg);
+        assert_eq!(old.today_gained, None);
+        assert_eq!(old.today_spent, None);
+        assert_eq!(old.flow_source, None);
     }
 
     #[test]

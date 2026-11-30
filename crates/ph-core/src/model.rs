@@ -720,12 +720,21 @@ pub struct SyncPayload {
     /// 对端的下一次自动签到时刻（epoch 秒）。
     #[serde(default)]
     pub next_run_at: Option<i64>,
-    /// 对端本月签到实际到账的积分合计。
+    /// 对端本月获得的积分合计（官方明细聚合；官方缺失的账号已回退签到）。
     ///
     /// 手机端算不出来（本地只有增量事件），所以由执行端直接给结果；
     /// 旧版对端不带这个字段时保持 `None`，界面显示「—」而不是假的 0。
     #[serde(default)]
     pub claimed_this_month: Option<f64>,
+    /// 对端今日获得（官方明细聚合；官方缺失的账号已回退签到）。
+    #[serde(default)]
+    pub today_gained: Option<f64>,
+    /// 对端今日消耗（只认官方明细）。
+    #[serde(default)]
+    pub today_spent: Option<f64>,
+    /// 对端 KPI 口径来源：`usage` / `checkin` / `none`。
+    #[serde(default)]
+    pub flow_source: Option<String>,
 }
 
 fn default_kind() -> String {
@@ -748,6 +757,9 @@ impl SyncPayload {
             credential_ids: Vec::new(),
             next_run_at: None,
             claimed_this_month: None,
+            today_gained: None,
+            today_spent: None,
+            flow_source: None,
         }
     }
 }

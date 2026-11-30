@@ -1,0 +1,61 @@
+name: test
+
+# 只跑「不需要桌面壳与安卓 SDK」的部分：Rust 共享核心 + 前端测试与构建。
+# 桌面端 25 项要 Tauri 运行环境（WebView2 等），安卓要 SDK，都在本机手动跑；
+# 放进 CI 只会因环境差异假红，不如不放。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: Rust workspace
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Rust 工具链
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: 缓存 cargo 构建产物
+        uses: Swatinem/rust-cache@v2
+
+      - name: cargo test --workspace
+        run: cargo test --workspace
+
+  ui:
+    name: 前端测试与构建
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: apps/desktop/ui
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/desktop/ui/package-lock.json
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 单元测试
+        run: npm test
+
+      - name: 类型检查与构建
+        run: npm run build
+
+      # 三条图标像素断言依赖 用户提供的文件/软件图标/（不入库），无源图时测试自身 skip。
+      # 这里只提示一句，避免把「跳过」误读成「通过」。
+      - name: 说明
+        if: always()
+        run: echo "图标像素比对依赖不入库的源图目录，CI 上会 skip；本机跑才有覆盖。"

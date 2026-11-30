@@ -443,6 +443,63 @@ html[data-theme="dark"] .btn.primary {
   overflow: hidden;
 }
 
+/* --- 拖拽排序（指针拖拽手柄） --- */
+.drag-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 22px;
+  flex: none;
+  border: none;
+  background: transparent;
+  border-radius: 4px;
+  cursor: grab;
+  color: var(--faint);
+  transition: background 0.12s ease, color 0.12s ease, opacity 0.12s ease;
+  padding: 0;
+  line-height: 1;
+  user-select: none;
+  touch-action: none; /* 指针拖拽必须：阻止触摸滚动抢走手势 */
+}
+
+.drag-handle:hover {
+  background: var(--line-soft);
+  color: var(--ink);
+}
+
+.drag-handle:active {
+  cursor: grabbing;
+}
+
+/* 总览账号行：手柄常占第一列，平时淡出，悬停 / 拖动时显现 */
+.arow .drag-handle {
+  opacity: 0;
+}
+
+.arow:hover .drag-handle,
+.arow.dragging .drag-handle {
+  opacity: 1;
+}
+
+/* 被拖走的元素：半透明且不接收指针，避免 elementFromPoint 命中自己 */
+.panel.dragging,
+.arow.dragging,
+.acct-row.dragging {
+  opacity: 0.35;
+  pointer-events: none;
+}
+
+/* 指针落点：蓝色标识将插入的位置 */
+.panel.drag-over {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+.arow.drag-over,
+.acct-row.drag-over {
+  box-shadow: inset 0 2px 0 var(--accent);
+}
+
 .phead {
   display: flex;
   align-items: center;
@@ -523,11 +580,16 @@ html[data-theme="dark"] .vicon {
 /* 账号行：列宽固定，保证多平台对齐后数字是一竖排 */
 .arow {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 104px 96px 156px;
+  grid-template-columns: 20px minmax(0, 1fr) 104px 96px 156px;
   align-items: center;
   gap: 14px;
   padding: 10px 16px;
   border-bottom: 1px solid var(--line);
+}
+
+/* 远程模式没有拖拽手柄：去掉第一列，避免内容整体错位 */
+.arow.no-handle {
+  grid-template-columns: minmax(0, 1fr) 104px 96px 156px;
 }
 
 .arow:last-child {
@@ -1961,6 +2023,11 @@ html[data-window="ball"] body {
     grid-template-columns: minmax(0, 1fr) 92px;
     row-gap: 6px;
     padding: 12px;
+  }
+
+  /* 窄窗不排布拖拽手柄，保持原有两列布局 */
+  .arow .drag-handle {
+    display: none;
   }
 
   .pill {

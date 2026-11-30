@@ -33,9 +33,10 @@ const LIB_RS = readFileSync(
 );
 
 test("账号页每个平台一张卡，与总览页同构", () => {
+  // 账号页 groups.map 现在用函数体形式 + className 是模板字符串
   assert.match(
     APP,
-    /groups\.map\(\(g\) => \(\s*<section className="panel" key=\{g\.vendor\}>/,
+    /groups\.map\(\(g\) => \{[\s\S]*?key=\{g\.vendor\}[\s\S]*?className=\{`panel/,
     "每个平台应各自是一张卡",
   );
   assert.ok(!APP.includes('className="acct-group"'), "平台不该再挤在同一张卡里分组");
@@ -148,4 +149,19 @@ test("G2 前端所有平台 / 账号列表都从 StateView 的顺序渲染", () 
     !APP.includes("sort((a, b) => a.created_at - b.created_at)"),
     "前端不能再用创建时间覆盖用户顺序",
   );
+});
+
+test("G3 排序用手柄 + Pointer Events，不再用 HTML5 drag", () => {
+  // HTML5 drag 在 WebView2 里不可靠，改成 pointerdown / move / up 手工实现。
+  assert.ok(!/\bdraggable\b/.test(APP), "不再给元素加 draggable");
+  assert.ok(!APP.includes("dataTransfer"), "不再用 dataTransfer 传递拖拽数据");
+  assert.match(APP, /function useReorderDrag\(/);
+  assert.match(APP, /onPointerDown=/);
+  assert.match(APP, /elementFromPoint/, "用命中测试找出指针下的目标项");
+  // 手柄必须留在正常流里，绝对定位会压住右侧按钮造成重叠。
+  assert.ok(
+    !/\.drag-handle\s*\{[^}]*position:\s*absolute/.test(CSS),
+    "拖拽手柄不能绝对定位，避免与内容重叠",
+  );
+  assert.match(CSS, /\.drag-handle[\s\S]{0,500}?touch-action:\s*none/);
 });

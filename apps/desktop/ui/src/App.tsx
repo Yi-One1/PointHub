@@ -24,6 +24,91 @@ import type {
   UpdateCheck,
 } from "./types";
 
+/** 排序拖拽进行中的状态。vendor 只在账号排序时有意义。 */
+type ReorderDrag = {
+  kind: "platform" | "account";
+  vendor: string;
+  fromId: string;
+  overId: string | null;
+};
+
+/**
+ * 平台 / 账号顺序拖拽：按住手柄拖动重排。
+ * 不使用 HTML5 drag（在 WebView2 里不可靠），改用 Pointer Events：
+ * 按下手柄即捕获指针，移动时用 elementFromPoint 找指针下的目标项，松手时提交。
+ */
+function useReorderDrag(onCommit: (d: ReorderDrag) => void) {
+  const [drag, setDrag] = useState<ReorderDrag | null>(null);
+  const dragRef = useRef<ReorderDrag | null>(null);
+  const commitRef = useRef(onCommit);
+  commitRef.current = onCommit;
+
+  const update = (d: ReorderDrag | null) => {
+    dragRef.current = d;
+    setDrag(d);
+  };
+
+  const onPointerDown = (
+    e: React.PointerEvent<HTMLElement>,
+    info: { kind: "platform" | "account"; vendor?: string; fromId: string },
+  ) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    update({ kind: info.kind, vendor: info.vendor ?? "", fromId: info.fromId, overId: null });
+  };
+
+  const onPointerMove = (e: React.PointerEvent<HTMLElement>) => {
+    const d = dragRef.current;
+    if (!d) return;
+    const hit = document.elementFromPoint(e.clientX, e.clientY);
+    let overId: string | null = null;
+    if (hit) {
+      if (d.kind === "platform") {
+        overId = hit.closest("[data-drag-platform]")?.getAttribute("data-drag-platform") ?? null;
+      } else {
+        const row = hit.closest("[data-drag-account]");
+        if (row && row.getAttribute("data-vendor") === d.vendor) {
+          overId = row.getAttribute("data-account-id");
+        }
+      }
+    }
+    if (overId === d.fromId) overId = null;
+    if (overId !== d.overId) update({ ...d, overId });
+  };
+
+  const finish = (e: React.PointerEvent<HTMLElement>) => {
+    const d = dragRef.current;
+    if (!d) return;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    if (d.overId && d.overId !== d.fromId) commitRef.current(d);
+    update(null);
+  };
+
+  return {
+    drag,
+    onPointerDown,
+    onPointerMove,
+    onPointerUp: finish,
+    onPointerCancel: finish,
+  };
+}
+
+/** 把 fromId 移到 overId 的位置，返回新数组；找不到时返回 null。 */
+function moveItem<T>(list: T[], idOf: (x: T) => string, fromId: string, overId: string): T[] | null {
+  const ids = list.map(idOf);
+  const from = ids.indexOf(fromId);
+  const to = ids.indexOf(overId);
+  if (from < 0 || to < 0 || from === to) return null;
+  const next = list.slice();
+  const [moved] = next.splice(from, 1);
+  next.splice(to, 0, moved);
+  return next;
+}
+
 type Tab = "overview" | "accounts" | "trends" | "usage";
 
 export default function App() {
@@ -333,6 +418,8 @@ export default function App() {
               setSettingsAnchor(null);
               setSettingsOpen(true);
             }}
+            onChanged={setView}
+            notify={notify}
           />
         )}
 
@@ -426,6 +513,8 @@ function Overview({
   updateVersion,
   onOpenUpdate,
   onOpenCheckinSettings,
+  onChanged,
+  notify,
 }: {
   view: StateView;
   busy: string | null;
@@ -444,6 +533,10 @@ function Overview({
   onOpenUpdate: () => void;
   /** 打开设置并落在「签到与通知」分区（各平台签到时间在同一处） */
   onOpenCheckinSettings: () => void;
+  /** 排序保存后更新整个 StateView */
+  onChanged: (v: StateView) => void;
+  /** 操作反馈提示 */
+  notify: (t: string, k?: "ok" | "warn") => void;
 }) {
   const enabled = view.accounts.filter((a) => a.enabled);
   const done = enabled.filter((a) => a.checked_in_today === true).length;
@@ -484,6 +577,31 @@ function Overview({
   // null 表示没开弹窗；vendor 为 null 时看全部平台。弹窗只放曲线，
   // 月度统计/年度统计在左侧「统计」页（`onOpenTrends`）。
   const [modalScope, setModalScope] = useState<{ vendor: string | null; display: string } | null>(null);
+
+  // 总览页拖拽排序：按住手柄拖动，松手后提交顺序。
+  const ovDrag = useReorderDrag(async (d) => {
+    if (d.kind === "platform") {
+      const next = moveItem(view.platforms.map((p) => p.vendor), (v) => v, d.fromId, d.overId!);
+      if (!next) return;
+      try {
+        onChanged(await api.setPlatformOrder(next));
+        notify("已更新平台顺序");
+      } catch (err) {
+        notify(String(err), "warn");
+      }
+    } else {
+      const group = groups.find((g) => g.vendor === d.vendor);
+      if (!group) return;
+      const next = moveItem(group.accounts.map((a) => a.id), (id) => id, d.fromId, d.overId!);
+      if (!next) return;
+      try {
+        onChanged(await api.setAccountOrder(d.vendor, next));
+        notify("已更新账号顺序");
+      } catch (err) {
+        notify(String(err), "warn");
+      }
+    }
+  });
 
   return (
     <>
@@ -619,9 +737,31 @@ function Overview({
         </div>
       ) : (
         <div className="panels">
-          {groups.map((g) => (
-            <section className="panel" key={g.vendor}>
+          {groups.map((g) => {
+            const platformDragging =
+              ovDrag.drag?.kind === "platform" && ovDrag.drag.fromId === g.vendor;
+            const platformDragOver =
+              ovDrag.drag?.kind === "platform" && ovDrag.drag.overId === g.vendor;
+            return (
+            <section
+              className={`panel ${platformDragging ? "dragging" : ""} ${platformDragOver ? "drag-over" : ""}`}
+              key={g.vendor}
+              data-drag-platform={view.mode !== "remote" ? g.vendor : undefined}
+            >
               <div className="phead">
+                {view.mode !== "remote" && (
+                  <button
+                    className="drag-handle"
+                    title="按住拖动以调整平台顺序"
+                    aria-label={`按住拖动以调整 ${g.display} 的平台顺序`}
+                    onPointerDown={(e) => ovDrag.onPointerDown(e, { kind: "platform", fromId: g.vendor })}
+                    onPointerMove={ovDrag.onPointerMove}
+                    onPointerUp={ovDrag.onPointerUp}
+                    onPointerCancel={ovDrag.onPointerCancel}
+                  >
+                    ⋮⋮
+                  </button>
+                )}
                 <VendorIcon vendor={g.vendor} size={20} />
                 <span className="pname">{g.display}</span>
                 {!g.verified && <span className="tag tag-muted">端点待实测</span>}
@@ -653,8 +793,33 @@ function Overview({
               {g.accounts.map((a) => {
                 const st = statusOf(a);
                 const working = busy === `checkin-${a.id}` || busy === `travel-${a.id}`;
+                const acctDragging =
+                  ovDrag.drag?.kind === "account" && ovDrag.drag.fromId === a.id;
+                const acctDragOver =
+                  ovDrag.drag?.kind === "account" && ovDrag.drag.overId === a.id;
                 return (
-                  <div className="arow" key={a.id}>
+                  <div
+                    className={`arow ${view.mode === "remote" ? "no-handle" : ""} ${acctDragging ? "dragging" : ""} ${acctDragOver ? "drag-over" : ""}`}
+                    key={a.id}
+                    data-drag-account={view.mode !== "remote" ? a.id : undefined}
+                    data-vendor={g.vendor}
+                    data-account-id={a.id}
+                  >
+                    {view.mode !== "remote" && (
+                      <button
+                        className="drag-handle"
+                        title="按住拖动以调整账号顺序"
+                        aria-label={`按住拖动以调整 ${a.label} 的账号顺序`}
+                        onPointerDown={(e) =>
+                          ovDrag.onPointerDown(e, { kind: "account", vendor: g.vendor, fromId: a.id })
+                        }
+                        onPointerMove={ovDrag.onPointerMove}
+                        onPointerUp={ovDrag.onPointerUp}
+                        onPointerCancel={ovDrag.onPointerCancel}
+                      >
+                        ⋮⋮
+                      </button>
+                    )}
                     <button
                       className="acell acell-btn"
                       onClick={() => onOpenUsage(a.id)}
@@ -729,7 +894,8 @@ function Overview({
                 );
               })}
             </section>
-          ))}
+            );
+          })}
         </div>
       )}
 
@@ -1034,6 +1200,32 @@ function AccountsPage({
     });
   }, [view.accounts, view.platforms]);
 
+  // 账号页拖拽排序状态
+  // 账号页拖拽排序：按住手柄拖动，松手后提交顺序。
+  const pageDrag = useReorderDrag(async (d) => {
+    if (d.kind === "platform") {
+      const next = moveItem(view.platforms.map((p) => p.vendor), (v) => v, d.fromId, d.overId!);
+      if (!next) return;
+      try {
+        onChanged(await api.setPlatformOrder(next));
+        notify("已更新平台顺序");
+      } catch (err) {
+        notify(String(err), "warn");
+      }
+    } else {
+      const group = groups.find((g) => g.vendor === d.vendor);
+      if (!group) return;
+      const next = moveItem(group.accounts.map((a) => a.id), (id) => id, d.fromId, d.overId!);
+      if (!next) return;
+      try {
+        onChanged(await api.setAccountOrder(d.vendor, next));
+        notify("已更新账号顺序");
+      } catch (err) {
+        notify(String(err), "warn");
+      }
+    }
+  });
+
   const saveName = async (a: AccountView, raw: string) => {
     setEditingId(null);
     const next = raw.trim();
@@ -1086,16 +1278,64 @@ function AccountsPage({
               <p className="panel-empty">还没有账号。右侧导入第一个。</p>
             </section>
           ) : (
-            groups.map((g) => (
-              <section className="panel" key={g.vendor}>
+            groups.map((g) => {
+              const platformDragging =
+                pageDrag.drag?.kind === "platform" && pageDrag.drag.fromId === g.vendor;
+              const platformDragOver =
+                pageDrag.drag?.kind === "platform" && pageDrag.drag.overId === g.vendor;
+              return (
+              <section
+                className={`panel ${platformDragging ? "dragging" : ""} ${platformDragOver ? "drag-over" : ""}`}
+                key={g.vendor}
+                data-drag-platform={view.mode !== "remote" ? g.vendor : undefined}
+              >
                 <div className="phead">
+                  {view.mode !== "remote" && (
+                    <button
+                      className="drag-handle"
+                      title="按住拖动以调整平台顺序"
+                      aria-label={`按住拖动以调整 ${g.display} 的平台顺序`}
+                      onPointerDown={(e) => pageDrag.onPointerDown(e, { kind: "platform", fromId: g.vendor })}
+                      onPointerMove={pageDrag.onPointerMove}
+                      onPointerUp={pageDrag.onPointerUp}
+                      onPointerCancel={pageDrag.onPointerCancel}
+                    >
+                      ⋮⋮
+                    </button>
+                  )}
                   <VendorIcon vendor={g.vendor} size={20} />
                   <span className="pname">{g.display}</span>
                   <span className="psub">{g.accounts.length} 账号</span>
                 </div>
                 <ul className="acct-list">
-                  {g.accounts.map((a) => (
-                    <li key={a.id} className="acct-row">
+                  {g.accounts.map((a) => {
+                    const acctDragging =
+                      pageDrag.drag?.kind === "account" && pageDrag.drag.fromId === a.id;
+                    const acctDragOver =
+                      pageDrag.drag?.kind === "account" && pageDrag.drag.overId === a.id;
+                    return (
+                    <li
+                      key={a.id}
+                      className={`acct-row ${acctDragging ? "dragging" : ""} ${acctDragOver ? "drag-over" : ""}`}
+                      data-drag-account={view.mode !== "remote" ? a.id : undefined}
+                      data-vendor={g.vendor}
+                      data-account-id={a.id}
+                    >
+                      {view.mode !== "remote" && (
+                        <button
+                          className="drag-handle"
+                          title="按住拖动以调整账号顺序"
+                          aria-label={`按住拖动以调整 ${a.label} 的账号顺序`}
+                          onPointerDown={(e) =>
+                            pageDrag.onPointerDown(e, { kind: "account", vendor: g.vendor, fromId: a.id })
+                          }
+                          onPointerMove={pageDrag.onPointerMove}
+                          onPointerUp={pageDrag.onPointerUp}
+                          onPointerCancel={pageDrag.onPointerCancel}
+                        >
+                          ⋮⋮
+                        </button>
+                      )}
                       <div className="acct-main">
                         <div className="acct-title">
                           {editingId === a.id ? (
@@ -1164,10 +1404,12 @@ function AccountsPage({
                         <IconTrash />
                       </button>
                     </li>
-                  ))}
+                    );
+                  })}
                 </ul>
               </section>
-            ))
+              );
+            })
           )}
         </div>
 

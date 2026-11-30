@@ -17,7 +17,6 @@ import {
   useUsage,
 } from "./UsageList";
 import type { UsageRange } from "./UsageList";
-import { VendorIcon } from "./VendorIcon";
 
 const LAST_ACCOUNT_KEY = "ph.usage.last-account";
 
@@ -44,6 +43,23 @@ export function UsageScreen({
       .sort((a, b) => (rank.get(a.vendor) ?? 99) - (rank.get(b.vendor) ?? 99));
   }, [view.accounts, view.platforms]);
 
+  // 按平台分组，为「先选平台再选账号」提供数据源。
+  const groups = useMemo(() => {
+    const map = new Map<string, typeof accounts>();
+    for (const a of accounts) {
+      const list = map.get(a.vendor);
+      if (list) list.push(a);
+      else map.set(a.vendor, [a]);
+    }
+    const order = view.platforms.map((p) => p.vendor);
+    const keys = [...order.filter((v) => map.has(v)), ...[...map.keys()].filter((v) => !order.includes(v))];
+    return keys.map((v) => ({
+      vendor: v,
+      display: view.platforms.find((p) => p.vendor === v)?.display ?? map.get(v)![0].vendor_display,
+      accounts: map.get(v)!,
+    }));
+  }, [accounts, view.platforms]);
+
   // 切出页面再回来时保持上次查看的账号，而不是回到第一个。
   const [accountId, setAccountId] = useState<string | null>(() => {
     if (initialAccountId && accounts.some((a) => a.id === initialAccountId)) {
@@ -52,6 +68,16 @@ export function UsageScreen({
     const saved = localStorage.getItem(LAST_ACCOUNT_KEY);
     if (saved && accounts.some((a) => a.id === saved)) return saved;
     return accounts[0]?.id ?? null;
+  });
+
+  // 平台选择：从当前 accountId 推断，或取第一个平台。
+  const [platformId, setPlatformId] = useState<string | null>(() => {
+    if (initialAccountId) {
+      const a = view.accounts.find((x) => x.id === initialAccountId);
+      if (a) return a.vendor;
+    }
+    if (accounts[0]) return accounts[0].vendor;
+    return groups[0]?.vendor ?? null;
   });
   const [range, setRange] = useState<UsageRange>(() => presetRange("7"));
   const [page, setPage] = useState(1);
@@ -64,19 +90,45 @@ export function UsageScreen({
     setPage(1);
   }, [accounts, accountId]);
 
+  // 从总览页/账号页跳进来时，自动切到指定账号，并同步 platformId。
   useEffect(() => {
-    if (initialAccountId && accounts.some((a) => a.id === initialAccountId)) {
-      setAccountId(initialAccountId);
-      localStorage.setItem(LAST_ACCOUNT_KEY, initialAccountId);
-      setPage(1);
-    }
-  }, [initialAccountId, accounts]);
+    if (!initialAccountId) return;
+    const a = view.accounts.find((x) => x.id === initialAccountId);
+    if (!a) return;
+    // 同时同步两个 state，避免中间帧两个 select 不同步
+    setPlatformId(a.vendor);
+    setAccountId(a.id);
+    localStorage.setItem(LAST_ACCOUNT_KEY, a.id);
+    setPage(1);
+  }, [initialAccountId, view.accounts]);
 
+  // 选平台 → 立刻同步切到该平台的第一个账号（同一次 batch，没有中间帧）
+  const selectPlatform = (vendor: string) => {
+    setPlatformId(vendor);
+    const first = accounts.find((a) => a.vendor === vendor);
+    if (first) {
+      setAccountId(first.id);
+      localStorage.setItem(LAST_ACCOUNT_KEY, first.id);
+    } else {
+      setAccountId(null);
+    }
+    setPage(1);
+  };
+
+  // 选账号 → 确保 platformId 也同步（用户直接用键盘 tab 到账号 select 也能对齐）
   const selectAccount = (id: string) => {
+    const a = accounts.find((x) => x.id === id);
+    if (a && a.vendor !== platformId) setPlatformId(a.vendor);
     setAccountId(id);
     localStorage.setItem(LAST_ACCOUNT_KEY, id);
     setPage(1);
   };
+
+  // 当前平台下的账号，用于第二个 select 的选项。
+  const platformAccounts = useMemo(
+    () => groups.find((g) => g.vendor === platformId)?.accounts ?? [],
+    [groups, platformId],
+  );
 
   const account = accounts.find((a) => a.id === accountId) ?? null;
   const { data, items, loading, error, refreshing, reload } = useUsage(
@@ -135,15 +187,29 @@ export function UsageScreen({
         <>
           <div className="usage-picker">
             <div className="field">
+              <label>平台</label>
+              <select
+                className="select usage-select"
+                value={platformId ?? ""}
+                onChange={(e) => selectPlatform(e.target.value)}
+              >
+                {groups.map((g) => (
+                  <option key={g.vendor} value={g.vendor}>
+                    {g.display}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="field">
               <label>账号</label>
               <select
                 className="select usage-select"
                 value={accountId ?? ""}
                 onChange={(e) => selectAccount(e.target.value)}
               >
-                {accounts.map((a) => (
+                {platformAccounts.map((a) => (
                   <option key={a.id} value={a.id}>
-                    {a.vendor_display} · {a.label}
+                    {a.label}
                   </option>
                 ))}
               </select>
@@ -152,12 +218,6 @@ export function UsageScreen({
               <label>时间范围</label>
               <UsageRangeBar range={range} onChange={changeRange} />
             </div>
-            {account && (
-              <div className="usage-picker-account">
-                <VendorIcon vendor={account.vendor} size={18} />
-                <span>{account.vendor_display}</span>
-              </div>
-            )}
           </div>
 
           {error && <p className="hint warn">{error}</p>}

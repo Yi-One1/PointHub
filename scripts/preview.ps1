@@ -16,6 +16,9 @@ param(
     [switch]$CloneData,
     # Explicit source folder for -CloneData (defaults to the installed app).
     [string]$DataDir,
+    # Throw away the reused preview clone and copy the installed data again.
+    # Use when you want the preview to mirror the installed build's current data.
+    [switch]$Refresh,
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$AppArgs
 )
@@ -128,32 +131,46 @@ Write-Host "Starting PointHub (close this window to quit)..." -ForegroundColor G
 # Do not create the data folder here: after the user moves the data directory away,
 # recreating it would make the old location look like it was not cleaned up.
 if ($CloneData -or $DataDir) {
-    $source = $DataDir
-    if (-not $source) { $source = Resolve-InstalledData }
-    if (-not $source) {
-        throw "No installed copy found in the registry. Pass -DataDir <installed data folder>."
-    }
-    if (-not (Test-Path $source)) { throw "Data folder does not exist: $source" }
-    $source = (Resolve-Path $source).Path
-
-    # Clone root lives under %TEMP%, so neither dist\data (preview history) nor
-    # the installed folder is written to. Re-cloning drops user edits on purpose:
-    # the point is to reproduce what the installed build sees right now.
-    $cloneRoot = Join-Path $env:TEMP "pointhub-preview"
+    # Clone root lives under dist\preview-clone inside the project, so neither
+    # dist\data (preview history) nor the installed folder is written to, and
+    # no C-drive temp is ever created.
+    #
+    # The clone is created once and then reused, so changes made in the preview
+    # (ordering, settings, history) survive the next launch instead of being
+    # wiped by a fresh copy. Pass -Refresh to drop it and re-clone the installed
+    # data when you want to mirror the installed build again.
+    $cloneRoot = Join-Path $root "dist\preview-clone"
     $cloneDataDir = Join-Path $cloneRoot "data"
     $pointerDir = Join-Path $cloneRoot "pointer"
-    Write-Host ""
-    Write-Host "[3/3] cloning data from $source" -ForegroundColor Cyan
-    if (Test-Path $cloneRoot) { Remove-Item $cloneRoot -Recurse -Force -ErrorAction SilentlyContinue }
-    New-Item -ItemType Directory -Force -Path $cloneDataDir | Out-Null
-    New-Item -ItemType Directory -Force -Path $pointerDir | Out-Null
-    Copy-Item (Join-Path $source "*") $cloneDataDir -Recurse -Force -ErrorAction SilentlyContinue
-    if (-not (Test-Path (Join-Path $cloneDataDir "accounts.json"))) {
-        throw "Clone incomplete: accounts.json missing under $cloneDataDir"
+    $complete = Test-Path (Join-Path $cloneDataDir "accounts.json")
+    $reuse = (-not $Refresh) -and $complete
+
+    if ($reuse) {
+        Write-Host ""
+        Write-Host "[3/3] reusing existing preview data at $cloneDataDir" -ForegroundColor Cyan
+        Write-Host "      changes are kept; run with -Refresh to re-clone the installed data" -ForegroundColor DarkGray
+    } else {
+        $source = $DataDir
+        if (-not $source) { $source = Resolve-InstalledData }
+        if (-not $source) {
+            throw "No installed copy found in the registry. Pass -DataDir <installed data folder>."
+        }
+        if (-not (Test-Path $source)) { throw "Data folder does not exist: $source" }
+        $source = (Resolve-Path $source).Path
+
+        Write-Host ""
+        Write-Host "[3/3] cloning data from $source" -ForegroundColor Cyan
+        if (Test-Path $cloneRoot) { Remove-Item $cloneRoot -Recurse -Force -ErrorAction SilentlyContinue }
+        New-Item -ItemType Directory -Force -Path $cloneDataDir | Out-Null
+        New-Item -ItemType Directory -Force -Path $pointerDir | Out-Null
+        Copy-Item (Join-Path $source "*") $cloneDataDir -Recurse -Force -ErrorAction SilentlyContinue
+        if (-not (Test-Path (Join-Path $cloneDataDir "accounts.json"))) {
+            throw "Clone incomplete: accounts.json missing under $cloneDataDir"
+        }
+        Write-Host "      clone at $cloneDataDir (source left untouched)" -ForegroundColor DarkGray
     }
     $env:POINTHUB_POINTER_DIR = $pointerDir
     $env:POINTHUB_DEFAULT_DATA_DIR = $cloneDataDir
-    Write-Host "      clone at $cloneDataDir (source left untouched)" -ForegroundColor DarkGray
 } else {
     $env:POINTHUB_POINTER_DIR = Join-Path $root "dist"
     $env:POINTHUB_DEFAULT_DATA_DIR = Join-Path $root "dist\data"

@@ -196,7 +196,19 @@ export function StatsChart({
   const byPos = (a: { i: number; y: number }, b: { i: number; y: number }) => a.i - b.i || a.y - b.y;
   const ordered = rawLabels.slice().sort(byPos);
   const placed = stackLabels(ordered, 13, padT + 10, padT + innerH - 2);
-  const singleLabels = ordered.map((l, n) => ({ ...l, ly: placed[n].y }));
+  // 单点这一拨的几何只算一次：圆点的 cx/cy 与标签的 x/text-anchor 都从这里取。
+  // 标签再单独用点中心当文字起点，就会回到真机上「14◉◉25」那种接线错。
+  const singleMarks = ordered.map((l, n) => {
+    const cx = x(l.i);
+    return {
+      ...l,
+      cx,
+      cy: yOf(l.key)(l.v),
+      at: valueLabelAnchor(cx, measureText11(credits(l.v)), padL),
+      ly: placed[n].y,
+    };
+  });
+  const markOf = new Map(singleMarks.map((m) => [`${m.key}:${m.i}`, m]));
 
   // 横轴到底标几个：既守「最多 6 档」，也按可用宽度收（每个标签约 46px）。
   // 契约要求 ≤760px 时标签不超过 6 个：31 天那档会被进一步压到 4–5 个，
@@ -303,16 +315,18 @@ export function StatsChart({
           )}
 
           {shown.map((k) =>
-            segmentsOfKey(k).map(({ idx, raw, d }) => {
+            segmentsOfKey(k).map(({ idx, d }) => {
               if (d === "") {
-                // 只有一个点：画实心点（数值标签在下面单独排，避免互相压住）
+                // 只有一个点：画实心点。位置取自 singleMarks，与数值标签同一份布局。
+                const m = markOf.get(`${k}:${idx[0]}`);
+                if (!m) return null;
                 return (
                   <circle
                     key={`${k}-one-${idx[0]}`}
-                    cx={x(idx[0])}
-                    cy={yOf(k)(plot(raw[idx[0]]))}
+                    cx={m.cx}
+                    cy={m.cy}
                     r={3}
-                    fill={STATS_COLOR[k]}
+                    fill={STATS_COLOR[m.key]}
                   />
                 );
               }
@@ -330,23 +344,21 @@ export function StatsChart({
             }),
           )}
 
-          {singleLabels.map((l) => {
+          {singleMarks.map((m) => (
             // 标签不站在点那一列：真机上三条线的单点挤在同一个 x，
             // `14,325` 会被两个圆点盖住，读出来是 `14◉◉25`。
-            const at = valueLabelAnchor(x(l.i), measureText11(credits(l.v)), padL);
-            return (
-              <text
-                key={`${l.key}-val-${l.i}`}
-                className="stats-val"
-                x={at.x}
-                y={l.ly}
-                textAnchor={at.anchor}
-                fill={STATS_COLOR[l.key]}
-              >
-                {credits(l.v)}
-              </text>
-            );
-          })}
+            // x / text-anchor 直接取 singleMarks 里算好的 at，与圆点 cx 同源。
+            <text
+              key={`${m.key}-val-${m.i}`}
+              className="stats-val"
+              x={m.at.x}
+              y={m.ly}
+              textAnchor={m.at.anchor}
+              fill={STATS_COLOR[m.key]}
+            >
+              {credits(m.v)}
+            </text>
+          ))}
 
           {shown.map((k) =>
             points.map((p, i) => {

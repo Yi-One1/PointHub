@@ -103,7 +103,7 @@ test("单点段画实心点 + 数值，不用 smoothPath 的短横线", () => {
     /idx\.length === 1\s*\?\s*""\s*:/,
     "段长 1 时必须不给路径（空串），smoothPath 不被调用",
   );
-  assert.match(STATS, /\{singleLabels\.map\(\(l\) => \{/, "单点数值标签单独一拨排布");
+  assert.match(STATS, /\{singleMarks\.map\(\(m\) => \(/, "单点圆点与数值标签共用同一份布局");
   assert.match(STATS, /className="stats-val"/);
   assert.match(STATS, /r=\{3\}/, "单点画实心点（r=3）");
   // 防重叠的排布规则在 stats.stackLabels（行为断言见 stats.test.mjs）；
@@ -115,6 +115,36 @@ test("单点段画实心点 + 数值，不用 smoothPath 的短横线", () => {
   assert.match(STATS, /if \(singles\[k\]\?\.has\(i\)\) return null;/);
   // 短横线那段逻辑仍然只在 TrendChart 里（总览卡片继续用）
   assert.ok(!STATS.includes("pts.length === 1"), "统计页不该复制 smoothPath 的单点逻辑");
+});
+
+test("单点标签与圆点取自同一次布局：x 与 cx 同源，不是各算一遍", () => {
+  // 真机缺陷的根因是接线：标签 x 用了点中心 cx，而不是布局算出的左边界。
+  // 两个纯函数彼此自洽挡不住这种错，所以这里守「两处消费同一个布局结果」。
+  assert.match(
+    STATS,
+    /const singleMarks = ordered\.map\(\(l, n\) => \{\s*const cx = x\(l\.i\);[\s\S]{0,220}?valueLabelAnchor\(cx,/,
+    "标签锚点必须由点中心 cx 一次算出",
+  );
+  assert.match(
+    STATS,
+    /const markOf = new Map\(singleMarks\.map\(/,
+    "圆点要按 key+下标取同一份布局",
+  );
+  assert.match(
+    STATS,
+    /<circle[\s\S]{0,160}?cx=\{m\.cx\}[\s\S]{0,80}?cy=\{m\.cy\}/,
+    "单点圆点的 cx/cy 必须来自 singleMarks",
+  );
+  assert.match(
+    STATS,
+    /className="stats-val"[\s\S]{0,80}?x=\{m\.at\.x\}[\s\S]{0,60}?y=\{m\.ly\}[\s\S]{0,60}?textAnchor=\{m\.at\.anchor\}/,
+    "标签的 x / text-anchor 必须来自 valueLabelAnchor 的返回",
+  );
+  assert.ok(!STATS.includes("x={x(l.i)}"), "标签不得直接拿点中心当文字起点");
+  assert.ok(
+    !/className="stats-val"[\s\S]{0,200}?textAnchor="middle"/.test(STATS),
+    "单点标签不得居中压点",
+  );
 });
 
 test("双轴：总额走左轴、新增消耗共用右轴，隐藏的线不撑轴", () => {

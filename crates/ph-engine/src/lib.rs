@@ -7517,6 +7517,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir0);
     }
 
+    /// 契约 §6：未来月占位点的 `date` 必须是真实日期（月末）。前端靠
+    /// `date > today` 判断「未来月份」，查询年份不是当年时这条闸门同样成立。
+    #[test]
+    fn credit_future_placeholders_carry_real_month_end_dates() {
+        let (dir, e, _) = stats_engine("v2-future-dates", &[]);
+
+        // 月度：整月在将来 → 定长 28 点，逐点精确到日（2100 不是闰年）。
+        let feb = e.credit_points_days(&all_scope(), 2100, 2);
+        assert_eq!(feb.points.len(), 28);
+        for day in 1..=28u32 {
+            assert_eq!(
+                feb.points[day as usize - 1].date,
+                format!("2100-02-{day:02}"),
+                "{day} 日的占位点日期必须是真实日期"
+            );
+        }
+
+        // 年度：固定 12 点，取值日是各月月末。
+        let year = e.credit_points_months(&all_scope(), 2100);
+        assert_eq!(year.points.len(), 12);
+        for month in 1..=12u32 {
+            assert_eq!(
+                year.points[month as usize - 1].date,
+                month_last(2100, month).format("%Y-%m-%d").to_string(),
+                "{month} 月的占位点必须带真实月末日期，否则前端判不出未来月"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     // ------------------------------------------- 性能探针（默认忽略，不进 CI）
     //
     // 只为核对契约 §8 的耗时预算，**不碰生产路径**（没有插桩，只是调公开 API）：

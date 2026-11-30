@@ -544,6 +544,25 @@ test("不变量：单点标签的矩形与所有圆点在 2D 上都不相交", (
   });
 });
 
+test("不变量（start 分支）：翻到点右侧时矩形朝右，方向反了会误判", () => {
+  // 第一个横轴位置左边放不下整段文字，valueLabelAnchor 会翻到右侧。
+  // 此时文字矩形是 [x, x+w]，不是 [x-w, x]——方向写反，判定结果就会反过来。
+  const padL = 40;
+  const CX = padL + 2; // 第一个横轴位置
+  const R = 3;
+  const w = 52;
+  const dy = 737;
+  const at = valueLabelAnchor(CX, w, padL, 7);
+  assert.equal(at.anchor, "start");
+
+  const box = { l: at.x, r: at.x + w, t: dy - 9, b: dy + 2 };
+  const hit = (l, r) => r > CX - R && l < CX + R && box.b > dy - R && box.t < dy + R;
+  assert.ok(!hit(box.l, box.r), `start 标签压到了本列圆点：${JSON.stringify(box)}`);
+
+  // 反证：仍按 end 的方向建矩形就会相交——方向不是可选项。
+  assert.ok(hit(at.x - w, at.x), "方向反了会误判，说明这条断言真的在管方向");
+});
+
 test("悬停卡几何：贴左 / 居中 / 贴右都不出绘图区，且卡宽不超可用宽度", () => {
   // 真机形态：11 月的点贴着右边，悬停卡如果还按「游标 + 12」往右铺就直接出界。
   const pad = 18;

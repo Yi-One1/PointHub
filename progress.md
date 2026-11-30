@@ -22,7 +22,7 @@
 - **年度图纵轴从 0 起**；只有一个月有数据时画实心点并标数值；悬停卡几何统一走 `tipLayout`。
 - **测试基建**：图标断言自动探测带 Pillow 的解释器（`POINTHUB_PYTHON` 可覆盖），
   源图缺失时跳过而非失败；新增 GitHub Actions（push / PR 跑 Rust 与前端核心测试）。
-- **契约**：`docs/design/stats-redesign.md`（121 行），前后端唯一契约与逐条裁决记录。
+- **契约**：`docs/design/stats-redesign.md`（127 行），前后端唯一契约与逐条裁决记录。
 
 ### 0.19.0（2026-11-30）
 

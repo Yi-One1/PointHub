@@ -67,11 +67,12 @@ test("「趋势」这个说法在两处用户可见位置都换掉（菜单 / �
 test("统计页有「月度统计」与「年度统计」两个区块，各取各的数据", () => {
   assert.ok(TRENDS.includes("月度统计"));
   assert.ok(TRENDS.includes("年度统计"));
-  assert.match(TRENDS, /\.creditDays\(scope,/, "本月每日走 creditDays");
-  assert.match(TRENDS, /\.creditYearMonths\(scope, year\)/, "本年度走 creditYearMonths");
-  // 两条曲线都走共用映射（唯一口径在 TrendChart.toTrendPoints）
-  assert.ok(TRENDS.includes("dayTrendPoints(days)"));
-  assert.ok(TRENDS.includes("monthTrendPoints(months)"));
+  // 新版命令：作用域结构体整体传参，月度带 year/month、年度只带 year
+  assert.match(TRENDS, /\.creditScopeDays\(scopeObj,/, "本月每日走 credit_scope_days");
+  assert.match(TRENDS, /\.creditScopeMonths\(scopeObj, year\)/, "本年度走 credit_scope_months");
+  // 两条曲线都走共用映射（唯一口径在 stats.toStatsPoints，null 原样保留）
+  assert.ok(TRENDS.includes("toStatsPoints(days.points, false)"));
+  assert.ok(TRENDS.includes("toStatsPoints(months.points, true)"));
   // 年度图必须是 12 个点：接口固定返回 12 条，标签用 1月…12月
   assert.ok(CHART.includes("`${Number(m.month.slice(5))}月`"));
   // 没数据的月/年给空状态，不画空白坐标轴
@@ -101,12 +102,16 @@ test("远程模式配对成功时把用户从趋势页送回总览（不留白�
 });
 
 test("月份/年份切换器：不越过今天，越界时按钮 disabled", () => {
-  assert.ok(TRENDS.includes('aria-label="上一个月"'));
-  assert.ok(TRENDS.includes('aria-label="下一个月"'));
-  assert.ok(TRENDS.includes('aria-label="上一年"'));
-  assert.ok(TRENDS.includes('aria-label="下一年"'));
-  assert.ok(TRENDS.includes("disabled={!canNextMonth}"), "已到当前月时「下一个」应禁用");
-  assert.ok(TRENDS.includes("disabled={!canNextYear}"), "已到今年时「下一年」应禁用");
+  // 文案仍是四条 aria-label，只是改由 PeriodNav 的 prevAria/nextAria 传进去
+  // （两处共用同一个切换器，避免两份复制粘贴的按钮）。
+  for (const t of ['"上一个月"', '"下一个月"', '"上一年"', '"下一年"']) {
+    assert.ok(TRENDS.includes(t), `缺少切换器文案 ${t}`);
+  }
+  assert.match(TRENDS, /aria-label=\{prevAria\}/);
+  assert.match(TRENDS, /aria-label=\{nextAria\}/);
+  assert.ok(TRENDS.includes("canNext={canNextMonth}"), "已到当前月时「下一个」应禁用");
+  assert.ok(TRENDS.includes("canNext={canNextYear}"), "已到今年时「下一年」应禁用");
+  assert.match(TRENDS, /disabled=\{!canNext\}/, "禁用态要真的落到按钮上");
   assert.match(TRENDS, /const atCurMonth = cursor\.year === curYear && cursor\.month === curMonth;/);
   // stepMonth/stepYear 自己也要兜底，不能只靠按钮 disabled
   assert.match(TRENDS, /nextYear > curYear \|\| \(nextYear === curYear && nextMonth > curMonth\)/);
@@ -174,7 +179,6 @@ test("统计起点：首次官方积分变化；起点后三条线同时存在",
   assert.ok(ENGINE.includes("pub fn first_flow_date("));
   assert.ok(COMMANDS.includes("pub async fn credit_first_change("));
   assert.ok(API.includes('"credit_first_change"'));
-  assert.ok(TRENDS.includes("creditFirstChange(scope)"));
   // 命令必须在 Tauri 里注册，否则前端调用会直接报错。
   const LIB = readFileSync(
     path.join(UI_DIR, "..", "src-tauri", "src", "lib.rs"),
@@ -182,18 +186,30 @@ test("统计起点：首次官方积分变化；起点后三条线同时存在",
   );
   assert.ok(LIB.includes("commands::credit_first_change"));
 
-  // 坐标系固定完整：月 1 号到月末、年 1–12 月；区间外由 maskTrend 置空。
-  assert.ok(TRENDS.includes("span = daysInMonth(cursor.year, cursor.month)"));
-  assert.ok(TRENDS.includes("setDays(rows.slice(0, span))"), "月度取整月数据");
-  assert.ok(TRENDS.includes("setMonths(rows)"), "年度取完整 12 个月，不裁剪");
-  assert.ok(TRENDS.includes("monthEndIdx = year === curYear ? curMonth : 12"));
-  assert.ok(TRENDS.includes("maskTrend(fillTrend(dayTrendPoints(days)), dayStart, dayEnd)"));
+  // 新版不再单独查一次「首次变化」：`CreditSeries.first_flow` 已经带回来了，
+  // 多打一次命令就多一个可能对不上的口径。两类空状态都靠它：
+  // 整图没有官方明细 → 提示去刷新；该时段没数据 → 换个月/年。
+  assert.ok(TRENDS.includes("days.first_flow === null"));
+  assert.ok(TRENDS.includes("months.first_flow === null"));
+  assert.ok(TRENDS.includes("还没有官方明细数据，点刷新补拉"), "整图空状态要给下一步动作");
+  assert.ok(!TRENDS.includes("creditFirstChange("), "不得再发第二次请求取起点");
+
+  // 坐标系固定完整：月 1 号到月末、年 1–12 月，点数由后端保证（定长、不跳点），
+  // 前端不再用 maskTrend 前后裁、也不补 0。
   assert.ok(
-    TRENDS.includes("maskTrend(fillTrend(monthTrendPoints(months)), monthStartIdx, monthEndIdx)"),
+    TRENDS.includes("monthSpan = daysInMonth(cursor.year, cursor.month)"),
+    "月度时段边界要算出来（补拉事件与覆盖说明共用一份）",
   );
+  assert.ok(TRENDS.includes("setDays(series)"), "月度取整月数据");
+  assert.ok(TRENDS.includes("setMonths(series)"), "年度取完整 12 个月，不裁剪");
+  assert.ok(!TRENDS.includes("maskTrend("), "左边界空白由后端给，前端不再裁");
+  // 左边界造成的空白要有交代：时段早于 first_flow 时给一句「数据自 … 起」
+  assert.match(TRENDS, /coverageLine\(monthStart, monthEnd, days\.first_flow\)/);
+  assert.match(TRENDS, /coverageLine\(yearStart, yearEnd, months\.first_flow\)/);
+  assert.ok(TRENDS.includes('className="hint stats-coverage"'));
   assert.ok(CHART.includes("i >= from && i < to"));
 
-  // fillTrend 的数值口径：新增/消耗补 0，总额向前沿用/回填。
+  // fillTrend 的数值口径：新增/消耗补 0，总额向前沿用/回填（总览卡片仍在用）。
   const start = CHART.indexOf("export function fillTrend");
   assert.ok(start >= 0, "fillTrend 必须存在");
   const bodyStart = CHART.indexOf("{", start);
@@ -231,7 +247,6 @@ test("缺数据的口径只有一处：三张图共用 toTrendPoints", () => {
   // 三个调用点都不许再各写一份
   for (const [name, src] of [
     ["App.tsx 总览卡片", APP],
-    ["TrendsScreen 月度统计", TRENDS],
     ["TrendModal 曲线", MODAL],
   ]) {
     assert.ok(
@@ -243,6 +258,12 @@ test("缺数据的口径只有一处：三张图共用 toTrendPoints", () => {
       `${name} 里还留着局部的断线规则`
     );
   }
+  // 统计页换成新契约的映射（`CreditPoint` 已经带 null，不需要再判 known）
+  assert.ok(TRENDS.includes("toStatsPoints("), "统计页应调用 stats.toStatsPoints");
+  assert.ok(
+    !/total: d\.known > 0 \? d\.total : null/.test(TRENDS),
+    "统计页里还留着局部的断线规则"
+  );
 });
 
 test("后端按年取 12 个月：固定 12 条、空月占位、删掉旧口径", () => {
@@ -296,7 +317,12 @@ test("统计页「刷新」调用总览同一条刷新路径，完成后重读�
   assert.match(APP, /<TrendsScreen[\s\S]{0,200}?onRefresh=\{refresh\}/);
   assert.match(TRENDS, /onRefresh: \(\) => void \| Promise<void>;/);
   assert.match(TRENDS, /await onRefresh\(\)/);
-  assert.match(TRENDS, /loadFirstChange\(\);\s*loadDays\(true\);\s*loadMonths\(true\);/);
+  // 刷新会落新快照、补上明细 → 缓存整体作废，再静默重绘两张图（不闪空白）。
+  assert.match(
+    TRENDS,
+    /cache\.current\.clear\(\);\s*loadDays\(true\);\s*loadMonths\(true\);/,
+    "刷新后必须先作废缓存再静默重绘",
+  );
   // 刷新期间禁用按钮，防连点叠请求。
   assert.match(TRENDS, /disabled=\{busy !== null\}/);
 });
@@ -381,10 +407,10 @@ test("网页登录成功后统计页立即重载，并作废旧每日汇总缓�
     /usage_backfill_at[\s\S]{0,120}retain\(\|k, _\| !k\.starts_with\(&prefix\)\)/,
   );
   assert.ok(ENGINE.includes("sync_usage_cache_from_official"));
-  // 前端：统计页监听网页登录事件，立即重载月度/年度两张图。
+  // 前端：统计页监听网页登录事件，先作废缓存再静默重载月度/年度两张图。
   assert.match(
     TRENDS,
-    /listen\("ph:\/\/web-login"[\s\S]{0,120}loadDays\(false\)[\s\S]{0,80}loadMonths\(false\)/,
+    /listen\("ph:\/\/web-login"[\s\S]{0,160}cache\.current\.clear\(\)[\s\S]{0,80}loadDays\(true\)[\s\S]{0,80}loadMonths\(true\)/,
   );
 });
 
@@ -405,10 +431,9 @@ test("曲线起点不能晚于第一个有数据的点（上个月的总额不�
   assert.equal(startIndex(5, Array(31).fill(true)), 0, "数据比首次变化更早时以数据为准");
   assert.equal(startIndex(0, october), 0, "起点已经是 1 号时不能再往前走");
 
-  // 月度、年度两张图都必须按这个口径取起点。
-  assert.match(TRENDS, /dayStart = startIndex\(dayStart, \(days \?\? \[\]\)\.map\(\(d\) => d\.known > 0\)\)/);
-  assert.match(
-    TRENDS,
-    /startIndex\(\s*monthStartIdxBase,\s*\(months \?\? \[\]\)\.map\(\(m\) => m\.days > 0\)/,
-  );
+  // 新版统计页不再自己算起点：左边界（回看窗口 + 该作用域首笔明细）由后端
+  // 一次算好，`date < left` 的点三线全 null，前端原样画即可。startIndex 保留在
+  // TrendChart 里，总览卡片将来若要按同样口径取起点可以直接用。
+  assert.ok(!TRENDS.includes("startIndex("), "统计页不该自己裁剪起点（口径在后端）");
+  assert.ok(TRENDS.includes("days.first_flow === null"), "整图空状态由信封的 first_flow 决定");
 });

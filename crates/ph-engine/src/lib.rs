@@ -125,6 +125,71 @@ const USAGE_ROWS_MAX: usize = 24;
 /// 统计页按需补拉的失败重试间隔：同账号同区间在这个时间内只试一次。
 const USAGE_BACKFILL_TTL: i64 = 300;
 
+// ------------------------------------------------- 统计页作用域序列（v2 §4–§6）
+//
+// 与旧的 `DayPoint` / `MonthPoint` 并存但互不相干：旧那套被总览卡片、
+// `TrendModal` 与手机端依赖，口径一律不动；新这套专供统计页重做。
+
+/// 统计图 `total` 能回看的最长天数（约两年，够「去年 1 月 → 今天」）。
+///
+/// 只限制余额（`total`）；`up`/`down` 不受它限制，只受明细缓存覆盖范围限制，
+/// 所以更早的年份允许「只有新增/消耗、没有积分线」。
+const MAX_LOOKBACK_DAYS: i64 = 731;
+
+/// 统计图的作用域：全部平台 / 单个平台 / 单个账号。
+///
+/// `account_id` 是全球唯一的 `Account.id`，只传它、不传 vendor+account 组合；
+/// 两者矛盾（账号不属于该平台）由命令层报错，这一层只按作用域过滤。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TrendScope {
+    pub vendor: Option<Vendor>,
+    pub account_id: Option<String>,
+}
+
+/// 统计图的一个点：月度图 = 一天，年度图 = 一月。
+///
+/// 不能复用 `DayPoint`：那个的 `total` 是 `f64`（`0` 与「未知」分不开）、
+/// `date` 只有 `MM-DD`（年度图跨年歧义）、也没有「含几个账号」的表达。
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
+pub struct CreditPoint {
+    /// 本地日期 `YYYY-MM-DD`；年度图取该月的取值日（月末 / 本月取今天）。
+    pub date: String,
+    /// 余额合计。`None` = 无锚点、超出回看窗口或该点没有采样——
+    /// 界面留空不连线，**不填 0**（`0` 是「真的没积分」）。
+    pub total: Option<f64>,
+    /// 参与 `total` 的账号数；`total` 为 `None` 时是 0。
+    pub accounts: usize,
+    /// 官方获得之和；`None` = 该点没有任何官方明细（倒推时按 0 算）。
+    pub up: Option<f64>,
+    /// 官方消耗之和（正数）；`None` 同上。
+    pub down: Option<f64>,
+    /// true = 参与合计的账号当天都有真实快照（且展示值就取自该快照）；
+    /// 任一账号是倒推值即 false（读数加 ≈）。
+    pub sampled: bool,
+}
+
+/// 统计图的整体信封。
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
+pub struct CreditSeries {
+    /// 作用域内账号总数，是「含 N/M 个账号」的分母。
+    pub accounts_total: usize,
+    /// 该作用域最早一笔官方明细；`None` = 整图空状态。
+    pub first_flow: Option<String>,
+    /// 升序、定长（月度 28–31，年度固定 12）、不跳点。
+    pub points: Vec<CreditPoint>,
+}
+
+/// `walk_scope` 的一次扫描结果。
+///
+/// 比契约里写的 `Vec<(NaiveDate, CreditPoint)>` 多带 `accounts_total` 与
+/// `first_flow`：这两个值必须读同一份明细缓存才算得出来，一起带出来才能守住
+/// 「一次请求只读两次文件」的上限（否则算 `first_flow` 要多读一次缓存）。
+struct ScopeWalk {
+    accounts_total: usize,
+    first_flow: Option<chrono::NaiveDate>,
+    days: Vec<(chrono::NaiveDate, CreditPoint)>,
+}
+
 /// 明细读取的持锁准备结果。
 ///
 /// 只读账号、凭据与缓存，不发网络请求；命令层拿到后立刻释放引擎锁，
@@ -171,6 +236,13 @@ pub struct BackfillAccountPlan {
     cred: Credential,
     /// 待补拉的日期区间（自然月切段）。
     chunks: Vec<(chrono::NaiveDate, chrono::NaiveDate)>,
+}
+
+impl BackfillAccountPlan {
+    /// 这份任务属于哪个账号（统计页按账号作用域补拉后要按它筛）。
+    pub fn account_id(&self) -> &str {
+        &self.account.id
+    }
 }
 
 pub struct BackfillAccountResult {
@@ -2420,6 +2492,28 @@ impl Engine {
         out
     }
 
+    /// 按作用域规划补拉：先复用 `plan_usage_backfill`，再按账号 `retain`。
+    ///
+    /// 账号作用域时先把 vendor 收敛到该账号的平台：否则会按「全部平台」规划，
+    /// 给不相干的账号也打上 5 分钟节流标记，另外几处补拉会被无辜挡掉。
+    pub fn plan_usage_backfill_for(
+        &mut self,
+        scope: &TrendScope,
+        from: chrono::NaiveDate,
+        to: chrono::NaiveDate,
+    ) -> Vec<BackfillAccountPlan> {
+        let vendor = match &scope.account_id {
+            // 账号作用域：没给平台就用该账号的平台，别按「全部平台」去规划。
+            Some(id) => scope.vendor.or_else(|| self.find(id).map(|a| a.vendor)),
+            None => scope.vendor,
+        };
+        let mut plans = self.plan_usage_backfill(vendor, from, to);
+        if let Some(id) = scope.account_id.as_deref() {
+            plans.retain(|p| p.account_id() == id);
+        }
+        plans
+    }
+
     /// 无锁阶段：账号间并发，账号内按段串行（令牌轮换是有状态的）。
     pub async fn fetch_backfill_batch(
         plans: &[BackfillAccountPlan],
@@ -3376,6 +3470,326 @@ impl Engine {
         out
     }
 
+    /// 统计页月度序列：该月逐日（本月到今天为止），`date` 带年份。
+    ///
+    /// 与旧的 `series` / `daily_series` 完全独立：`total` 是 `Option`
+    /// （拿不到就是没有，不填 0），并给出「参与合计的账号数」。
+    /// 未来月不报错，返回该月定长全 `None` 点。
+    pub fn credit_points_days(
+        &self,
+        scope: &TrendScope,
+        year: i32,
+        month: u32,
+    ) -> CreditSeries {
+        let today = chrono::Local::now().date_naive();
+        // 非法年月由命令层拦住，这里只保证不 panic。
+        let (Some(first), Some(last)) = (
+            chrono::NaiveDate::from_ymd_opt(year, month, 1),
+            month_last_day(year, month),
+        ) else {
+            return self.empty_credit_series(scope);
+        };
+        let to = last.min(today);
+        let ScopeWalk {
+            accounts_total,
+            first_flow,
+            days,
+        } = self.walk_scope(scope, first, to);
+
+        let points = if to < first {
+            // 整月在将来：照样给满 28–31 个空点，前端不用为未来月写特例。
+            let mut out = Vec::new();
+            let mut day = first;
+            while day <= last {
+                out.push(CreditPoint {
+                    date: fmt_day(day),
+                    ..Default::default()
+                });
+                day += chrono::Duration::days(1);
+            }
+            out
+        } else {
+            days.into_iter().map(|(_, p)| p).collect()
+        };
+
+        CreditSeries {
+            accounts_total,
+            first_flow: first_flow.map(fmt_day),
+            points,
+        }
+    }
+
+    /// 统计页年度序列：固定 12 个点（1–12 月），未来月占位不跳点。
+    ///
+    /// 取值日：已过月取月末、本月取今天、未来月取月末但三线全 `None`。
+    /// `up`/`down` 是该自然月**逐日之和**（与月度图同一份逐日值），
+    /// 不是「月末值 − 月初值」。
+    pub fn credit_points_months(&self, scope: &TrendScope, year: i32) -> CreditSeries {
+        use chrono::Datelike;
+
+        let today = chrono::Local::now().date_naive();
+        let Some(first) = chrono::NaiveDate::from_ymd_opt(year, 1, 1) else {
+            return self.empty_credit_series(scope);
+        };
+        let last = chrono::NaiveDate::from_ymd_opt(year, 12, 31).unwrap_or(first);
+        let to = last.min(today);
+        let ScopeWalk {
+            accounts_total,
+            first_flow,
+            days,
+        } = self.walk_scope(scope, first, to);
+
+        // 逐日 up/down 按自然月累加：和月度图取的是同一份逐日值，口径不可能不一致。
+        let mut month_up: [Option<f64>; 12] = [None; 12];
+        let mut month_down: [Option<f64>; 12] = [None; 12];
+        let mut by_day: std::collections::BTreeMap<chrono::NaiveDate, CreditPoint> =
+            std::collections::BTreeMap::new();
+        for (day, point) in days {
+            let slot = day.month() as usize - 1;
+            if let Some(up) = point.up {
+                *month_up[slot].get_or_insert(0.0) += up;
+            }
+            if let Some(down) = point.down {
+                *month_down[slot].get_or_insert(0.0) += down;
+            }
+            by_day.insert(day, point);
+        }
+
+        let mut points = Vec::with_capacity(12);
+        for month in 1..=12u32 {
+            let Some(end) = month_last_day(year, month) else {
+                continue;
+            };
+            let future = (year, month) > (today.year(), today.month());
+            let current = year == today.year() && month == today.month();
+            let value_date = if current { today } else { end };
+            let mut point = CreditPoint {
+                date: fmt_day(value_date),
+                ..Default::default()
+            };
+            if !future {
+                if let Some(found) = by_day.get(&value_date) {
+                    point.total = found.total;
+                    point.accounts = found.accounts;
+                    point.sampled = found.sampled;
+                }
+                point.up = month_up[month as usize - 1];
+                point.down = month_down[month as usize - 1];
+            }
+            points.push(point);
+        }
+
+        CreditSeries {
+            accounts_total,
+            first_flow: first_flow.map(fmt_day),
+            points,
+        }
+    }
+
+    /// 作用域内**当前仍纳管**的账号。删掉的账号不占历史合计。
+    fn scope_accounts<'a>(&'a self, scope: &TrendScope) -> Vec<&'a Account> {
+        self.accounts
+            .iter()
+            .filter(|a| match &scope.account_id {
+                Some(id) => a.id == *id && scope.vendor.is_none_or(|v| a.vendor == v),
+                None => scope.vendor.is_none_or(|v| a.vendor == v),
+            })
+            .collect()
+    }
+
+    /// 非法年月用的空信封：只保证 `accounts_total` 是对的。
+    fn empty_credit_series(&self, scope: &TrendScope) -> CreditSeries {
+        CreditSeries {
+            accounts_total: self.scope_accounts(scope).len(),
+            first_flow: None,
+            points: Vec::new(),
+        }
+    }
+
+    /// 一次扫描：作用域内每账号的余额曲线（锚点 + 逐日倒推）与每日官方明细。
+    ///
+    /// 月度/年度两个投影都只调它一次，所以两边口径不可能不一致。
+    /// 文件只读两次：`load_snapshots(20000)` 与 `load_usage_cache()`，
+    /// 日期循环里**不碰 store**。
+    fn walk_scope(
+        &self,
+        scope: &TrendScope,
+        from: chrono::NaiveDate,
+        to: chrono::NaiveDate,
+    ) -> ScopeWalk {
+        use std::collections::{BTreeMap, HashMap, HashSet};
+
+        let ids: Vec<&str> = self
+            .scope_accounts(scope)
+            .iter()
+            .map(|a| a.id.as_str())
+            .collect();
+        // 判成员用 HashSet：快照上限 20000 行，线性 find 会退化成 O(行 × 账号)。
+        let id_set: HashSet<&str> = ids.iter().copied().collect();
+
+        // 读一次明细，同时摊平成 (账号, 日期) 索引：
+        // 逐日循环里再拼日期串去查 BTreeMap，会变成 731×账号 次字符串分配 + 比较。
+        let usage = self.store.load_usage_cache().unwrap_or_default();
+        let mut flow: HashMap<(&str, chrono::NaiveDate), (f64, f64)> = HashMap::new();
+        let mut first_flow: Option<chrono::NaiveDate> = None;
+        for id in &ids {
+            let Some(days) = usage.days.get(*id) else {
+                continue;
+            };
+            for (key, day) in days {
+                let Ok(date) = chrono::NaiveDate::parse_from_str(key, "%Y-%m-%d") else {
+                    continue;
+                };
+                let gained = day.gained.max(0.0);
+                let spent = day.spent.max(0.0);
+                flow.insert((*id, date), (gained, spent));
+                // 与 `first_flow_date` 同口径：全 0 的条目不算流水。
+                if gained <= 0.0 && spent <= 0.0 {
+                    continue;
+                }
+                first_flow = Some(first_flow.map_or(date, |cur: chrono::NaiveDate| cur.min(date)));
+            }
+        }
+
+        // 读一次快照：每账号**最后一条有余额**的快照当锚点，同时留下每 (账号, 日)
+        // 当天最后一条实测余额——倒推要在实测命中的地方自我校正。
+        //
+        // 不用 `latest_by_account()`——最后一条快照的 `balance` 可能是 `None`，
+        // 那样会把有余额的账号误判成「无锚点」。
+        //
+        // 上限 20000 行：4000 行覆盖不了 731 天的逐日实测，自我校正会静默失效
+        // （这比慢更糟）。契约 §8 把 20000 定为硬上限，超出的丢弃。
+        let mut anchor: HashMap<&str, (f64, chrono::NaiveDate)> = HashMap::new();
+        let mut latest_at: HashMap<&str, i64> = HashMap::new();
+        // 哪些 (账号, 日) 真有采样：`sampled` 的依据。
+        let mut sampled: HashSet<(&str, chrono::NaiveDate)> = HashSet::new();
+        // (账号, 日) -> (时刻, 当天最后一条余额)。
+        let mut today_last: HashMap<(&str, chrono::NaiveDate), (i64, f64)> = HashMap::new();
+        for s in self.store.load_snapshots(20000).unwrap_or_default() {
+            let Some(id) = id_set.get(s.account_id.as_str()).copied() else {
+                continue;
+            };
+            let Some(balance) = s.balance else {
+                continue;
+            };
+            let Some(dt) = ph_core::schedule::local_from_epoch(s.captured_at) else {
+                continue;
+            };
+            let day = dt.date();
+            sampled.insert((id, day));
+            // 日内刷新多次取最后一条，否则自我校正会在同一天里抖一下。
+            let slot = today_last
+                .entry((id, day))
+                .or_insert((s.captured_at, balance));
+            if s.captured_at >= slot.0 {
+                *slot = (s.captured_at, balance);
+            }
+            // 文件顺序即时序；再用 captured_at 兜住乱序追加，等值时后写的赢。
+            if latest_at.get(id).is_some_and(|at| *at > s.captured_at) {
+                continue;
+            }
+            latest_at.insert(id, s.captured_at);
+            anchor.insert(id, (balance, day));
+        }
+        let real: HashMap<(&str, chrono::NaiveDate), f64> = today_last
+            .into_iter()
+            .map(|(key, (_, balance))| (key, balance))
+            .collect();
+
+        // 每账号余额曲线：锚点起逐日倒推，最多回看 MAX_LOOKBACK_DAYS 天。
+        let mut balances: HashMap<&str, BTreeMap<chrono::NaiveDate, f64>> = HashMap::new();
+        for id in &ids {
+            let Some((balance, anchor_day)) = anchor.get(*id).copied() else {
+                continue;
+            };
+            let reach = anchor_day - chrono::Duration::days(MAX_LOOKBACK_DAYS);
+            let left = match first_flow {
+                Some(ff) => reach.max(ff),
+                None => reach,
+            };
+            let mut curve: BTreeMap<chrono::NaiveDate, f64> = BTreeMap::new();
+            let mut value = balance;
+            let mut day = anchor_day;
+            curve.insert(day, value);
+            while day > left {
+                // 倒推的红线：减掉的是「第 day 天发生的变化」，得到前一天。
+                // balance(d-1) = balance(d) - net(d)；写成 net(d-1) 会整体错一天，
+                // 锚点当日流水被重复计入，图照样平滑但数字全偏。
+                let net = flow.get(&(*id, day)).map_or(0.0, |(g, s)| g - s);
+                value -= net;
+                day -= chrono::Duration::days(1);
+                // 自我校正：这一天有实测就直接取实测值并重设基准，漂移不跨快照累积。
+                // 否则「中间日有快照却展示倒推数」还会被标成实测，等于又编一次数。
+                if let Some(real_value) = real.get(&(*id, day)) {
+                    value = *real_value;
+                }
+                curve.insert(day, value);
+            }
+            balances.insert(id, curve);
+        }
+
+        let mut days = Vec::new();
+        if from <= to {
+            let mut day = from;
+            while day <= to {
+                let key = day.format("%Y-%m-%d").to_string();
+                // 左边界：首笔流水之前三线全空（不是「算成 0」）。
+                let blank = first_flow.is_some_and(|ff| day < ff);
+                let mut point = CreditPoint {
+                    date: key.clone(),
+                    ..Default::default()
+                };
+                if !blank {
+                    // 余额线：只算「那天有余额」的账号；没有锚点的账号不进来。
+                    let mut total = 0f64;
+                    let mut accounts = 0usize;
+                    let mut all_sampled = true;
+                    for id in &ids {
+                        let Some(value) = balances.get(*id).and_then(|c| c.get(&day)) else {
+                            continue;
+                        };
+                        total += *value;
+                        accounts += 1;
+                        if !sampled.contains(&(*id, day)) {
+                            all_sampled = false;
+                        }
+                    }
+                    if accounts > 0 {
+                        point.total = Some(total);
+                        point.accounts = accounts;
+                        // 只要有一个账号是倒推的，这个合计就不是实测值。
+                        point.sampled = all_sampled;
+                    }
+
+                    // 新增/消耗：只认官方每日明细；明细独立于余额，无锚点也照常计。
+                    let mut up = 0f64;
+                    let mut down = 0f64;
+                    let mut has_flow = false;
+                    for id in &ids {
+                        let Some((gained, spent)) = flow.get(&(*id, day)) else {
+                            continue;
+                        };
+                        up += gained;
+                        down += spent;
+                        has_flow = true;
+                    }
+                    if has_flow {
+                        point.up = Some(up);
+                        point.down = Some(down);
+                    }
+                }
+                days.push((day, point));
+                day += chrono::Duration::days(1);
+            }
+        }
+
+        ScopeWalk {
+            accounts_total: ids.len(),
+            first_flow,
+            days,
+        }
+    }
+
     /// 最近的活动流水（新的在前）。重复的「今天已签」不展示。
     pub fn recent_events(&self, limit: usize) -> Vec<ActivityEvent> {
         let limit = limit.max(1);
@@ -3732,6 +4146,27 @@ impl Engine {
             }
         }
     }
+}
+
+// --------------------------------------------------- 统计页作用域序列：辅助
+
+/// 某年某月的最后一天；非法年月返回 None。
+fn month_last_day(year: i32, month: u32) -> Option<chrono::NaiveDate> {
+    if !(1..=12).contains(&month) {
+        return None;
+    }
+    let (next_year, next_month) = if month == 12 {
+        (year + 1, 1)
+    } else {
+        (year, month + 1)
+    };
+    chrono::NaiveDate::from_ymd_opt(next_year, next_month, 1)
+        .map(|d| d - chrono::Duration::days(1))
+}
+
+/// 统计图用的日期串：带上年份，年度图跨年不会有歧义。
+fn fmt_day(day: chrono::NaiveDate) -> String {
+    day.format("%Y-%m-%d").to_string()
 }
 
 /// 两份额度的凭据是否持有**完全相同**的令牌。
@@ -6330,4 +6765,911 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    // --------------------------------- 统计页作用域序列（契约 stats-redesign §9）
+
+    use chrono::Datelike;
+
+    /// 上一自然月（跨年安全）：测试用它当「已经过去的整月」。
+    fn prev_month(today: chrono::NaiveDate) -> (i32, u32) {
+        if today.month() == 1 {
+            (today.year() - 1, 12)
+        } else {
+            (today.year(), today.month() - 1)
+        }
+    }
+
+    /// 某年某月最后一天（测试自己算一遍，不借用被测代码）。
+    fn month_last(year: i32, month: u32) -> chrono::NaiveDate {
+        let (ny, nm) = if month == 12 {
+            (year + 1, 1)
+        } else {
+            (year, month + 1)
+        };
+        chrono::NaiveDate::from_ymd_opt(ny, nm, 1).unwrap() - chrono::Duration::days(1)
+    }
+
+    fn dt(year: i32, month: u32, day: u32) -> chrono::NaiveDate {
+        chrono::NaiveDate::from_ymd_opt(year, month, day).unwrap()
+    }
+
+    fn all_scope() -> TrendScope {
+        TrendScope::default()
+    }
+
+    fn vendor_scope(vendor: Vendor) -> TrendScope {
+        TrendScope {
+            vendor: Some(vendor),
+            account_id: None,
+        }
+    }
+
+    fn account_scope(account: &Account) -> TrendScope {
+        TrendScope {
+            vendor: None,
+            account_id: Some(account.id.clone()),
+        }
+    }
+
+    /// 临时引擎 + 批量账号。
+    fn stats_engine(tag: &str, accounts: &[(Vendor, &str)]) -> (PathBuf, Engine, Vec<Account>) {
+        let dir = tmpdir(tag);
+        let mut e = Engine::open(Some(dir.clone())).unwrap();
+        let mut out = Vec::new();
+        for (vendor, label) in accounts {
+            let cred = Credential::from_refresh_token(&format!("tok-{tag}-{label}"));
+            out.push(e.add_account(*vendor, *label, cred).unwrap());
+        }
+        (dir, e, out)
+    }
+
+    /// 追加一条「有余额」的真实快照。
+    fn push_balance(e: &Engine, acc: &Account, day: chrono::NaiveDate, hour: u32, balance: f64) {
+        let at = local_epoch(day.and_hms_opt(hour, 0, 0).unwrap());
+        let mut snap = ph_core::VendorSnapshot::empty(acc, at);
+        snap.balance = Some(balance);
+        e.store.append_snapshot(&snap).unwrap();
+    }
+
+    /// 整体重写官方每日明细缓存。行 = (账号, 日, 获得, 消耗)。
+    fn seed_flow(e: &Engine, rows: &[(&Account, chrono::NaiveDate, f64, f64)]) {
+        let mut cache = ph_core::UsageCache::default();
+        for (acc, day, gained, spent) in rows {
+            cache.days.entry(acc.id.clone()).or_default().insert(
+                day.format("%Y-%m-%d").to_string(),
+                ph_core::UsageDay {
+                    gained: *gained,
+                    spent: *spent,
+                },
+            );
+        }
+        e.store.save_usage_cache(&cache).unwrap();
+    }
+
+    /// 从 `from` 到 `to` 每天一条同样金额的明细行。
+    fn daily_flow<'a>(
+        acc: &'a Account,
+        from: chrono::NaiveDate,
+        to: chrono::NaiveDate,
+        gained: f64,
+        spent: f64,
+    ) -> Vec<(&'a Account, chrono::NaiveDate, f64, f64)> {
+        let mut out = Vec::new();
+        let mut day = from;
+        while day <= to {
+            out.push((acc, day, gained, spent));
+            day += chrono::Duration::days(1);
+        }
+        out
+    }
+
+    /// 按日期取点；取不到直接失败并列出可用日期，排错不用猜。
+    fn point_on(series: &CreditSeries, day: chrono::NaiveDate) -> CreditPoint {
+        let key = day.format("%Y-%m-%d").to_string();
+        series
+            .points
+            .iter()
+            .find(|p| p.date == key)
+            .unwrap_or_else(|| {
+                panic!(
+                    "序列里没有 {key}：{:?}",
+                    series.points.iter().map(|p| &p.date).collect::<Vec<_>>()
+                )
+            })
+            .clone()
+    }
+
+    /// 契约 §9.1 + §5 红线（倒推减的是**同一天**的净变化）。
+    #[test]
+    fn credit_lookback_subtracts_same_day_net_not_previous_day() {
+        let today = chrono::Local::now().date_naive();
+        let prev = today - chrono::Duration::days(1);
+        let (dir, e, accs) = stats_engine("v2-anchor-net", &[(Vendor::WorkBuddy, "主号")]);
+        let acc = &accs[0];
+
+        push_balance(&e, acc, today, 18, 1000.0);
+        // 今天净 +100、昨天净 +40：两个数不同，才分得清用错了哪一天。
+        seed_flow(&e, &[(acc, today, 100.0, 0.0), (acc, prev, 40.0, 0.0)]);
+
+        let series = e.credit_points_days(&all_scope(), prev.year(), prev.month());
+        assert_eq!(
+            point_on(&series, prev).total,
+            Some(900.0),
+            "昨天 = 1000 − net(今天)100 = 900；若误减 net(昨天)40 会得 960"
+        );
+
+        // 锚点当天不得再把自己的流水扣一次。
+        let months = e.credit_points_months(&all_scope(), today.year());
+        let current = months
+            .points
+            .iter()
+            .find(|p| p.date == today.format("%Y-%m-%d").to_string())
+            .expect("本月点的 date 应为今天");
+        assert_eq!(current.total, Some(1000.0), "锚点当日仍是原值");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 契约 §9.2：只有一天锚点，也要能连续倒推回上一个自然月。
+    #[test]
+    fn credit_lookback_spans_previous_month_without_reset() {
+        let today = chrono::Local::now().date_naive();
+        let (py, pm) = prev_month(today);
+        let (start, end) = (dt(py, pm, 1), month_last(py, pm));
+        let (dir, e, accs) = stats_engine("v2-cross-month", &[(Vendor::WorkBuddy, "主号")]);
+        let acc = &accs[0];
+
+        push_balance(&e, acc, today, 20, 1000.0);
+        // 从上一月 1 号到今天，每天净 +9。
+        seed_flow(&e, &daily_flow(acc, start, today, 10.0, 1.0));
+
+        let series = e.credit_points_days(&all_scope(), py, pm);
+        assert_eq!(
+            series.points.len() as i64,
+            (end - start).num_days() + 1,
+            "月度序列应覆盖整月每一天"
+        );
+        assert!(
+            series.points.iter().all(|p| p.total.is_some()),
+            "有锚点 + 有明细，整月都要有余额点"
+        );
+        // 相邻两天余额差正好等于后一天的净变化：倒推连续，没有在月初重置。
+        for pair in series.points.windows(2) {
+            let (a, b) = (&pair[0], &pair[1]);
+            assert_eq!(
+                b.total.unwrap() - a.total.unwrap(),
+                9.0,
+                "{} → {} 的差应为净 +9",
+                a.date,
+                b.date
+            );
+        }
+        // 月末的值要能手工从锚点算出来。
+        let gap = (today - end).num_days() as f64;
+        assert_eq!(point_on(&series, end).total, Some(1000.0 - 9.0 * gap));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 契约 §9.2（前半）：**A 日有真快照 / B 日只有倒推**——同一条曲线上两种点必须
+    /// 各按各的来：A 日取实测值、`sampled == true`；B 日只能是倒推值、`sampled == false`。
+    #[test]
+    fn credit_real_snapshot_day_shows_measured_value() {
+        let today = chrono::Local::now().date_naive();
+        let (py, pm) = prev_month(today);
+        let (first, anchor_day) = (dt(py, pm, 1), month_last(py, pm));
+        let gap = (anchor_day - first).num_days(); // 月末到 1 号的间隔天数
+        let probe = dt(py, pm, 10); // 一个没有快照的中间日
+
+        // 同一份明细（每天净 +9），唯一差别是 1 号那条快照有没有落。
+        let build = |tag: &str, first_snapshot: bool| {
+            let (dir, e, accs) = stats_engine(tag, &[(Vendor::WorkBuddy, "主号")]);
+            let acc = &accs[0];
+            if first_snapshot {
+                push_balance(&e, acc, first, 20, 5000.0);
+            }
+            push_balance(&e, acc, anchor_day, 20, 3000.0);
+            seed_flow(&e, &daily_flow(acc, first, anchor_day, 10.0, 1.0));
+            (dir, e)
+        };
+
+        // A 日（1 号）有实测：展示 5000，不是从锚点倒推出来的 3000 − 9×gap。
+        let (dir_a, e_a) = build("v2-self-correct", true);
+        let a = e_a.credit_points_days(&all_scope(), py, pm);
+        let point = point_on(&a, first);
+        assert_eq!(
+            point.total,
+            Some(5000.0),
+            "A 日有实测 5000，不能展示倒推值 {}",
+            3000.0 - 9.0 * gap as f64
+        );
+        assert!(point.sampled, "展示值取自实测，界面不该加 ≈");
+        // B 日（10 号）没有快照：只能倒推，且必须标 false。
+        let mid = point_on(&a, probe);
+        assert_eq!(
+            mid.total,
+            Some(3000.0 - 9.0 * (anchor_day - probe).num_days() as f64),
+            "B 日没有实测，只能从锚点倒推"
+        );
+        assert!(!mid.sampled, "{} 是倒推值，必须加 ≈", mid.date);
+
+        // 反向：删掉 1 号那条快照，同一天只能倒推，数字变样且 sampled 必须为 false。
+        let (dir_b, e_b) = build("v2-self-correct-off", false);
+        let b = e_b.credit_points_days(&all_scope(), py, pm);
+        let point = point_on(&b, first);
+        assert_eq!(point.total, Some(3000.0 - 9.0 * gap as f64), "没有实测就只能倒推");
+        assert!(!point.sampled, "倒推值不能声称是实测");
+        assert_eq!(
+            point_on(&b, probe).total,
+            mid.total,
+            "A 日有没有快照，都不该改变 B 日的倒推结果"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir_a);
+        let _ = std::fs::remove_dir_all(&dir_b);
+    }
+
+    /// 契约 §5 第 6 步：**倒推点永远不许声称自己是实测**。
+    ///
+    /// 整月逐点核对 `sampled == 该日确有快照`，并确认被标 false 的那些点
+    /// 与「按锚点倒推出来的值」一致——即它们确实是倒推值，不是被别的路径污染。
+    #[test]
+    fn backtracked_point_never_claims_sampled() {
+        let today = chrono::Local::now().date_naive();
+        let (py, pm) = prev_month(today);
+        let (first, anchor_day) = (dt(py, pm, 1), month_last(py, pm));
+        let snap_day = dt(py, pm, 15); // 第三个实测点，让「实测/倒推」交替出现
+        let (dir, e, accs) = stats_engine("v2-never-claims", &[(Vendor::WorkBuddy, "主号")]);
+        let acc = &accs[0];
+
+        push_balance(&e, acc, first, 20, 5000.0);
+        push_balance(&e, acc, snap_day, 20, 3500.0);
+        push_balance(&e, acc, anchor_day, 20, 3000.0);
+        seed_flow(&e, &daily_flow(acc, first, anchor_day, 10.0, 1.0));
+
+        let series = e.credit_points_days(&all_scope(), py, pm);
+        let real_days = [(first, 5000.0), (snap_day, 3500.0), (anchor_day, 3000.0)];
+        let mut checked_backcast = 0usize;
+        for p in &series.points {
+            let day = chrono::NaiveDate::parse_from_str(&p.date, "%Y-%m-%d").unwrap();
+            if let Some((_, measured)) = real_days.iter().find(|(d, _)| *d == day) {
+                assert!(p.sampled, "{} 有真快照，应是实测点", p.date);
+                assert_eq!(p.total, Some(*measured), "{} 应取实测值", p.date);
+                continue;
+            }
+            checked_backcast += 1;
+            assert!(!p.sampled, "{} 只有倒推值，不许声称实测", p.date);
+            // 倒推基准是「该日之后最近的那个实测点」：漂移不跨快照累积。
+            let (base_day, base) = real_days
+                .iter()
+                .filter(|(d, _)| *d > day)
+                .min_by_key(|(d, _)| *d)
+                .copied()
+                .expect("每个倒推点之后都应该有实测锚点");
+            let backcast = base - 9.0 * (base_day - day).num_days() as f64;
+            assert_eq!(
+                p.total,
+                Some(backcast),
+                "{} 应从 {base_day} 的 {base} 倒推，而不是一路从锚点滚过来",
+                p.date
+            );
+        }
+        assert!(checked_backcast > 0, "必须真的核对到倒推点，否则这条测试空跑");
+        // 紧挨 15 号的倒推点必须从 3500 重新起算（不是从锚点 3000 连乘）。
+        assert_eq!(
+            point_on(&series, snap_day - chrono::Duration::days(1)).total,
+            Some(3491.0),
+            "14 号应从 15 号的实测 3500 倒推，证明漂移不跨快照累积"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 契约 §9.3：明细缺失不中断倒推，但那两天 up/down 必须是 None 而不是 0。
+    #[test]
+    fn credit_missing_detail_days_keep_total_and_leave_flow_none() {
+        let today = chrono::Local::now().date_naive();
+        let (py, pm) = prev_month(today);
+        let (dir, e, accs) = stats_engine("v2-gap", &[(Vendor::WorkBuddy, "主号")]);
+        let acc = &accs[0];
+        push_balance(&e, acc, today, 20, 1000.0);
+
+        let (start, end) = (dt(py, pm, 1), month_last(py, pm));
+        let hole = [dt(py, pm, 10), dt(py, pm, 11)];
+        let mut rows = Vec::new();
+        let mut day = start;
+        while day <= end {
+            if day != hole[0] && day != hole[1] {
+                rows.push((acc, day, 10.0, 1.0));
+            }
+            day += chrono::Duration::days(1);
+        }
+        seed_flow(&e, &rows);
+
+        let series = e.credit_points_days(&all_scope(), py, pm);
+        for missing in hole {
+            let p = point_on(&series, missing);
+            assert_eq!(p.up, None, "{} 没有官方明细，up 不能填 0", p.date);
+            assert_eq!(p.down, None, "{} 没有官方明细，down 不能填 0", p.date);
+            assert!(p.total.is_some(), "{} 明细缺失不中断倒推", p.date);
+        }
+        // 缺失日净变化按 0 算：它和前一天的余额相等。
+        assert_eq!(
+            point_on(&series, hole[0]).total,
+            point_on(&series, hole[0] - chrono::Duration::days(1)).total
+        );
+        assert_eq!(point_on(&series, dt(py, pm, 12)).up, Some(10.0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 契约 §9.4：无锚点账号不计 total，但 up/down 照常合计。
+    #[test]
+    fn credit_account_without_anchor_counts_flow_but_not_total() {
+        let today = chrono::Local::now().date_naive();
+        let (dir, e, accs) = stats_engine(
+            "v2-no-anchor",
+            &[(Vendor::WorkBuddy, "有锚点"), (Vendor::WorkBuddy, "无锚点")],
+        );
+        let (has, blank) = (&accs[0], &accs[1]);
+        push_balance(&e, has, today, 20, 1000.0);
+        // 无锚点账号只留一条「拿不到余额」的快照：正好是 latest_by_account 会误判的形态。
+        let at = local_epoch(today.and_hms_opt(21, 0, 0).unwrap());
+        e.store
+            .append_snapshot(&ph_core::VendorSnapshot::empty(blank, at))
+            .unwrap();
+        seed_flow(&e, &[(has, today, 10.0, 1.0), (blank, today, 5.0, 0.0)]);
+
+        let series = e.credit_points_days(&all_scope(), today.year(), today.month());
+        let p = point_on(&series, today);
+        assert_eq!(p.accounts, 1, "无锚点账号不参与 total");
+        assert_eq!(p.total, Some(1000.0), "total 只含有锚点的那个账号");
+        assert_eq!(p.up, Some(15.0), "两个账号的官方获得都要计入");
+        assert_eq!(p.down, Some(1.0));
+        assert_eq!(series.accounts_total, 2, "分母仍是作用域内账号总数");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 契约 §9.5 + §10 裁决：倒推**无下界**（锚点之前两者都参与，`accounts` 恒为 2），
+    /// 但**不向前外推**（`date > 锚点日` 的账号不计入 `total`，绝不把锚点余额往前滚）。
+    #[test]
+    fn credit_no_lower_bound_but_never_extrapolate_forward() {
+        let today = chrono::Local::now().date_naive();
+        let stale_anchor = today - chrono::Duration::days(3);
+        let (dir, e, accs) = stats_engine(
+            "v2-two-anchors",
+            &[(Vendor::WorkBuddy, "新"), (Vendor::WorkBuddy, "旧")],
+        );
+        let (fresh, stale) = (&accs[0], &accs[1]);
+        push_balance(&e, fresh, today, 20, 1000.0);
+        push_balance(&e, stale, stale_anchor, 20, 500.0);
+
+        // 明细从 5 天前开始（早于两个锚点）：它只是倒推的输入，
+        // 不能当成「账号从这里才开始有余额」的起点。
+        let flow_start = today - chrono::Duration::days(5);
+        let mut rows = Vec::new();
+        for (acc, to) in [(fresh, today), (stale, stale_anchor)] {
+            let mut day = flow_start;
+            while day <= to {
+                rows.push((acc, day, 10.0, 1.0));
+                day += chrono::Duration::days(1);
+            }
+        }
+        seed_flow(&e, &rows);
+
+        // 逐点核对：锚点之前两个账号都算；锚点之后只算还有锚点的那个，且 total 不虚增。
+        // 首笔明细之前是「整段空白」（三线全 None），不属于账号覆盖差异，跳过。
+        let mut seen = 0usize;
+        for (py, pm) in [prev_month(today), (today.year(), today.month())] {
+            let series = e.credit_points_days(&all_scope(), py, pm);
+            for p in &series.points {
+                let day = chrono::NaiveDate::parse_from_str(&p.date, "%Y-%m-%d").unwrap();
+                if day < flow_start {
+                    assert_eq!(p.total, None, "{} 首笔明细之前应整段空白", p.date);
+                    assert_eq!(p.accounts, 0);
+                    continue;
+                }
+                if day <= stale_anchor {
+                    assert_eq!(
+                        p.accounts, 2,
+                        "{} 在锚点之前：倒推无下界，两个账号都要算",
+                        p.date
+                    );
+                    seen += 1;
+                } else {
+                    assert_eq!(
+                        p.accounts, 1,
+                        "{} 在旧账号锚点之后：不能再把它算进合计",
+                        p.date
+                    );
+                    // 只剩新账号：锚点余额按天倒推，不是把 500 往后搬。
+                    let back = (today - day).num_days() as f64;
+                    assert_eq!(p.total, Some(1000.0 - 9.0 * back), "{} 不得虚增 500", p.date);
+                }
+            }
+        }
+        assert!(seen > 0, "至少要有锚点之前的点被核对到");
+
+        // 明细起始早于锚点，不代表「账号从那一天才开始有余额」：整月都是 2 个账号。
+        let (dir2, e2, accs2) = stats_engine(
+            "v2-two-same-anchor",
+            &[(Vendor::WorkBuddy, "甲"), (Vendor::WorkBuddy, "乙")],
+        );
+        let (a, b) = (&accs2[0], &accs2[1]);
+        push_balance(&e2, a, today, 19, 1000.0);
+        push_balance(&e2, b, today, 20, 500.0);
+        let (py, pm) = prev_month(today);
+        let start = dt(py, pm, 1);
+        let mut rows2 = daily_flow(a, start, today, 10.0, 1.0);
+        rows2.extend(daily_flow(b, start, today, 10.0, 1.0));
+        seed_flow(&e2, &rows2);
+
+        let same = e2.credit_points_days(&all_scope(), py, pm);
+        assert_eq!(same.accounts_total, 2);
+        assert!(
+            same.points.iter().all(|p| p.accounts == 2 && p.total.is_some()),
+            "两个账号锚点相同、明细更早开始时，整月都该算 2 个账号"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    /// 契约 §9.6：首笔流水之前三线全 None，首笔当天 up 有值。
+    #[test]
+    fn credit_points_before_first_flow_are_blank() {
+        let today = chrono::Local::now().date_naive();
+        let (py, pm) = prev_month(today);
+        let first = dt(py, pm, 5);
+        let end = month_last(py, pm);
+        let (dir, e, accs) = stats_engine("v2-first-flow", &[(Vendor::WorkBuddy, "主号")]);
+        let acc = &accs[0];
+        push_balance(&e, acc, today, 20, 1000.0);
+        seed_flow(&e, &daily_flow(acc, first, end, 10.0, 0.0));
+
+        let series = e.credit_points_days(&all_scope(), py, pm);
+        assert_eq!(
+            series.first_flow,
+            Some(first.format("%Y-%m-%d").to_string()),
+            "首笔流水应是当月 5 号"
+        );
+        for day in 1..5 {
+            let p = point_on(&series, dt(py, pm, day));
+            assert_eq!(p.total, None, "首笔流水之前没有积分线");
+            assert_eq!(p.up, None);
+            assert_eq!(p.down, None);
+            assert_eq!(p.accounts, 0);
+        }
+        let p = point_on(&series, first);
+        assert_eq!(p.up, Some(10.0), "首笔明细当天新增有值");
+        assert!(p.total.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 契约 §9.7：年度固定 12 点；本月点取今天、已过月取月末、未来月三线全 None。
+    #[test]
+    fn credit_year_points_are_fixed_twelve_with_per_month_value_dates() {
+        let today = chrono::Local::now().date_naive();
+        let (dir, e, accs) = stats_engine("v2-year-shape", &[(Vendor::WorkBuddy, "主号")]);
+        let acc = &accs[0];
+        push_balance(&e, acc, today, 20, 1000.0);
+        seed_flow(
+            &e,
+            &[
+                (acc, today, 10.0, 1.0),
+                (acc, today - chrono::Duration::days(40), 10.0, 1.0),
+            ],
+        );
+
+        let series = e.credit_points_months(&all_scope(), today.year());
+        assert_eq!(series.points.len(), 12, "年度图固定 12 点");
+        assert_eq!(series.accounts_total, 1);
+
+        let current = &series.points[today.month() as usize - 1];
+        assert_eq!(
+            current.date,
+            today.format("%Y-%m-%d").to_string(),
+            "本月点取今天"
+        );
+        assert_eq!(current.total, Some(1000.0));
+
+        // 已过月取月末。
+        let mut any_past = false;
+        for month in 1..today.month() {
+            let p = &series.points[month as usize - 1];
+            assert_eq!(
+                p.date,
+                month_last(today.year(), month).format("%Y-%m-%d").to_string(),
+                "{month} 月应取月末"
+            );
+            any_past = true;
+        }
+        if !any_past {
+            // 本月是 1 月：只能回看上一年 12 月，同样要取月末。
+            let prev_year = e.credit_points_months(&all_scope(), today.year() - 1);
+            assert_eq!(
+                prev_year.points[11].date,
+                format!("{}-12-31", today.year() - 1)
+            );
+        }
+
+        // 未来月：占位不跳点，但三线全 None。
+        for month in (today.month() + 1)..=12 {
+            let p = &series.points[month as usize - 1];
+            assert_eq!(
+                p.date,
+                month_last(today.year(), month).format("%Y-%m-%d").to_string()
+            );
+            assert_eq!(p.total, None, "{month} 月还没到，不能编余额");
+            assert_eq!(p.up, None);
+            assert_eq!(p.down, None);
+            assert_eq!(p.accounts, 0);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 契约 §9.8：年度月合计 == 同月逐日之和（用月度命令交叉验证同一份缓存）。
+    #[test]
+    fn credit_year_month_flow_equals_sum_of_daily_flow() {
+        let today = chrono::Local::now().date_naive();
+        let (py, pm) = prev_month(today);
+        let (start, end) = (dt(py, pm, 1), month_last(py, pm));
+        let (dir, e, accs) = stats_engine("v2-cross-check", &[(Vendor::WorkBuddy, "主号")]);
+        let acc = &accs[0];
+        push_balance(&e, acc, today, 20, 1000.0);
+        let mut rows = daily_flow(acc, start, end, 10.0, 1.0);
+        rows.push((acc, today, 3.0, 2.0));
+        seed_flow(&e, &rows);
+
+        let days = e.credit_points_days(&all_scope(), py, pm);
+        let sum_up: f64 = days.points.iter().filter_map(|p| p.up).sum();
+        let sum_down: f64 = days.points.iter().filter_map(|p| p.down).sum();
+
+        let months = e.credit_points_months(&all_scope(), py);
+        let slot = &months.points[pm as usize - 1];
+        assert_eq!(slot.up, Some(sum_up), "月合计必须等于同月逐日之和");
+        assert_eq!(slot.down, Some(sum_down));
+        assert_eq!(slot.up, Some(10.0 * days.points.len() as f64));
+        assert_eq!(slot.date, end.format("%Y-%m-%d").to_string());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 契约 §9.9：total 受 MAX_LOOKBACK_DAYS(731) 限制，up/down 不受。
+    #[test]
+    fn credit_total_respects_max_lookback_while_flow_persists() {
+        let today = chrono::Local::now().date_naive();
+        let (dir, e, accs) = stats_engine("v2-lookback", &[(Vendor::WorkBuddy, "主号")]);
+        let acc = &accs[0];
+        push_balance(&e, acc, today, 20, 1000.0);
+        // 明细覆盖 800 天（远超回看窗口）。
+        seed_flow(
+            &e,
+            &daily_flow(acc, today - chrono::Duration::days(800), today, 1.0, 0.0),
+        );
+
+        let edge = today - chrono::Duration::days(731);
+        let beyond = today - chrono::Duration::days(732);
+
+        let inside = e.credit_points_days(&all_scope(), edge.year(), edge.month());
+        assert_eq!(
+            point_on(&inside, edge).total,
+            Some(1000.0 - 731.0),
+            "第 731 天仍在回看窗口内"
+        );
+
+        let outside = e.credit_points_days(&all_scope(), beyond.year(), beyond.month());
+        let p = point_on(&outside, beyond);
+        assert_eq!(p.total, None, "第 732 天起 total 必须是 None");
+        assert_eq!(p.up, Some(1.0), "up/down 不受回看窗口限制");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 契约 §9.10：账号只含该账号；平台不串别家；全部平台 = 各账号之和。
+    #[test]
+    fn credit_scope_isolates_account_vendor_and_total() {
+        let today = chrono::Local::now().date_naive();
+        let (dir, e, accs) = stats_engine(
+            "v2-scope",
+            &[
+                (Vendor::WorkBuddy, "主号"),
+                (Vendor::WorkBuddy, "小号"),
+                (Vendor::TraeCn, "别家"),
+            ],
+        );
+        for (i, acc) in accs.iter().enumerate() {
+            push_balance(&e, acc, today, 18 + i as u32, 100.0 * (i as f64 + 1.0));
+        }
+        let flow: Vec<(&Account, chrono::NaiveDate, f64, f64)> =
+            accs.iter().map(|a| (a, today, 1.0, 0.0)).collect();
+        seed_flow(&e, &flow);
+
+        let one = e.credit_points_days(&account_scope(&accs[0]), today.year(), today.month());
+        assert_eq!(one.accounts_total, 1, "账号作用域只含该账号");
+        assert_eq!(point_on(&one, today).total, Some(100.0));
+
+        let by_vendor =
+            e.credit_points_days(&vendor_scope(Vendor::WorkBuddy), today.year(), today.month());
+        assert_eq!(by_vendor.accounts_total, 2, "平台作用域只含该平台两个账号");
+        assert_eq!(
+            point_on(&by_vendor, today).total,
+            Some(300.0),
+            "不能串进 Trae 的余额"
+        );
+
+        let all = e.credit_points_days(&all_scope(), today.year(), today.month());
+        assert_eq!(all.accounts_total, 3);
+        assert_eq!(
+            point_on(&all, today).total,
+            Some(600.0),
+            "全部平台 = 各账号之和"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 前端依赖的不变式：`total` 为 `None` ⟺ `accounts == 0`。
+    ///
+    /// 三种「没数字」的形态（首笔明细之前、无锚点账号、未来月）都必须满足，
+    /// 否则界面会在留白处显示「含 0/3」这种噪声。前端已按这条写死渲染分支。
+    #[test]
+    fn credit_accounts_is_zero_whenever_total_is_none() {
+        use chrono::Datelike;
+
+        let today = chrono::Local::now().date_naive();
+        let (dir, e, accs) = stats_engine(
+            "v2-total-accounts",
+            &[(Vendor::WorkBuddy, "有锚点"), (Vendor::TraeCn, "无锚点")],
+        );
+        let (has, blank) = (&accs[0], &accs[1]);
+        push_balance(&e, has, today, 20, 1000.0);
+        // 无锚点账号只留一条「拿不到余额」的快照。
+        let at = local_epoch(today.and_hms_opt(21, 0, 0).unwrap());
+        e.store
+            .append_snapshot(&ph_core::VendorSnapshot::empty(blank, at))
+            .unwrap();
+        // 明细从本月 3 号到昨天：1–2 号落在首笔明细之前（整段空白）。
+        let flow: Vec<(&Account, chrono::NaiveDate, f64, f64)> = if today.day() > 4 {
+            daily_flow(
+                has,
+                dt(today.year(), today.month(), 3),
+                today - chrono::Duration::days(1),
+                10.0,
+                1.0,
+            )
+        } else {
+            Vec::new()
+        };
+        seed_flow(&e, &flow);
+
+        let check = |series: &CreditSeries| {
+            for p in &series.points {
+                assert_eq!(
+                    p.total.is_none(),
+                    p.accounts == 0,
+                    "{} 违反「total 为 None ⟺ accounts == 0」：total={:?} accounts={}",
+                    p.date,
+                    p.total,
+                    p.accounts
+                );
+                assert!(
+                    p.accounts <= series.accounts_total,
+                    "{} 的 accounts 不能超过分母",
+                    p.date
+                );
+            }
+        };
+        check(&e.credit_points_days(&all_scope(), today.year(), today.month()));
+        check(&e.credit_points_months(&all_scope(), today.year()));
+        check(&e.credit_points_months(&all_scope(), 2100));
+
+        // 与「无锚点账号的 up/down 仍计入」并存：accounts 只数余额。
+        let month = e.credit_points_days(&all_scope(), today.year(), today.month());
+        let last = month.points.last().expect("本月至少有一个点");
+        assert_eq!(last.total, Some(1000.0));
+        assert_eq!(last.accounts, 1, "分母是 2，但只有 1 个账号有余额依据");
+        assert_eq!(month.accounts_total, 2);
+        if !flow.is_empty() {
+            // 昨天的点：明细只写到昨天，所以昨天有 up，今天没有。
+            let yesterday = point_on(&month, today - chrono::Duration::days(1));
+            assert_eq!(yesterday.up, Some(10.0), "无锚点账号不影响明细合计");
+            assert_eq!(last.up, None, "今天还没有官方明细");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 契约 §9.11：未来年 / 2100 / 零账号不 panic、定长空点、accounts_total 正确；
+    /// 同参数连调两次逐字段相等（不依赖 HashMap 迭代顺序）。
+    #[test]
+    fn credit_future_year_is_fixed_empty_and_repeatable() {
+        let today = chrono::Local::now().date_naive();
+
+        // 零账号。
+        let (dir0, e0, none) = stats_engine("v2-empty", &[]);
+        assert!(none.is_empty());
+        let empty_year = e0.credit_points_months(&all_scope(), 2100);
+        assert_eq!(empty_year.points.len(), 12);
+        assert_eq!(empty_year.accounts_total, 0);
+        assert_eq!(empty_year.first_flow, None);
+        assert!(empty_year
+            .points
+            .iter()
+            .all(|p| p.total.is_none() && p.up.is_none() && p.down.is_none()));
+        let empty_month = e0.credit_points_days(&all_scope(), 2100, 2);
+        assert_eq!(empty_month.points.len(), 28, "未来月也要定长（2100 年 2 月 28 天）");
+
+        // 有账号的未来年：同样是空点，但分母要对。
+        let (dir, e, accs) = stats_engine("v2-repeat", &[(Vendor::WorkBuddy, "主号")]);
+        let acc = &accs[0];
+        push_balance(&e, acc, today, 20, 1000.0);
+        seed_flow(
+            &e,
+            &daily_flow(acc, today - chrono::Duration::days(3), today, 10.0, 1.0),
+        );
+        let future = e.credit_points_months(&all_scope(), 2100);
+        assert_eq!(future.accounts_total, 1);
+        assert!(future
+            .points
+            .iter()
+            .all(|p| p.total.is_none() && p.up.is_none()));
+
+        // 幂等：同参数两次逐字段相等。
+        let m1 = e.credit_points_months(&all_scope(), today.year());
+        let m2 = e.credit_points_months(&all_scope(), today.year());
+        assert_eq!(m1, m2, "同参数两次调用必须逐字段相等");
+        let d1 = e.credit_points_days(&all_scope(), today.year(), today.month());
+        let d2 = e.credit_points_days(&all_scope(), today.year(), today.month());
+        assert_eq!(d1, d2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir0);
+    }
+
+    // ------------------------------------------- 性能探针（默认忽略，不进 CI）
+    //
+    // 只为核对契约 §8 的耗时预算，**不碰生产路径**（没有插桩，只是调公开 API）：
+    //   cargo test --release -p ph-engine -- --ignored --nocapture perf_
+    //
+    // 夹具按「本机真实行均 ~232 B」拼，行数与真实 `history.jsonl` 同构。
+
+    use std::time::{Duration, Instant};
+
+    /// 近邻秩百分位（样本量小，不做插值）。
+    fn percentile(mut samples: Vec<Duration>, p: f64) -> Duration {
+        samples.sort();
+        let n = samples.len();
+        let idx = ((p / 100.0 * n as f64).ceil() as usize).clamp(1, n) - 1;
+        samples[idx]
+    }
+
+    fn report(label: &str, samples: Vec<Duration>, meta: &str) {
+        let p50 = percentile(samples.clone(), 50.0);
+        let p95 = percentile(samples.clone(), 95.0);
+        let max = samples.iter().max().copied().unwrap_or_default();
+        println!(
+            "{label}\n    P50 {:.1} ms · P95 {:.1} ms · max {:.1} ms | {meta}",
+            p50.as_secs_f64() * 1000.0,
+            p95.as_secs_f64() * 1000.0,
+            max.as_secs_f64() * 1000.0,
+        );
+    }
+
+    /// 造夹具：`accounts` 个账号 × `days` 天 × 每天 `per_day` 条快照，
+    /// 明细缓存按同样的天数覆盖（倒推要靠它）。
+    fn perf_fixture(
+        tag: &str,
+        accounts: usize,
+        days: i64,
+        per_day: u32,
+    ) -> (PathBuf, Engine, String) {
+        let today = chrono::Local::now().date_naive();
+        let labels: Vec<String> = (0..accounts).map(|i| format!("号{i}")).collect();
+        let pairs: Vec<(Vendor, &str)> = labels
+            .iter()
+            .map(|l| (Vendor::WorkBuddy, l.as_str()))
+            .collect();
+        let (dir, e, accs) = stats_engine(tag, &pairs);
+
+        let mut lines = String::new();
+        let mut cache = ph_core::UsageCache::default();
+        for acc in &accs {
+            let slot = cache.days.entry(acc.id.clone()).or_default();
+            for back in 0..days {
+                let day = today - chrono::Duration::days(back);
+                for k in 0..per_day {
+                    let at = local_epoch(day.and_hms_opt(8 + k * 3, 0, 0).unwrap());
+                    let mut snap = ph_core::VendorSnapshot::empty(acc, at);
+                    snap.balance = Some(3000.0 + back as f64);
+                    lines.push_str(&serde_json::to_string(&snap).unwrap());
+                    lines.push('\n');
+                }
+                slot.insert(
+                    day.format("%Y-%m-%d").to_string(),
+                    ph_core::UsageDay {
+                        gained: 10.0,
+                        spent: 1.0,
+                    },
+                );
+            }
+        }
+        std::fs::write(dir.join(ph_core::files::HISTORY), &lines).unwrap();
+        e.store.save_usage_cache(&cache).unwrap();
+
+        let line_count = lines.lines().count();
+        let history_kb = lines.len() as f64 / 1024.0;
+        let cache_kb = std::fs::metadata(dir.join(ph_core::files::USAGE_CACHE))
+            .map(|m| m.len() as f64 / 1024.0)
+            .unwrap_or(0.0);
+        let meta = format!(
+            "{accounts} 账号 / history {line_count} 行 {history_kb:.0} KB（行均 {:.0} B）/ 明细 {cache_kb:.0} KB（{} 条日汇总）",
+            lines.len() as f64 / line_count as f64,
+            accounts as i64 * days,
+        );
+        (dir, e, meta)
+    }
+
+    #[test]
+    #[ignore = "性能探针：需 release + 手动跑"]
+    fn perf_walk_scope_p50_p95() {
+        use chrono::Datelike;
+
+        let today = chrono::Local::now().date_naive();
+        let shapes = [
+            ("① 真实形态：6 账号 × 700 天 × 每天 1 条", 6usize, 700i64, 1u32),
+            ("② 重度：6 账号 × 730 天 × 每天 4 次刷新", 6, 730, 4),
+            ("③ 硬上限：100 账号 × 200 天", 100, 200, 1),
+        ];
+        for (label, accounts, days, per_day) in shapes {
+            let (dir, e, meta) =
+                perf_fixture(&format!("perf-{accounts}-{days}-{per_day}"), accounts, days, per_day);
+            let (mut month, mut year, mut read, mut cache) =
+                (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            for _ in 0..20 {
+                let t = Instant::now();
+                let _ = e.credit_points_days(&all_scope(), today.year(), today.month());
+                month.push(t.elapsed());
+                let t = Instant::now();
+                let _ = e.credit_points_months(&all_scope(), today.year());
+                year.push(t.elapsed());
+                let t = Instant::now();
+                let _ = e.store.load_snapshots(20000).unwrap();
+                read.push(t.elapsed());
+                let t = Instant::now();
+                let _ = e.store.load_usage_cache().unwrap();
+                cache.push(t.elapsed());
+            }
+            report(&format!("{label}｜月度 credit_points_days"), month, &meta);
+            report(&format!("{label}｜年度 credit_points_months"), year, &meta);
+            report(&format!("{label}｜仅 load_snapshots(20000)"), read, &meta);
+            report(&format!("{label}｜仅 load_usage_cache"), cache, &meta);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// 真实数据副本上的实测：`PH_PERF_DIR` 指向复制出来的数据目录（别指向原件，
+    /// 引擎打开会做迁移写盘）。
+    #[test]
+    #[ignore = "性能探针：需 PH_PERF_DIR + release"]
+    fn perf_real_data_dir() {
+        use chrono::Datelike;
+
+        let Ok(dir) = std::env::var("PH_PERF_DIR") else {
+            println!("未设置 PH_PERF_DIR，跳过");
+            return;
+        };
+        let history = std::path::Path::new(&dir).join(ph_core::files::HISTORY);
+        let raw = std::fs::read_to_string(&history).unwrap_or_default();
+        let meta = format!(
+            "真实数据 / history {} 行 {:.0} KB",
+            raw.lines().filter(|l| !l.trim().is_empty()).count(),
+            raw.len() as f64 / 1024.0
+        );
+        let e = Engine::open(Some(PathBuf::from(&dir))).unwrap();
+        let today = chrono::Local::now().date_naive();
+        let accounts = e.accounts().len();
+        let (mut month, mut year) = (Vec::new(), Vec::new());
+        for _ in 0..20 {
+            let t = Instant::now();
+            let _ = e.credit_points_days(&all_scope(), today.year(), today.month());
+            month.push(t.elapsed());
+            let t = Instant::now();
+            let _ = e.credit_points_months(&all_scope(), today.year());
+            year.push(t.elapsed());
+        }
+        let meta = format!("{meta} / {accounts} 账号");
+        report("真实数据｜月度", month, &meta);
+        report("真实数据｜年度", year, &meta);
+    }
 }

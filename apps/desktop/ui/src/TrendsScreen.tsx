@@ -1,36 +1,32 @@
 /**
- * 统计页：上半「月度统计」、下半「年度统计」两张曲线图。
+ * 统计页：上半「月度统计」（某月每一天）、下半「年度统计」（某年每月）。
  *
- * 两张图都从当前平台范围第一条官方积分变化开始画；当前月/当前年展示
- * 「首次变化 → 今天」的连续曲线，切到历史月份/年份只看该时段。
- * 起点之后总额、新增、消耗三条线必须同时存在。
+ * 这一版与上一版的三个区别（口径变化见 docs/design/stats-redesign.md）：
  *
- * 为什么单独一页而不塞进总览：整月 31 天 + 整年 12 个月是两个完整坐标系，
- * 挤在卡片里只能缩成装饰。总览卡片继续承担「曲线一眼看变化」，要看细的
- * 走这里。这一页是专门读数的，字号与图高整体比卡片大一档（见 `.trends-page`）。
+ * 1. **数据只走一条路**：`credit_scope_days` / `credit_scope_months` 返回的
+ *    `CreditSeries` 里，缺数据是 `null` 而不是 0。页面不再 `fillTrend` /
+ *    `maskTrend` —— 那两步的本质就是「把 null 填成 0 / 沿用前值」，与
+ *    「缺数据留空」直接冲突。补 0 只发生在 `StatsChart` 画线那一步。
+ * 2. **作用域在本页内部**：三级（全部平台 → 平台 → 该平台账号）由本页维护，
+ *    两张图共用一份；App 只把「进入时的初始平台」带进来（`scope`），
+ *    变化时通过 `onScope` 同步回去，下次从同一个入口进来仍是同一个平台。
+ * 3. **每个点说得清自己是什么**：只覆盖部分账号的点标「含 N/M 个账号」，
+ *    总额是倒推值的读数带 `≈`。
  *
- * 三条约束：
- * - 平台作用域受控（`scope` 由 App 持有）：从总览「月度 ›」跳进来是「全部平台」，
- *   从某个平台面板的弹窗跳进来就只看该平台。
- * - 两张图各有一份图例 state，互不影响。
- * - 月份/年份切换都可能连点，旧响应不许覆盖新选择（见两个 seq 计数器）。
+ * 三条约束：两张图各有一份图例 state（合并就是之前两张图连动的 bug）；
+ * 月份/年份可能连点，旧响应不许覆盖新选择（见 daySeq / monthSeq）；
+ * 补拉事件只重绘受影响的图，且保留旧图不闪空白。
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { api } from "./api";
-import {
-  TrendChart,
-  TrendLegend,
-  dayTrendPoints,
-  fillTrend,
-  maskTrend,
-  monthTrendPoints,
-  startIndex,
-  useTrendVisible,
-} from "./TrendChart";
+import { StatsChart, StatsLegend } from "./StatsChart";
+import { coverageLine, seriesKey, toStatsPoints, yearOptions } from "./stats";
+import { useTrendVisible } from "./TrendChart";
 import { VendorIcon } from "./VendorIcon";
-import type { DayPoint, MonthPoint, StateView } from "./types";
+import type { CreditScope, CreditSeries, StateView } from "./types";
 
-/// 与后端 `credit_year_months` 的年份校验保持一致。
+/// 与后端 `credit_scope_days` / `credit_scope_months` 的年份校验保持一致。
 const MIN_YEAR = 2000;
 
 function pad2(n: number): string {
@@ -47,24 +43,144 @@ function daysInMonth(year: number, month: number): number {
   return new Date(year, month, 0).getDate();
 }
 
-/// `YYYY-MM-DD` → 本地 0 点。
-function parseYmd(s: string): Date {
-  const [y, m, d] = s.split("-").map(Number);
-  return new Date(y, m - 1, d);
+/// 一个时段切换器里的一项（月份或年份）。`disabled` 用于未来时段。
+interface PeriodItem {
+  value: number;
+  label: string;
+  disabled?: boolean;
 }
 
-/// 本地日期 → `YYYY-MM-DD`。
-function ymd(d: Date): string {
-  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
-}
+/**
+ * 时段切换：`‹` `›` 翻页 + 中间标签点开选择器。
+ *
+ * 选择器用 portal 挂到 body + fixed 定位：卡片在滚动容器（`main`）里，
+ * 直接绝对定位会被 `overflow-y:auto` 裁掉或带着滚动条错位。两处都做了翻转
+ * 与夹取，屏幕最右边/最下边也打不开边界外。
+ */
+function PeriodNav({
+  label,
+  prevAria,
+  nextAria,
+  prevTitle,
+  nextTitle,
+  canPrev,
+  canNext,
+  onPrev,
+  onNext,
+  items,
+  value,
+  onPick,
+}: {
+  label: string;
+  prevAria: string;
+  nextAria: string;
+  prevTitle: string;
+  nextTitle: string;
+  canPrev: boolean;
+  canNext: boolean;
+  onPrev: () => void;
+  onNext: () => void;
+  items: PeriodItem[];
+  value: number;
+  onPick: (v: number) => void;
+}) {
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [at, setAt] = useState<{ left: number; top: number } | null>(null);
 
-/// 相差天数；用 UTC 日序号，避开夏令时导致的 23/25 小时。
-function dayNumber(d: Date): number {
-  return Math.floor(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86_400_000);
-}
+  const close = useCallback(() => setAt(null), []);
 
-function diffDays(from: Date, to: Date): number {
-  return dayNumber(to) - dayNumber(from);
+  const open = () => {
+    const r = trigger.current?.getBoundingClientRect();
+    if (!r) return;
+    const W = 180;
+    const H = 236;
+    const left = Math.min(Math.max(8, r.left + r.width / 2 - W / 2), window.innerWidth - W - 8);
+    const top =
+      r.bottom + 6 + H > window.innerHeight ? Math.max(8, r.top - H - 6) : r.bottom + 6;
+    setAt({ left, top });
+  };
+
+  useEffect(() => {
+    if (!at) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    // fixed 浮层一旦页面滚动就和触发点错位，直接关掉比分不清位置好。
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
+    };
+  }, [at, close]);
+
+  return (
+    <div className="seg">
+      <button
+        className="seg-item"
+        onClick={onPrev}
+        disabled={!canPrev}
+        aria-label={prevAria}
+        title={prevTitle}
+      >
+        ‹
+      </button>
+      <button
+        ref={trigger}
+        className="seg-item active per-trigger"
+        onClick={() => (at ? close() : open())}
+        aria-haspopup="listbox"
+        aria-expanded={at !== null}
+        title="选择时段"
+      >
+        {label}
+        <span className="per-caret" aria-hidden="true">
+          ▾
+        </span>
+      </button>
+      <button
+        className="seg-item"
+        onClick={onNext}
+        disabled={!canNext}
+        aria-label={nextAria}
+        title={nextTitle}
+      >
+        ›
+      </button>
+      {at &&
+        createPortal(
+          <>
+            <button
+              className="per-backdrop"
+              aria-hidden="true"
+              tabIndex={-1}
+              onClick={close}
+            />
+            <div className="per-menu" role="listbox" style={{ left: at.left, top: at.top }}>
+              {items.map((it) => (
+                <button
+                  key={it.value}
+                  role="option"
+                  aria-selected={it.value === value}
+                  disabled={it.disabled}
+                  className={`per-opt ${it.value === value ? "active" : ""}`}
+                  title={it.disabled ? "还没到这一段时间" : it.label}
+                  onClick={() => {
+                    onPick(it.value);
+                    close();
+                  }}
+                >
+                  {it.label}
+                </button>
+              ))}
+            </div>
+          </>,
+          document.body,
+        )}
+    </div>
+  );
 }
 
 export function TrendsScreen({
@@ -75,8 +191,9 @@ export function TrendsScreen({
   busy,
 }: {
   view: StateView;
-  /** null = 全部平台 */
+  /** 进入这一页时的初始平台；null = 全部平台。之后的作用域由本页自己维护 */
   scope: string | null;
+  /** 作用域变化时同步回 App（下次从同一入口进来沿用） */
   onScope: (v: string | null) => void;
   /** 与总览「刷新」等价：同时刷新积分余额与明细，再重绘两张图 */
   onRefresh: () => void | Promise<void>;
@@ -88,15 +205,23 @@ export function TrendsScreen({
   const curYear = today.getFullYear();
   const curMonth = today.getMonth() + 1;
 
+  // 作用域两级：平台 → 该平台的账号。只作为初始值读一次 `scope`，
+  // 之后不再被它覆盖——否则本页的选择会被父组件的旧值弹回去。
+  const [vendor, setVendor] = useState<string | null>(scope);
+  const [accountId, setAccountId] = useState<string | null>(null);
+  const scopeObj = useMemo<CreditScope>(
+    () => ({ vendor, account_id: accountId }),
+    [vendor, accountId],
+  );
+
   const [cursor, setCursor] = useState({ year: curYear, month: curMonth });
   const [year, setYear] = useState(curYear);
-  const [days, setDays] = useState<DayPoint[] | null>(null);
-  const [months, setMonths] = useState<MonthPoint[] | null>(null);
-  // 两张图的错误各记一份：切月份成功不该顺手抹掉上一年的失败提示，反之亦然。
+  // null = 还在读；拿到信封后结构固定（点数由后端保证），不需要前端裁剪。
+  const [days, setDays] = useState<CreditSeries | null>(null);
+  const [months, setMonths] = useState<CreditSeries | null>(null);
+  // 两张图的错误各记一份：切月份成功不该顺手抹掉上一年度的失败提示。
   const [dayError, setDayError] = useState<string | null>(null);
   const [monthError, setMonthError] = useState<string | null>(null);
-  // 当前平台范围第一条官方积分变化的日期；undefined = 还在读，null = 没有官方数据。
-  const [firstChange, setFirstChange] = useState<string | null | undefined>(undefined);
 
   // 两张图各一份图例 state。合并成一份正是本次返工要修的 bug（两张图连动）。
   const [monthVisible, toggleMonth] = useTrendVisible();
@@ -106,89 +231,77 @@ export function TrendsScreen({
   const daySeq = useRef(0);
   const monthSeq = useRef(0);
 
-  // 首次变化是曲线起点；切换平台后重新读，避免拿上一个平台的起点画新图。
-  const firstSeq = useRef(0);
-  const loadFirstChange = useCallback(() => {
-    const seq = ++firstSeq.current;
-    api
-      .creditFirstChange(scope)
-      .then((v) => {
-        if (seq === firstSeq.current) setFirstChange(v);
-      })
-      .catch(() => {
-        if (seq === firstSeq.current) setFirstChange(null);
-      });
-  }, [scope]);
+  // 契约 §8：同一组参数记住最近一次结果，切回来不重新 invoke。
+  // 刷新、补拉、网页登录都会 **先清空** 再取——缓存里的正是要作废的旧数据。
+  const cache = useRef(new Map<string, CreditSeries>());
 
-  useEffect(() => {
-    setDays(null);
-    setMonths(null);
-    setFirstChange(undefined);
-    loadFirstChange();
-  }, [loadFirstChange]);
+  // 时段起止（`YYYY-MM-DD`）：补拉事件的区间判断与「数据自 … 起」的说明共用这一份。
+  // 两处各算一次，就会出现「事件说覆盖了、页面上说没覆盖」的错位。
+  const monthSpan = daysInMonth(cursor.year, cursor.month);
+  const monthStart = `${monthKey(cursor.year, cursor.month)}-01`;
+  const monthEnd = `${monthKey(cursor.year, cursor.month)}-${pad2(monthSpan)}`;
+  const yearStart = `${year}-01-01`;
+  const yearEnd = `${year}-12-31`;
 
-  /// `silent` = 后台补完官方明细后的重绘：保留旧图，不出现「正在读取」的空白。
+  /// `silent` = 后台补完/刷新后的重绘：保留旧图，不出现「正在读取」的空白。
   const loadDays = useCallback(
     (silent: boolean) => {
-      if (firstChange === undefined) return;
-      if (firstChange === null) {
-        if (!silent) {
-          setDays([]);
-          setDayError(null);
-        }
-        return;
-      }
+      const key = seriesKey(scopeObj, cursor.year, cursor.month);
       const seq = ++daySeq.current;
-      const monthStart = new Date(cursor.year, cursor.month - 1, 1);
-      const from = ymd(monthStart);
-      const span = daysInMonth(cursor.year, cursor.month);
       if (!silent) {
+        const hit = cache.current.get(key);
+        if (hit) {
+          setDays(hit);
+          setDayError(null);
+          return;
+        }
         setDays(null);
         setDayError(null);
       }
       api
-        .creditDays(scope, from, span)
-        .then((rows) => {
+        .creditScopeDays(scopeObj, cursor.year, cursor.month)
+        .then((series) => {
           if (seq !== daySeq.current) return;
-          // 坐标系固定为整月；首次变化之前、今天之后的点由 maskTrend 置空。
-          setDays(rows.slice(0, span));
+          if (cache.current.size > 60) cache.current.clear();
+          cache.current.set(key, series);
+          setDays(series);
           setDayError(null);
         })
         .catch((e) => {
           if (seq === daySeq.current) setDayError(String(e));
         });
     },
-    [scope, cursor.year, cursor.month, firstChange],
+    [scopeObj, cursor.year, cursor.month],
   );
 
   const loadMonths = useCallback(
     (silent: boolean) => {
-      if (firstChange === undefined) return;
-      if (firstChange === null) {
-        if (!silent) {
-          setMonths([]);
-          setMonthError(null);
-        }
-        return;
-      }
+      const key = seriesKey(scopeObj, year, null);
       const seq = ++monthSeq.current;
       if (!silent) {
+        const hit = cache.current.get(key);
+        if (hit) {
+          setMonths(hit);
+          setMonthError(null);
+          return;
+        }
         setMonths(null);
         setMonthError(null);
       }
       api
-        .creditYearMonths(scope, year)
-        .then((rows) => {
+        .creditScopeMonths(scopeObj, year)
+        .then((series) => {
           if (seq !== monthSeq.current) return;
-          // 坐标系固定 1–12 月；首次变化之前的月份由 maskTrend 置空。
-          setMonths(rows);
+          if (cache.current.size > 60) cache.current.clear();
+          cache.current.set(key, series);
+          setMonths(series);
           setMonthError(null);
         })
         .catch((e) => {
           if (seq === monthSeq.current) setMonthError(String(e));
         });
     },
-    [scope, year, firstChange],
+    [scopeObj, year],
   );
 
   useEffect(() => {
@@ -203,27 +316,30 @@ export function TrendsScreen({
   const refreshing = busy === "refresh";
   const refreshAll = async () => {
     await onRefresh();
-    // 刷新可能补到更早的官方数据，起点要重读；两张图静默重绘，不闪空白。
-    loadFirstChange();
+    // 刷新会落新快照、补上官方明细，缓存整体作废；两张图静默重绘，不闪空白。
+    cache.current.clear();
     loadDays(true);
     loadMonths(true);
   };
 
   // 后端把缺失的官方明细补齐后会发这条事件：只重绘被它影响到的图。
-  // 事件带平台与区间，避免「补某个平台某一年」时把所有图都重画一遍。
-  type BackfillPayload = { vendor?: string | null; from?: string; to?: string };
+  // 事件带平台 / 账号 / 区间，避免「补某个账号某一年」时把所有图都重画一遍。
+  type BackfillPayload = {
+    vendor?: string | null;
+    account_id?: string | null;
+    from?: string;
+    to?: string;
+  };
   const reloadRef = useRef<(p?: BackfillPayload) => void>(() => {});
   reloadRef.current = (p) => {
-    if (p?.vendor && scope && p.vendor !== scope) return;
-    const key = monthKey(cursor.year, cursor.month);
-    const monthFrom = `${key}-01`;
-    const monthTo = `${key}-${pad2(daysInMonth(cursor.year, cursor.month))}`;
-    const coversDay = !p?.from || !p?.to || (p.from <= monthTo && p.to >= monthFrom);
+    // 作用域对不上就直接跳过：补的是别的平台/别的账号，这两张图不会变。
+    if (p?.vendor && vendor && p.vendor !== vendor) return;
+    if (p?.account_id && accountId && p.account_id !== accountId) return;
+    const coversDay = !p?.from || !p?.to || (p.from <= monthEnd && p.to >= monthStart);
+    cache.current.clear();
     if (coversDay) loadDays(true);
     const payloadYear = p?.from ? Number(p.from.slice(0, 4)) : null;
     if (payloadYear === null || payloadYear === year) loadMonths(true);
-    // 补到更早的官方数据时，首次变化可能前移，起点也要跟着刷新。
-    loadFirstChange();
   };
   useEffect(() => {
     let alive = true;
@@ -255,9 +371,9 @@ export function TrendsScreen({
       try {
         const { listen } = await import("@tauri-apps/api/event");
         const off = await listen("ph://web-login", () => {
-          loadFirstChange();
-          loadDays(false);
-          loadMonths(false);
+          cache.current.clear();
+          loadDays(true);
+          loadMonths(true);
         });
         if (alive) unlisten = off;
         else off();
@@ -269,7 +385,7 @@ export function TrendsScreen({
       alive = false;
       unlisten?.();
     };
-  }, [loadDays, loadMonths, loadFirstChange]);
+  }, [loadDays, loadMonths]);
 
   const atCurMonth = cursor.year === curYear && cursor.month === curMonth;
   const canPrevMonth = !(cursor.year <= MIN_YEAR && cursor.month === 1);
@@ -297,47 +413,45 @@ export function TrendsScreen({
     });
   };
 
-  // 坐标系固定完整：月看 1 号到月末，年看 1–12 月。
-  // 曲线只在「首次变化之后、今天之前」绘制；区间外置空，坐标轴仍保留。
-  const monthDays = daysInMonth(cursor.year, cursor.month);
-  const monthStart = new Date(cursor.year, cursor.month - 1, 1);
-  const monthEnd = new Date(cursor.year, cursor.month, 0);
-  let dayStart = monthDays;
-  if (firstChange) {
-    const d = parseYmd(firstChange);
-    if (d <= monthStart) dayStart = 0;
-    else if (d <= monthEnd) dayStart = diffDays(monthStart, d);
-  }
-  // 余额可能早于第一笔官方流水（由次日流水反推出来）：有余额的日子不能被
-  // 「首次变化」这条起点一起抹掉，否则整月都会显示成「还没有官方数据」。
-  dayStart = startIndex(dayStart, (days ?? []).map((d) => d.known > 0));
-  const dayEnd =
-    cursor.year === curYear && cursor.month === curMonth
-      ? new Date().getDate()
-      : monthDays;
-  const monthStartIdxBase = (() => {
-    if (!firstChange) return 12;
-    const [fy, fm] = firstChange.split("-").map(Number);
-    if (fy > year) return 12;
-    if (fy < year) return 0;
-    return fm - 1;
-  })();
-  // 与月度图同理：某月有余额采样（`days > 0`）时，它不能被「首次变化」的
-  // 月份边界挡在画布外。
-  const monthStartIdx = startIndex(
-    monthStartIdxBase,
-    (months ?? []).map((m) => m.days > 0),
-  );
-  const monthEndIdx = year === curYear ? curMonth : 12;
+  /// 换平台：账号不再是同一个平台的了，必须一起清掉，否则会拿旧账号去查新平台。
+  const pickVendor = (v: string | null) => {
+    setVendor(v);
+    setAccountId(null);
+    onScope(v);
+  };
 
-  const dPoints =
-    days === null
-      ? []
-      : maskTrend(fillTrend(dayTrendPoints(days)), dayStart, dayEnd);
-  const mPoints =
-    months === null
-      ? []
-      : maskTrend(fillTrend(monthTrendPoints(months)), monthStartIdx, monthEndIdx);
+  const vendorAccounts = useMemo(
+    () => (vendor === null ? [] : view.accounts.filter((a) => a.vendor === vendor)),
+    [view.accounts, vendor],
+  );
+
+  const scopeLabel = (() => {
+    if (vendor === null) return "全部平台";
+    const p = view.platforms.find((x) => x.vendor === vendor);
+    const base = p?.display ?? vendor;
+    if (accountId === null) return base;
+    const a = vendorAccounts.find((x) => x.id === accountId);
+    return a ? `${base} · ${a.label}` : base;
+  })();
+
+  // 未来月在下拉里也要禁用：`›` 按钮禁用了，选择器却能点进还没到的月份，
+  // 用户会得到一张「所选时段还没有官方数据」的空图，看着像坏了。
+  const monthItems: PeriodItem[] = Array.from({ length: 12 }, (_, i) => {
+    const m = i + 1;
+    return {
+      value: m,
+      label: `${m} 月`,
+      disabled: cursor.year === curYear && m > curMonth,
+    };
+  });
+  const yearItems: PeriodItem[] = yearOptions(curYear, MIN_YEAR).map((y) => ({
+    value: y,
+    label: `${y} 年`,
+  }));
+
+  // `null` 原样留在点里：读数显示「—」，画线才取 0。
+  const dPoints = days === null ? [] : toStatsPoints(days.points, false);
+  const mPoints = months === null ? [] : toStatsPoints(months.points, true);
   const dHasAny = dPoints.some(
     (p) => p.total !== null || p.up !== null || p.down !== null,
   );
@@ -345,10 +459,15 @@ export function TrendsScreen({
     (p) => p.total !== null || p.up !== null || p.down !== null,
   );
 
-  const scopeDisplay =
-    scope === null
-      ? "全部平台"
-      : (view.platforms.find((p) => p.vendor === scope)?.display ?? scope);
+  // 「数据自 … 起」的说明：年度图左边十几个空格必须有交代，
+  // 否则用户会把「这段本来就没有官方明细」当成图画坏了。
+  const dayCoverage = days === null ? "" : coverageLine(monthStart, monthEnd, days.first_flow);
+  const yearCoverage =
+    months === null ? "" : coverageLine(yearStart, yearEnd, months.first_flow);
+
+  // 整页都没有官方明细时只留一处提示：两张卡各写一遍同样的话是噪声，
+  // 而且这种状态下月份/年份切换也点不出内容。
+  const noOfficial = days?.first_flow === null && months?.first_flow === null;
 
   return (
     <div className="trends-page">
@@ -356,7 +475,7 @@ export function TrendsScreen({
         <div>
           <h1>统计</h1>
           <p className="sub">
-            每月固定 1 号到月末、每年固定 1–12 月；曲线从首次积分变化开始。
+            每月 1 号到月末、每年 1–12 月；缺官方明细的日子按无变化连线，悬停读数显示 —。
           </p>
         </div>
         <div className="acts">
@@ -375,8 +494,8 @@ export function TrendsScreen({
         <label>平台</label>
         <div className="seg seg-platforms">
           <button
-            className={`seg-item ${scope === null ? "active" : ""}`}
-            onClick={() => onScope(null)}
+            className={`seg-item ${vendor === null ? "active" : ""}`}
+            onClick={() => pickVendor(null)}
             title="全部平台"
           >
             <span className="seg-label">全部平台</span>
@@ -384,8 +503,8 @@ export function TrendsScreen({
           {view.platforms.map((p) => (
             <button
               key={p.vendor}
-              className={`seg-item ${scope === p.vendor ? "active" : ""}`}
-              onClick={() => onScope(p.vendor)}
+              className={`seg-item ${vendor === p.vendor ? "active" : ""}`}
+              onClick={() => pickVendor(p.vendor)}
               title={p.display}
             >
               <VendorIcon vendor={p.vendor} size={14} />
@@ -393,84 +512,122 @@ export function TrendsScreen({
             </button>
           ))}
         </div>
+        {/* 三级作用域的第三级：选中具体平台后才有「账号」这一档 */}
+        {vendor !== null && (
+          <div className="stats-account">
+            <label htmlFor="stats-account">账号</label>
+            <select
+              id="stats-account"
+              className="select"
+              value={accountId ?? ""}
+              onChange={(e) => setAccountId(e.target.value === "" ? null : e.target.value)}
+            >
+              <option value="">全部账号</option>
+              {vendorAccounts.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
       </div>
 
-      <section className="bcard">
-        <div className="tsec">
-          <div className="tsec-head">
-            <h4>月度统计 · {scopeDisplay}</h4>
-            <div className="seg">
-              <button
-                className="seg-item"
-                onClick={() => stepMonth(-1)}
-                disabled={!canPrevMonth}
-                aria-label="上一个月"
-                title="上一个月"
-              >
-                ‹
-              </button>
-              <span className="seg-item active">{monthKey(cursor.year, cursor.month)}</span>
-              <button
-                className="seg-item"
-                onClick={() => stepMonth(1)}
-                disabled={!canNextMonth}
-                aria-label="下一个月"
-                title={canNextMonth ? "下一个月" : "已经是最新的一个月"}
-              >
-                ›
-              </button>
+      {noOfficial ? (
+        <section className="bcard">
+          <p className="panel-empty">还没有官方明细数据，点刷新补拉</p>
+        </section>
+      ) : (
+        <>
+          <section className="bcard">
+            <div className="tsec">
+              <div className="tsec-head">
+                <h4>月度统计 · {scopeLabel}</h4>
+                <PeriodNav
+                  label={monthKey(cursor.year, cursor.month)}
+                  prevAria="上一个月"
+                  nextAria="下一个月"
+                  prevTitle="上一个月"
+                  nextTitle={canNextMonth ? "下一个月" : "已经是最新的一个月"}
+                  canPrev={canPrevMonth}
+                  canNext={canNextMonth}
+                  onPrev={() => stepMonth(-1)}
+                  onNext={() => stepMonth(1)}
+                  items={monthItems}
+                  value={cursor.month}
+                  onPick={(m) => setCursor((prev) => ({ ...prev, month: m }))}
+                />
+              </div>
+              <StatsLegend visible={monthVisible} onToggle={toggleMonth} />
+              {dayError && <p className="hint warn">{dayError}</p>}
+              {days === null ? (
+                <p className="panel-empty">正在读取…</p>
+              ) : days.first_flow === null ? (
+                <p className="panel-empty">还没有官方明细数据，点刷新补拉</p>
+              ) : !dHasAny ? (
+                <p className="panel-empty">
+                  {dayCoverage || "所选时段还没有官方数据"}
+                </p>
+              ) : (
+                <>
+                  {dayCoverage && <p className="hint stats-coverage">{dayCoverage}</p>}
+                  <StatsChart
+                    points={dPoints}
+                    visible={monthVisible}
+                    height={250}
+                    accountsTotal={days.accounts_total}
+                  />
+                </>
+              )}
             </div>
-          </div>
-          <TrendLegend visible={monthVisible} onToggle={toggleMonth} />
-          {dayError && <p className="hint warn">{dayError}</p>}
-          {days === null ? (
-            <p className="panel-empty">正在读取…</p>
-          ) : !dHasAny ? (
-            <p className="panel-empty">所选时段还没有官方数据</p>
-          ) : (
-            <TrendChart points={dPoints} visible={monthVisible} height={250} />
-          )}
-        </div>
-      </section>
+          </section>
 
-      <section className="bcard" style={{ marginTop: 12 }}>
-        <div className="tsec">
-          <div className="tsec-head">
-            <h4>年度统计 · {scopeDisplay}</h4>
-            <div className="seg">
-              <button
-                className="seg-item"
-                onClick={() => stepYear(-1)}
-                disabled={!canPrevYear}
-                aria-label="上一年"
-                title="上一年"
-              >
-                ‹
-              </button>
-              <span className="seg-item active">{year} 年</span>
-              <button
-                className="seg-item"
-                onClick={() => stepYear(1)}
-                disabled={!canNextYear}
-                aria-label="下一年"
-                title={canNextYear ? "下一年" : "已经是最新的一年"}
-              >
-                ›
-              </button>
+          <section className="bcard" style={{ marginTop: 12 }}>
+            <div className="tsec">
+              <div className="tsec-head">
+                <h4>年度统计 · {scopeLabel}</h4>
+                <PeriodNav
+                  label={`${year} 年`}
+                  prevAria="上一年"
+                  nextAria="下一年"
+                  prevTitle="上一年"
+                  nextTitle={canNextYear ? "下一年" : "已经是最新的一年"}
+                  canPrev={canPrevYear}
+                  canNext={canNextYear}
+                  onPrev={() => stepYear(-1)}
+                  onNext={() => stepYear(1)}
+                  items={yearItems}
+                  value={year}
+                  onPick={setYear}
+                />
+              </div>
+              <StatsLegend visible={yearVisible} onToggle={toggleYear} />
+              {monthError && <p className="hint warn">{monthError}</p>}
+              {months === null ? (
+                <p className="panel-empty">正在读取…</p>
+              ) : months.first_flow === null ? (
+                <p className="panel-empty">还没有官方明细数据，点刷新补拉</p>
+              ) : !mHasAny ? (
+                <p className="panel-empty">
+                  {yearCoverage || "所选年份还没有官方数据"}
+                </p>
+              ) : (
+                <>
+                  {yearCoverage && <p className="hint stats-coverage">{yearCoverage}</p>}
+                  {/* labelAll：12 个月逐点标注，横轴缺哪个月都得看得见（窄屏由组件降级抽稀） */}
+                  <StatsChart
+                    points={mPoints}
+                    labelAll
+                    visible={yearVisible}
+                    height={230}
+                    accountsTotal={months.accounts_total}
+                  />
+                </>
+              )}
             </div>
-          </div>
-          <TrendLegend visible={yearVisible} onToggle={toggleYear} />
-          {monthError && <p className="hint warn">{monthError}</p>}
-          {months === null ? (
-            <p className="panel-empty">正在读取…</p>
-          ) : !mHasAny ? (
-            <p className="panel-empty">所选年份还没有官方数据</p>
-          ) : (
-            // labelAll：12 个月必须逐点标注，横轴缺哪个月都得看得见
-            <TrendChart points={mPoints} visible={yearVisible} height={230} labelAll />
-          )}
-        </div>
-      </section>
+          </section>
+        </>
+      )}
     </div>
   );
 }

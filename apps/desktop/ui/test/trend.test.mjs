@@ -55,7 +55,15 @@ test("缺数据断线，不补 0", () => {
   assert.match(CHART, /down: r\.down,/);
   assert.ok(APP.includes("dayTrendPoints(trend)"), "总览卡片走共用映射");
   assert.ok(MODAL.includes("dayTrendPoints(days)"), "平台弹窗走共用映射");
-  assert.ok(TRENDS.includes("dayTrendPoints(days)"), "统计页月度走共用映射");
+  // 统计页换成新契约的映射：`null` 一路留到读数（显示「—」），只有画线才取 0。
+  assert.ok(
+    TRENDS.includes("toStatsPoints(days.points, false)"),
+    "统计页月度走 stats.toStatsPoints，null 原样保留",
+  );
+  assert.ok(
+    !TRENDS.includes("fillTrend(") && !TRENDS.includes("maskTrend("),
+    "统计页不得再把 null 填成 0 / 沿用前值（新契约由后端返回 null）",
+  );
 });
 
 test("平台弹窗只保留最近 7 天，月度/年度下钻已迁到统计页", () => {

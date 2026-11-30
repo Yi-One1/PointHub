@@ -115,7 +115,8 @@ type Tab = "overview" | "accounts" | "trends" | "usage";
 export default function App() {
   const [view, setView] = useState<StateView | null>(null);
   const [tab, setTab] = useState<Tab>("overview");
-  // 统计页看哪个平台；null = 全部平台。受控在这一层，总览与弹窗都能把用户送过去。
+  // 进入统计页时的初始平台；null = 全部平台。三级作用域（平台 → 账号）由统计页
+  // 自己维护，这里只负责「从哪进来就先看哪个平台」，并在它变化时同步回来。
   const [trendScope, setTrendScope] = useState<string | null>(null);
   // 明细页看哪个账号；null = 由明细页自己选第一个。
   const [usageAccount, setUsageAccount] = useState<string | null>(null);

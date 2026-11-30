@@ -230,6 +230,52 @@ export interface DayPoint {
   down: number | null;
 }
 
+/**
+ * 统计图的一个点：月度图 = 一天，年度图 = 一月。与 Rust `CreditPoint` 一一对应。
+ *
+ * 与 `DayPoint` 刻意分开：`DayPoint.total` 是 `f64`（0 与「未知」分不开）、
+ * `date` 是 `MM-DD`（年度图跨年歧义）、也没有「含几个账号」的表达。
+ */
+export interface CreditPoint {
+  /** `YYYY-MM-DD`；年度图为该月取值日 */
+  date: string;
+  /** 余额合计；null = 无锚点 / 超出回看窗口，界面留空不连线，**不是 0** */
+  total: number | null;
+  /** 参与 total 的账号数；total 为 null 时 0 */
+  accounts: number;
+  /** 官方获得之和；null = 该点没有任何官方明细 */
+  up: number | null;
+  /** 官方消耗之和（正数）；同上 */
+  down: number | null;
+  /**
+   * true = 当天有实测快照，**且**展示值就取自那次实测；
+   * false = 展示值不是实测值（必然是倒推出来的，读数加 ≈）。
+   * 「有快照但展示值是倒推的」也算 false：不能让编出来的数看着像实测。
+   */
+  sampled: boolean;
+}
+
+/** 统计页一次请求的整体信封（`credit_scope_days` / `credit_scope_months`）。 */
+export interface CreditSeries {
+  /** 作用域内账号总数，「含 2/3 个账号」的分母 */
+  accounts_total: number;
+  /** 该作用域最早一笔官方明细；null = 整图空状态 */
+  first_flow: string | null;
+  /** 升序、定长（月度 28–31，年度 12）、不跳点 */
+  points: CreditPoint[];
+}
+
+/**
+ * 统计页的作用域：两张图共用一份。
+ *
+ * 只传 `account_id`（全局唯一）即可定位账号；`vendor` 与账号平台冲突时后端报错。
+ * 两个都为 null = 全部平台。
+ */
+export interface CreditScope {
+  vendor: string | null;
+  account_id: string | null;
+}
+
 /** 一条活动流水 */
 export interface ActivityEvent {
   at: number;

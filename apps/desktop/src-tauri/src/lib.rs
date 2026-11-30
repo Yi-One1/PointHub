@@ -128,6 +128,8 @@ pub fn run() {
             commands::credit_days,
             commands::credit_first_change,
             commands::credit_year_months,
+            commands::credit_scope_days,
+            commands::credit_scope_months,
             commands::usage_detail,
             web_login::web_login,
             commands::set_account_enabled,

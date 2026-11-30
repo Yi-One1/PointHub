@@ -669,6 +669,169 @@ pub async fn credit_year_months(
     Ok(rows)
 }
 
+/// 统计页的作用域入参（整体传一个结构体）。
+///
+/// `account_id` 落 snake_case：Tauri 默认会把命令参数名转成 camelCase，
+/// 用结构体整体传 `scope` 就不存在这个歧义。
+#[derive(Debug, Clone, Deserialize)]
+pub struct ScopeInput {
+    #[serde(default)]
+    pub vendor: Option<String>,
+    #[serde(default)]
+    pub account_id: Option<String>,
+}
+
+/// 把前端传的作用域解析成引擎口径。
+///
+/// 账号只认全局唯一的 `Account.id`（不按 label 模糊匹配）；不存在与平台矛盾
+/// 都在这里报错，文案与契约 §3 一致。
+fn resolve_scope(
+    engine: &ph_engine::Engine,
+    scope: ScopeInput,
+) -> Result<ph_engine::TrendScope, String> {
+    let vendor = parse_vendor_filter(scope.vendor)?;
+    let account_id = match scope.account_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        None => None,
+        Some(id) => {
+            let account = engine
+                .accounts()
+                .iter()
+                .find(|a| a.id == id)
+                .ok_or_else(|| format!("账号不存在：{id}"))?;
+            if let Some(v) = vendor {
+                if account.vendor != v {
+                    return Err(format!("账号 {id} 不属于平台 {}", v.id()));
+                }
+            }
+            Some(id.to_string())
+        }
+    };
+    Ok(ph_engine::TrendScope { vendor, account_id })
+}
+
+/// 统计页月度序列：作用域内该月逐日（本月到今天为止）。
+///
+/// 先用缓存秒开，缺的官方明细在后台按作用域补拉，补完发 `ph://usage-backfill`
+/// （事件里带 `account_id`，前端据此决定重绘哪张图）。
+#[tauri::command]
+pub async fn credit_scope_days(
+    app: AppHandle,
+    state: State<'_, SharedState>,
+    scope: ScopeInput,
+    year: i32,
+    month: u32,
+) -> Result<ph_engine::CreditSeries, String> {
+    remote_guard(state.inner()).await?;
+    if !(2000..=2100).contains(&year) {
+        return Err(format!("年份应落在 2000–2100 之间：{year}"));
+    }
+    if !(1..=12).contains(&month) {
+        return Err(format!("月份应落在 1–12 之间：{month}"));
+    }
+
+    let (scope, series) = {
+        let engine = state.engine.lock().await;
+        let scope = resolve_scope(&engine, scope)?;
+        let series = engine.credit_points_days(&scope, year, month);
+        (scope, series)
+    };
+
+    // 补拉区间：本月 1 号到月末（未来日期由规划层截到今天）。
+    if let (Some(start), Some(end)) = (
+        chrono::NaiveDate::from_ymd_opt(year, month, 1),
+        month_end(year, month),
+    ) {
+        spawn_usage_backfill_for(&app, &scope, start, end);
+    }
+    Ok(series)
+}
+
+/// 统计页年度序列：固定 12 个点，口径见 `Engine::credit_points_months`。
+///
+/// 未来年不报错，返回 12 个三线全 `None` 的占位点。
+#[tauri::command]
+pub async fn credit_scope_months(
+    app: AppHandle,
+    state: State<'_, SharedState>,
+    scope: ScopeInput,
+    year: i32,
+) -> Result<ph_engine::CreditSeries, String> {
+    remote_guard(state.inner()).await?;
+    if !(2000..=2100).contains(&year) {
+        return Err(format!("年份应落在 2000–2100 之间：{year}"));
+    }
+
+    let (scope, series) = {
+        let engine = state.engine.lock().await;
+        let scope = resolve_scope(&engine, scope)?;
+        let series = engine.credit_points_months(&scope, year);
+        (scope, series)
+    };
+
+    if let (Some(start), Some(end)) = (
+        chrono::NaiveDate::from_ymd_opt(year, 1, 1),
+        chrono::NaiveDate::from_ymd_opt(year, 12, 31),
+    ) {
+        spawn_usage_backfill_for(&app, &scope, start, end);
+    }
+    Ok(series)
+}
+
+/// 某月最后一天（补拉区间要按整月切，超出今天的部分由规划层截断）。
+fn month_end(year: i32, month: u32) -> Option<chrono::NaiveDate> {
+    let (next_year, next_month) = if month == 12 {
+        (year + 1, 1)
+    } else {
+        (year, month + 1)
+    };
+    chrono::NaiveDate::from_ymd_opt(next_year, next_month, 1)
+        .map(|d| d - chrono::Duration::days(1))
+}
+
+/// 后台补拉**某个作用域**需要的官方明细，完成后通知界面重绘。
+///
+/// 与旧 `spawn_usage_backfill` 的差别只有两点：按作用域规划（账号作用域只补
+/// 该账号），以及事件里带上 `account_id`。旧命令仍走旧函数，行为不变。
+fn spawn_usage_backfill_for(
+    app: &AppHandle,
+    scope: &ph_engine::TrendScope,
+    from: chrono::NaiveDate,
+    to: chrono::NaiveDate,
+) {
+    let app = app.clone();
+    let scope = scope.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<SharedState>();
+        // 持锁只做任务规划；网络请求在锁外，不会卡住统计图与明细页。
+        let plans = {
+            let mut engine = state.engine.lock().await;
+            engine.plan_usage_backfill_for(&scope, from, to)
+        };
+        if plans.is_empty() {
+            return;
+        }
+        let mut applied = false;
+        for batch in plans.chunks(2) {
+            let results = ph_engine::Engine::fetch_backfill_batch(batch).await;
+            let mut engine = state.engine.lock().await;
+            for result in results {
+                applied |= engine.apply_backfill_account(result);
+            }
+        }
+        if applied {
+            let _ = app.emit(
+                "ph://usage-backfill",
+                UsageBackfillEvent {
+                    vendor: scope.vendor.map(|v| v.id().to_string()),
+                    account_id: scope.account_id.clone(),
+                    from: from.format("%Y-%m-%d").to_string(),
+                    to: to.format("%Y-%m-%d").to_string(),
+                },
+            );
+        }
+    });
+}
+
 /// 后台补拉统计所需的官方明细，完成后通知界面重绘。
 ///
 /// 必须异步：统计页要先按缓存秒开，不能等平台接口。
@@ -676,6 +839,9 @@ pub async fn credit_year_months(
 #[derive(Clone, Serialize)]
 struct UsageBackfillEvent {
     vendor: Option<String>,
+    /// 账号作用域补拉时才有值；前端按 `(vendor, account_id)` 判断是否重绘。
+    /// 没有就是 `null`（不用 skip——前端按 `=== null` 判断，字段缺失会变成 undefined）。
+    account_id: Option<String>,
     from: String,
     to: String,
 }
@@ -710,6 +876,7 @@ fn spawn_usage_backfill(
                 "ph://usage-backfill",
                 UsageBackfillEvent {
                     vendor: vendor.map(|v| v.id().to_string()),
+                    account_id: None,
                     from: from.format("%Y-%m-%d").to_string(),
                     to: to.format("%Y-%m-%d").to_string(),
                 },

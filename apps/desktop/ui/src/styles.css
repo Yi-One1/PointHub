@@ -1722,6 +1722,139 @@ textarea {
   font-size: 14px;
 }
 
+/* 统计页三级作用域的第二级：选中具体平台后才出现的账号下拉 */
+.stats-account {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.stats-account > label {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+/* 时段切换器中间的标签：点一下弹出选择器 */
+.per-trigger {
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.per-caret {
+  font-size: 9px;
+  line-height: 1;
+  color: var(--faint);
+}
+
+/* 时段选择器浮层：portal 到 body、fixed 定位（卡片在滚动容器里，绝对定位会被裁） */
+.per-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: default;
+}
+
+.per-menu {
+  position: fixed;
+  z-index: 61;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 2px;
+  width: 180px;
+  max-height: 236px;
+  overflow-y: auto;
+  padding: 5px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: var(--shadow-hover);
+}
+
+.per-opt {
+  padding: 6px 4px;
+  border: none;
+  border-radius: 7px;
+  background: none;
+  font-size: 12px;
+  color: var(--muted);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.per-opt:hover {
+  background: var(--bg);
+  color: var(--text);
+}
+
+.per-opt.active {
+  background: var(--bg);
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* 未来月份/年份点不动：和 `‹ ›` 的禁用态同一档透明度 */
+.per-opt:disabled {
+  opacity: 0.38;
+}
+
+/* 曲线图能收键盘焦点（左右方向键逐点读数），焦点必须看得见 */
+.stats-chart svg:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: 6px;
+}
+
+.stats-tip em {
+  display: block;
+  margin-top: 3px;
+  font-style: normal;
+  font-size: 11px;
+  /* 这条是信息不是装饰（「含 2/3 个账号」），用 --muted 保证 4.5:1 */
+  color: var(--muted);
+  /* 长/短两版由 fitNote 按实测宽度选（见 StatsChart 的 noteText）。
+     这里**故意不加 white-space: nowrap**：nowrap + 宽度算错 = 文字溢出卡片边框，
+     比换行更难看，而且「放不下就退短版」这条规则在视觉上就失效了。
+     规则判错时必须看得出来——换行是可见的，溢出到卡片外是看不见的。 */
+}
+
+/* 只有一个月有数据时，单点段画成实心点 + 数值：短横线在整年坐标里像个脏点 */
+.stats-val {
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 「数据自 2026-11-01 起，此前无官方明细」：解释左侧空白，不占图高 */
+.stats-coverage {
+  margin: 0 0 6px;
+  font-size: 12px;
+}
+
+/* 窄屏：作用域两级改成上下排，否则平台网格 + 账号下拉会把卡片撑出横向滚动 */
+@media (max-width: 760px) {
+  .stats-account {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+  }
+
+  .stats-account .select {
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+  }
+
+  .trends-page .tsec-head {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+}
+
 .toast-stack {
   position: fixed;
   right: 18px;

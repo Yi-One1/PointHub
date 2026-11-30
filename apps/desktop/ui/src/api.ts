@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   ClientStatus,
+  CreditScope,
+  CreditSeries,
   DayPoint,
   LanInfo,
   LocalImportStatus,
@@ -42,6 +44,18 @@ export const api = {
   /** 某一年 1~12 月的三项汇总，固定 12 条（没采样的月 days 为 0） */
   creditYearMonths: (vendor: string | null, year: number) =>
     invoke<MonthPoint[]>("credit_year_months", { vendor, year }),
+  /**
+   * 统计页月度图：作用域内某月每一天，定长 28–31 点。
+   *
+   * 结构体整体传参（`scope` 里的 `account_id` 落 snake_case），避开 Tauri
+   * 参数名的 camelCase 歧义。口径与 `credit_days` 不同：点数固定、缺数据是
+   * `null` 而不是 0，还带「含几个账号 / 是否倒推」。
+   */
+  creditScopeDays: (scope: CreditScope, year: number, month: number) =>
+    invoke<CreditSeries>("credit_scope_days", { scope, year, month }),
+  /** 统计页年度图：作用域内某年 12 个月，固定 12 点（未来月三线全 null） */
+  creditScopeMonths: (scope: CreditScope, year: number) =>
+    invoke<CreditSeries>("credit_scope_months", { scope, year }),
   /** 某账号的积分明细；只返回官方数据，未登录网页或接口失败时为空并带提示 */
   usageDetail: (
     accountId: string,

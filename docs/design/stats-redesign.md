@@ -105,6 +105,13 @@ credit_scope_both(state, app, scope: ScopeInput, month_year: i32, month: u32, ye
 - 曲线**沿用 `TrendChart.tsx` 的 `smoothPath`（Fritsch–Carlson），不重写公式**；每个 key 单独切「连续非 `null` 区间」逐段调用（单点区间它已画成短横线）。取 0 只在一处：`const plot = (v: number | null) => v ?? 0`，读数 `v == null ? "—" : fmt(v)`，禁止组件里散落 `|| 0`。
 - 悬停读数：`≈` 只加在积分线（`sampled === false`；新增/消耗是明细直接求和，加 ≈ 等于把真数据说成估算）。`total === null` 按 `accounts` + 有无 `up/down` 判**三态**，不许合并成一句：`0 < accounts < accounts_total` → 「只含 N/M 个账号」（覆盖不足，补拉也补不回）；`accounts === 0` 且 `up/down` 全 null → 「该范围还没有官方明细」；`accounts === 0` 但 `up/down` 有值 → 「这段只有流水，无余额快照」（§8 末句：更早年份允许只有流水）。**未来点（未来月或本月今天之后）不属于这三态**：年度图的未来月与本月补齐的占位点 `total/accounts/up/down` 全空，但那不是「缺明细」（§6 要求占位不跳点），落进第 2 态就是对着未发生的日期说假话，须单独第四态「还没到，暂无数据」（短版「还没到」），且不得带补拉暗示。动作类提示（点刷新补拉）只放页级/面板空状态，不放进悬停卡——`.ttip` 是 `pointer-events: none`，写进去就是误导；`first_flow === null` 走空状态，不画假线。**轴的显隐与画哪几条线，按线独立判定**（哪条线整段无点，该线与其轴都不出现，判据落在 `stats.ts` 的 `presenceOf` / `visibilityOf` 纯函数里，组件不许再有 `visible.includes(...)` 式的布尔）：把三条线压进一个 `hasFlow` 布尔，就会在「关掉消耗、只剩全 null 的新增」时画出一条不存在的右轴——和三态的坑同源，别在组合判断上再压一次。
 
+### 7.2 时段切换器（`‹` `›` `▾` 与弹层）
+
+- **点图不抢焦点**：鼠标点图表只是为了看读数，`onMouseDown` 要 `preventDefault()`——否则整张图外面会出现一圈焦点框。Tab 进入时焦点环照旧（方向键逐点读数不能因此丢掉）。
+- **弹层自己的滚动不算「页面滚动」**：年份列表到今年有二十多项，必然要滚轮或拖右侧滚动条；关闭弹层的判据只能是 scroll 事件的 `target` 不在 `.per-menu` 内。再加 `overscroll-behavior: contain`，滚到顶/底也不把滚动传给页面，否则会「滚到底 → 页面动 → 弹层关」。
+- **选项永不折行**：弹层 3 列，宽度 **216px**（`open()` 里的定位常量 `W` 必须与 CSS 同值）；加粗的选中项「2026 年」在旧宽度 180px 下会被折成两行，看起来像选中了两格。`white-space: nowrap` 守住这条。
+- **符号不比正文小**：`‹` `›` 17px（`.per-arrow`）、`▾` 11px（`.per-caret`），12px 正文下这三个符号太细小。
+
 ## 8. 性能与上限（定死的数字）
 
 | 项 | 上限 |

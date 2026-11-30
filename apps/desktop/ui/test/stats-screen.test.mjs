@@ -224,9 +224,34 @@ test("时段切换：标签可点开选择器，未来时段禁用，浮层能�
   // 浮层 portal 到 body + 边界夹取，不被滚动容器裁掉
   assert.match(TRENDS, /createPortal\(/);
   assert.match(TRENDS, /Math\.min\(Math\.max\(8, /, "边界要夹取，屏幕边上也要看得见");
-  assert.match(TRENDS, /window\.addEventListener\("scroll", close, true\)/, "滚动时关掉，避免和触发点错位");
+  assert.match(TRENDS, /window\.addEventListener\("scroll", onScroll, true\)/, "页面滚动时关掉，避免和触发点错位");
   assert.match(TRENDS, /if \(e\.key === "Escape"\) close\(\);/);
   assert.match(CSS, /\.per-menu \{[\s\S]{0,200}position: fixed/);
+});
+
+test("S2 切换器：点图不抢焦点，弹层内滚动不关闭，选项不折行，符号放大", () => {
+  // ③ 点击图表只用来读数，不抢焦点——否则整张图外面会多出一圈焦点框
+  assert.match(STATS, /onMouseDown=\{\(e\) => e\.preventDefault\(\)\}/);
+  // Tab 进入时焦点环仍要在（键盘可达性不降级）
+  assert.match(CSS, /\.stats-chart svg:focus-visible \{[^}]*outline: 2px solid var\(--accent\)/);
+
+  // ④ 年份列表要滚 26 项：浮层自己的滚动（滚轮 / 拖滚动条）不能把它关掉，
+  //    判据是 scroll 事件的 target 是否落在 .per-menu 里；页面滚动仍然关闭。
+  assert.match(
+    TRENDS,
+    /const onScroll = \(e: Event\) => \{[\s\S]{0,200}closest\?\.\("\.per-menu"\)[\s\S]{0,60}return;[\s\S]{0,60}close\(\);/,
+  );
+  assert.match(CSS, /\.per-menu \{[^}]*overscroll-behavior: contain/);
+
+  // ④ 选中项加粗后也不能折成两行：弹层加宽，选项禁止换行，定位常量与 CSS 同宽
+  assert.match(TRENDS, /const W = 216;/);
+  assert.match(CSS, /\.per-menu \{[^}]*width: 216px/);
+  assert.match(CSS, /\.per-opt \{[^}]*white-space: nowrap/);
+
+  // ⑧ ‹ › ▾ 比正文大一档，不再需要瞄准
+  assert.match(TRENDS, /className="seg-item per-arrow"/);
+  assert.match(CSS, /\.per-arrow \{[^}]*font-size: 17px/);
+  assert.match(CSS, /\.per-caret \{[^}]*font-size: 11px/);
 });
 
 test("空状态与空图：没有官方明细就提示去刷新，不画假线", () => {

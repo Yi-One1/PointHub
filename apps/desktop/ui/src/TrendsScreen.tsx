@@ -92,7 +92,7 @@ function PeriodNav({
   const open = () => {
     const r = trigger.current?.getBoundingClientRect();
     if (!r) return;
-    const W = 180;
+    const W = 216;
     const H = 236;
     const left = Math.min(Math.max(8, r.left + r.width / 2 - W / 2), window.innerWidth - W - 8);
     const top =
@@ -106,12 +106,19 @@ function PeriodNav({
       if (e.key === "Escape") close();
     };
     // fixed 浮层一旦页面滚动就和触发点错位，直接关掉比分不清位置好。
+    // 但浮层**自己**的滚动（年份列表很长，滚轮/拖右侧滚动条）不算：
+    // 那是用户在列表里找年份，关掉弹层等于把他刚做的事作废。
+    const onScroll = (e: Event) => {
+      const t = e.target as Element | null;
+      if (t?.closest?.(".per-menu")) return;
+      close();
+    };
     window.addEventListener("keydown", onKey);
-    window.addEventListener("scroll", close, true);
+    window.addEventListener("scroll", onScroll, true);
     window.addEventListener("resize", close);
     return () => {
       window.removeEventListener("keydown", onKey);
-      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("resize", close);
     };
   }, [at, close]);
@@ -119,7 +126,7 @@ function PeriodNav({
   return (
     <div className="seg">
       <button
-        className="seg-item"
+        className="seg-item per-arrow"
         onClick={onPrev}
         disabled={!canPrev}
         aria-label={prevAria}
@@ -141,7 +148,7 @@ function PeriodNav({
         </span>
       </button>
       <button
-        className="seg-item"
+        className="seg-item per-arrow"
         onClick={onNext}
         disabled={!canNext}
         aria-label={nextAria}

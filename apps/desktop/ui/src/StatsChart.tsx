@@ -258,6 +258,9 @@ export function StatsChart({
           role="img"
           tabIndex={0}
           aria-label={`积分曲线：${first} 至 ${last}，用左右方向键逐点读数`}
+          // 鼠标点击不要抢焦点：点一下图只为了看读数，不该在整张图外面出现
+          // 一圈焦点框（Tab 进来时仍然有，键盘可达性不受影响）。
+          onMouseDown={(e) => e.preventDefault()}
           onKeyDown={(e) => {
             if (e.key === "ArrowRight") {
               e.preventDefault();

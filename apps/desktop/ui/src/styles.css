@@ -1746,8 +1746,15 @@ textarea {
   font-variant-numeric: tabular-nums;
 }
 
+/* 翻页符号比正文大一档：‹ › 在 12px 下太细小，点起来得瞄准 */
+.per-arrow {
+  font-size: 17px;
+  line-height: 1;
+  padding: 3px 10px;
+}
+
 .per-caret {
-  font-size: 9px;
+  font-size: 11px;
   line-height: 1;
   color: var(--faint);
 }
@@ -1769,9 +1776,12 @@ textarea {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 2px;
-  width: 180px;
+  /* 三列 × 每格约 67px：「2026 年」加粗也能一行放下（旧宽 180px 时会被折成两行） */
+  width: 216px;
   max-height: 236px;
   overflow-y: auto;
+  /* 列表滚到顶/底时不要把滚动传给页面：页面一滚，弹层就会关 */
+  overscroll-behavior: contain;
   padding: 5px;
   background: var(--surface);
   border: 1px solid var(--line);
@@ -1788,6 +1798,8 @@ textarea {
   color: var(--muted);
   text-align: center;
   font-variant-numeric: tabular-nums;
+  /* 宽度算错时宁可溢出也绝不折行：折成两行的选项会把整格撑高，看着像选中了两个 */
+  white-space: nowrap;
 }
 
 .per-opt:hover {

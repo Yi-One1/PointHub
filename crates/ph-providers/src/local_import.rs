@@ -498,6 +498,24 @@ fn decrypt_v10(who: &str, key: &[u8], raw: &[u8]) -> Result<Vec<u8>> {
 const CODEARTS_DIR: &str = "codearts";
 const CODEARTS_SECRET_DIR: &str = "secretStorage";
 
+/// 重新读取本机客户端**当前**的华为云码道登录态，供续期使用。
+///
+/// IAM 临时凭据由客户端自己轮换（客户端刷新后旧 AK/SK 立即失效），
+/// 所以续期优先重读本机文件，而不是拿拷贝出来的令牌去换——那样会和客户端
+/// 抢同一个刷新令牌。`expected_uid` 用来防止误用「客户端已切到别的账号」的登录态。
+pub(crate) fn reload_codearts(expected_uid: Option<&str>) -> Result<LocalCredential> {
+    let home = home_dir().ok_or_else(|| Error::Unsupported("本机导入仅支持 Windows".into()))?;
+    let found = codearts_credential(&home)?;
+    if let (Some(want), Some(got)) = (expected_uid, found.credential.platform_uid.as_deref()) {
+        if want != got {
+            return Err(Error::Auth(
+                "华为云码道客户端当前登录的是另一个账号，请重新导入本账号".into(),
+            ));
+        }
+    }
+    Ok(found)
+}
+
 fn codearts_credential(home: &Path) -> Result<LocalCredential> {
     let root = roaming_dir(home).join(CODEARTS_DIR);
     if !root.is_dir() {
@@ -559,15 +577,20 @@ fn read_safe_storage_key(root: &Path, who: &str) -> Result<Vec<u8>> {
     let encrypted_key = state
         .pointer("/os_crypt/encrypted_key")
         .and_then(Value::as_str)
-        .ok_or_else(|| Error::Format(format!("{who} 的 Local State 缺少 os_crypt.encrypted_key")))?;
+        .ok_or_else(|| {
+            Error::Format(format!("{who} 的 Local State 缺少 os_crypt.encrypted_key"))
+        })?;
     let key_blob = base64::engine::general_purpose::STANDARD
         .decode(encrypted_key)
         .map_err(|_| Error::Format(format!("{who} 的登录态密钥不是有效 Base64")))?;
     let key_blob = key_blob
         .strip_prefix(b"DPAPI".as_slice())
         .ok_or_else(|| Error::Format(format!("{who} 的登录态密钥格式已变化")))?;
-    client_crypto::dpapi_unprotect(key_blob)
-        .map_err(|_| Error::Auth(format!("解不开 {who} 登录态（需要同一 Windows 用户），请重新登录客户端")))
+    client_crypto::dpapi_unprotect(key_blob).map_err(|_| {
+        Error::Auth(format!(
+            "解不开 {who} 登录态（需要同一 Windows 用户），请重新登录客户端"
+        ))
+    })
 }
 
 /// 解一个 `.enc`：Base64 → `v10` AES-256-GCM → JSON。
@@ -599,14 +622,16 @@ fn decode_codearts_secret(key: &[u8], raw: &[u8]) -> Result<Option<LocalCredenti
     };
     let secret_key = pick("secretKey")
         .ok_or_else(|| Error::Format("华为云码道登录态缺少 Secret Key，请重新登录客户端".into()))?;
-    let security_token = pick("securityToken").ok_or_else(|| {
-        Error::Format("华为云码道登录态缺少安全令牌，请重新登录客户端".into())
-    })?;
+    let security_token = pick("securityToken")
+        .ok_or_else(|| Error::Format("华为云码道登录态缺少安全令牌，请重新登录客户端".into()))?;
     let refresh_token = pick("refreshToken");
-    let expires_at = session
-        .get("expiresAt")
-        .and_then(Value::as_i64)
-        .map(|ms| if ms > 10_000_000_000 { ms / 1000 } else { ms });
+    let expires_at = session.get("expiresAt").and_then(Value::as_i64).map(|ms| {
+        if ms > 10_000_000_000 {
+            ms / 1000
+        } else {
+            ms
+        }
+    });
     if refresh_token.is_none() {
         if let Some(exp) = expires_at {
             if exp <= chrono::Local::now().timestamp() {
@@ -625,10 +650,7 @@ fn decode_codearts_secret(key: &[u8], raw: &[u8]) -> Result<Option<LocalCredenti
             fmt_time(exp)
         ),
         (Some(name), None) => format!("已找到华为云码道客户端登录态（{name}）"),
-        (None, Some(exp)) => format!(
-            "已找到华为云码道客户端登录态（有效期至 {}）",
-            fmt_time(exp)
-        ),
+        (None, Some(exp)) => format!("已找到华为云码道客户端登录态（有效期至 {}）", fmt_time(exp)),
         (None, None) => "已找到华为云码道客户端登录态".into(),
     };
 
@@ -1112,7 +1134,10 @@ mod tests {
             found.credential.security_token.as_deref(),
             Some("security-token")
         );
-        assert_eq!(found.credential.platform_uid.as_deref(), Some("huawei-user-1"));
+        assert_eq!(
+            found.credential.platform_uid.as_deref(),
+            Some("huawei-user-1")
+        );
         assert_eq!(
             found.credential.nickname.as_deref(),
             Some("hw074083665091090")

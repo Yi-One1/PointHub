@@ -199,9 +199,10 @@ impl HuaweiCodeArtsProvider {
     async fn post_json(&self, path: &str, body: Value, cred: &Credential) -> Result<Value> {
         let url = format!("{SNAP_BASE}{path}");
         let text = body.to_string();
+        // Content-Type 已由 sign() 写进 SignedHeaders；这里不能再 append，
+        // 否则请求上出现两个值，网关按拼接值验签会直接 401。
         let resp = self
             .signed("POST", &url, &text, cred)?
-            .header("Content-Type", "application/json")
             .body(text)
             .send()
             .await
@@ -294,8 +295,26 @@ impl HuaweiCodeArtsProvider {
             .map(|f| f as i64)
     }
 
-    /// 续期：`grant_type=refresh_token` + DPoP。
+    /// 续期：优先重读本机客户端当前登录态；读不到再走 `grant_type=refresh_token` + DPoP。
+    ///
+    /// 临时凭据由客户端自己轮换，重读文件既是最快的恢复方式，也避免和客户端
+    /// 抢同一个刷新令牌导致客户端掉线。
     async fn refresh_session(&self, cred: &mut Credential) -> Result<()> {
+        match crate::local_import::reload_codearts(cred.platform_uid.as_deref()) {
+            Ok(found) => {
+                let now = chrono::Local::now().timestamp();
+                let expired = found.credential.expires_at.map_or(false, |e| e <= now);
+                if !expired {
+                    *cred = found.credential;
+                    return Ok(());
+                }
+            }
+            Err(Error::Auth(msg)) if msg.contains("另一个账号") => {
+                return Err(Error::Auth(msg));
+            }
+            Err(_) => {}
+        }
+
         let refresh_token = cred
             .refresh_token
             .as_deref()
@@ -333,7 +352,6 @@ impl HuaweiCodeArtsProvider {
         let form: Vec<(&str, &str)> = form.to_vec();
         let (_, private_jwk, public_jwk) = login_parts_full(context)?;
         let dpop = dpop_jwt(&private_jwk, &public_jwk, "POST", &url)?;
-        let form: Vec<(&str, &str)> = form.to_vec();
         let body = form
             .iter()
             .map(|(k, v)| format!("{}={}", oauth::url_encode(k), oauth::url_encode(v)))
@@ -946,6 +964,23 @@ mod tests {
         assert!(auth.contains("x-security-token"));
         // host 只参与签名，不作为普通头重复发送。
         assert!(!headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("host")));
+    }
+
+    #[test]
+    fn post_request_keeps_single_content_type() {
+        // 签名把 `Content-Type` 写进 SignedHeaders，请求上只能出现一次；
+        // 重复 append 会让网关按拼接后的值验签，直接 401。
+        let provider = HuaweiCodeArtsProvider::new();
+        let req = provider
+            .signed("POST", "https://example.com/v1/ops/claim", "{}", &cred())
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(
+            req.headers().get_all("content-type").iter().count(),
+            1,
+            "Content-Type 只能有一个值"
+        );
     }
 
     #[test]

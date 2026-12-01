@@ -1287,7 +1287,14 @@ impl Engine {
                 ));
             }
         }
-        let result = provider.snapshot(&account, &cred2).await;
+        let mut result = provider.snapshot(&account, &cred2).await;
+        // 401/403 可能只是接口令牌被提前作废（本机导入随客户端换号即会如此），
+        // 长效令牌还能用：强制续期后重试一次，不直接把账号判成「需重新导入」。
+        if matches!(&result, Err(Error::Auth(_)))
+            && force_refresh_after_auth_reject(provider.as_ref(), &mut cred2).await
+        {
+            result = provider.snapshot(&account, &cred2).await;
+        }
 
         // 令牌可能被轮换，必须回写。
         if cred2.refresh_token != cred.refresh_token || cred2.access_token != cred.access_token {
@@ -2851,13 +2858,22 @@ impl Engine {
             }
         }
 
-        let outcome = provider.checkin(&account, &cred).await;
+        let mut attempt = provider.checkin(&account, &cred).await;
+        // 401/403：接口令牌可能被客户端换号提前作废，长效令牌还可用。
+        // 强制续期后重试一次，避免把可自愈的情况误判成「必须重新导入」。
+        let rejected = match &attempt {
+            Ok(o) => o.status == CheckinStatus::AuthFailed,
+            Err(e) => matches!(e, Error::Auth(_)),
+        };
+        if rejected && force_refresh_after_auth_reject(provider.as_ref(), &mut cred).await {
+            attempt = provider.checkin(&account, &cred).await;
+        }
 
         // 无论成败，轮换后的令牌都要落盘。
         self.vault.put(account_id, cred);
         self.vault.flush()?;
 
-        let mut outcome = match outcome {
+        let mut outcome = match attempt {
             Ok(o) => o,
             Err(e) => CheckinOutcome {
                 account_id: account.id.clone(),
@@ -2877,8 +2893,21 @@ impl Engine {
         };
 
         // 复核一次状态，把余额刷新（顺便验证「领到了」是否真的到账）。
-        let cred_after = self.vault.get(account_id).cloned().unwrap_or_default();
-        match provider.snapshot(&account, &cred_after).await {
+        let mut cred_after = self.vault.get(account_id).cloned().unwrap_or_default();
+        let stored_after = cred_after.clone();
+        let mut snap_result = provider.snapshot(&account, &cred_after).await;
+        if matches!(&snap_result, Err(Error::Auth(_)))
+            && force_refresh_after_auth_reject(provider.as_ref(), &mut cred_after).await
+        {
+            snap_result = provider.snapshot(&account, &cred_after).await;
+        }
+        if cred_after.refresh_token != stored_after.refresh_token
+            || cred_after.access_token != stored_after.access_token
+        {
+            self.vault.put(account_id, cred_after);
+            self.vault.flush()?;
+        }
+        match snap_result {
             Ok(mut snap) => {
                 // 部分平台（如 Trae CN）领取成功但响应不含积分数字，
                 // 用快照里的每日额度兜底，避免「已领取」却没有 +N。
@@ -4372,6 +4401,26 @@ fn refresh_due(cred: &Credential) -> bool {
         Some(exp) => exp - chrono::Local::now().timestamp() < 300,
         None => true,
     }
+}
+
+/// 平台明确拒绝令牌（401/403）后强制续期一次。
+///
+/// 不能只看 `expires_at`：本机导入的令牌会随客户端换号提前被平台作废，
+/// 而本地记录的过期时间还没到。续期成功返回 true，调用方据此重试一次。
+async fn force_refresh_after_auth_reject(provider: &dyn Provider, cred: &mut Credential) -> bool {
+    let has_refresh_token = cred
+        .refresh_token
+        .as_deref()
+        .map(str::trim)
+        .map(|s| !s.is_empty())
+        .unwrap_or(false);
+    if !provider.capabilities().token_refresh || !has_refresh_token {
+        return false;
+    }
+    if provider.refresh(cred).await.is_err() {
+        return false;
+    }
+    cred.access_token.is_some()
 }
 
 #[cfg(test)]
@@ -6587,6 +6636,127 @@ mod tests {
 
         cred.expires_at = Some(now - 10);
         assert!(refresh_due(&cred), "已过期必须续期");
+    }
+
+    /// 模拟「续期」行为的假适配器，只用于验证 401 后的重试决策。
+    struct FakeRefresh {
+        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        next_access: Option<&'static str>,
+        fail: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl Provider for FakeRefresh {
+        fn vendor(&self) -> Vendor {
+            Vendor::WorkBuddy
+        }
+
+        fn capabilities(&self) -> ph_providers::Capabilities {
+            ph_providers::Capabilities {
+                checkin: true,
+                travel: false,
+                balance: true,
+                token_refresh: true,
+                usage: false,
+                verified: true,
+            }
+        }
+
+        async fn refresh(&self, cred: &mut Credential) -> Result<()> {
+            self.calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.fail {
+                return Err(Error::Auth("长效令牌已失效".into()));
+            }
+            cred.access_token = self.next_access.map(str::to_string);
+            cred.refresh_token = Some("rt-new".into());
+            cred.expires_at = Some(chrono::Local::now().timestamp() + 1200);
+            Ok(())
+        }
+
+        async fn snapshot(&self, account: &Account, _cred: &Credential) -> Result<VendorSnapshot> {
+            Ok(VendorSnapshot::empty(account, 0))
+        }
+
+        async fn checkin(&self, account: &Account, _cred: &Credential) -> Result<CheckinOutcome> {
+            Ok(CheckinOutcome {
+                account_id: account.id.clone(),
+                vendor: account.vendor,
+                status: CheckinStatus::AlreadyDone,
+                credit: None,
+                streak_days: None,
+                message: String::new(),
+                at: 0,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn auth_reject_forces_one_refresh_and_rotates_token() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let p = FakeRefresh {
+            calls: calls.clone(),
+            next_access: Some("access-new"),
+            fail: false,
+        };
+        let mut cred = Credential::from_access_token("access-old");
+        cred.refresh_token = Some("rt-old".into());
+
+        assert!(force_refresh_after_auth_reject(&p, &mut cred).await);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(cred.access_token.as_deref(), Some("access-new"));
+        assert_eq!(
+            cred.refresh_token.as_deref(),
+            Some("rt-new"),
+            "轮换后的长效令牌必须带回来，否则下次续期就用不了"
+        );
+    }
+
+    #[tokio::test]
+    async fn auth_reject_without_refresh_token_does_not_retry() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let p = FakeRefresh {
+            calls: calls.clone(),
+            next_access: Some("x"),
+            fail: false,
+        };
+        let mut cred = Credential::from_access_token("access");
+
+        assert!(!force_refresh_after_auth_reject(&p, &mut cred).await);
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "没有长效令牌时不该白打一次续期请求"
+        );
+    }
+
+    #[tokio::test]
+    async fn auth_reject_when_refresh_fails_keeps_old_credential() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let p = FakeRefresh {
+            calls: calls.clone(),
+            next_access: None,
+            fail: true,
+        };
+        let mut cred = Credential::from_access_token("access-old");
+        cred.refresh_token = Some("rt-old".into());
+
+        assert!(!force_refresh_after_auth_reject(&p, &mut cred).await);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(cred.access_token.as_deref(), Some("access-old"));
+        assert_eq!(cred.refresh_token.as_deref(), Some("rt-old"));
+    }
+
+    #[test]
+    fn auth_reject_retry_is_wired_into_snapshot_and_checkin() {
+        // 接线断言：快照、签到、签到后复核三处都要在 401 后强制续期重试。
+        let src = include_str!("lib.rs");
+        assert!(
+            src.matches("force_refresh_after_auth_reject(provider.as_ref()")
+                .count()
+                >= 3,
+            "401 后强制续期的接线少了一处"
+        );
     }
 
     #[tokio::test]

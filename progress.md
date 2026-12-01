@@ -1,10 +1,11 @@
 # 项目进展交接（progress）
 
 > 给新对话看的**当前快照**：只写结论与可验证事实，过程细节见 `CHANGELOG.md`、
-> `docs/SPEC.md`、`DECISIONS.md`。最后更新：2026-12-01，当前版本 **v0.21.1**。
+> `docs/SPEC.md`、`DECISIONS.md`。最后更新：2026-12-02，当前已发布版本 **v0.21.1**
+> （本轮 0.22.0 待收尾出包）。
 > 测试基线（报数必须带命令，判据是「0 failed / 0 skipped」）：
-> `cargo test --workspace` **233**（另 2 条 perf 探针 `#[ignore]`）/
-> `apps/desktop/src-tauri` **25** / `apps/desktop/ui` `npm test` **231**；
+> `cargo test --workspace` **246**（另 2 条 perf 探针 `#[ignore]`）/
+> `apps/desktop/src-tauri` **25** / `apps/desktop/ui` `npm test` **233**；
 > `tsc --noEmit`、`vite build` 通过。
 
 仓库：<https://github.com/Yi-One1/PointHub>（`main`）
@@ -12,6 +13,9 @@
 
 **当前状态**
 
+- 本轮分组进行中：G1 删除手动令牌 + 统一本机导入提示（已验收，ced7eb5）；
+  G2 新增「华为云码道」平台（IAM 签名、余额与签到状态已实测，待验收）；
+  G3 收尾时统一升版本、更新 CHANGELOG 与出包。
 - 0.21.1 已出包（Windows 便携 + 安装版，产物在 `dist/`），`main` 已推送，
   tag `v0.21.1` 指向发布提交。
 - 统计页 S1 数据口径 / S2 切换器交互 / S3 筛选与文案、统计页收尾 G1–G3 已在 0.21.0 收口。
@@ -77,7 +81,7 @@
 ### 历史里程碑（压缩）
 
 - **核心链路**：`ph-core` / `ph-vault` / `ph-store` / `ph-providers` / `ph-engine` /
-  `ph-client` / `ph-update` / `ph-cli`；三平台签到、余额、旅行实机跑通。
+  `ph-client` / `ph-update` / `ph-cli`；四平台签到、余额、旅行实机跑通。
 - **导入两方式**：浏览器授权、本机导入（仅 Windows、只读）；按平台用户 id
   去重与自动合并（D19 / D21）。
 - **桌面端**：托盘、悬浮球、开机自启、通知、三态主题、单实例、自动更新、卸载清理。
@@ -137,8 +141,8 @@
 | 预览启动 | 双击 `1. 一键启动预览.bat`（默认已安装数据副本；`-Refresh` 重克隆） |
 | Windows 打包 | `scripts\build-windows.ps1`；`-Installer` 同时出安装包 |
 | 版本同步 | `powershell -File scripts\sync-version.ps1` |
-| 前端测试 | `cd apps\desktop\ui; npm test`（231 项） |
-| Rust 测试 | `cargo test --workspace`（233 项，另 2 条 perf 探针需 `--ignored`） |
+| 前端测试 | `cd apps\desktop\ui; npm test`（233 项） |
+| Rust 测试 | `cargo test --workspace`（246 项，另 2 条 perf 探针需 `--ignored`） |
 | 桌面端测试 | `cd apps\desktop\src-tauri; cargo test`（25 项） |
 | 前端构建 | `cd apps\desktop\ui; npm run build` |
 | 发布自检 | `powershell -File scripts\verify-release.ps1`（加 `-Remote` 比对 Release 资产哈希） |

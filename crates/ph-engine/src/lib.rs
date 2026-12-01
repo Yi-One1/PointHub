@@ -1275,7 +1275,7 @@ impl Engine {
         // 每个采样周期都刷既没必要也更容易触发风控。
         if provider.capabilities().token_refresh && refresh_due(&cred2) {
             if let Err(e) = provider.refresh(&mut cred2).await {
-                if cred2.access_token.is_none() {
+                if !cred2.has_auth() {
                     self.note_error(account_id, &e.user_message());
                     return Err(e);
                 }
@@ -1477,7 +1477,7 @@ impl Engine {
             }
             if cap.token_refresh && refresh_due(&cred) {
                 if let Err(e) = provider.refresh(&mut cred).await {
-                    if cred.access_token.is_none() {
+                    if !cred.has_auth() {
                         auth_failed = true;
                         note = Some(format!("官方明细读取失败：{}", e.user_message()));
                     }
@@ -1809,7 +1809,7 @@ impl Engine {
             let mut auth_failed = false;
             if cap.token_refresh && refresh_due(&cred) {
                 if let Err(e) = provider.refresh(&mut cred).await {
-                    if cred.access_token.is_none() {
+                    if !cred.has_auth() {
                         auth_failed = true;
                         self.note_error(account_id, &e.user_message());
                         note = Some(format!("官方明细读取失败：{}", e.user_message()));
@@ -2252,7 +2252,7 @@ impl Engine {
         let mut cred = stored.clone();
         if cap.token_refresh && refresh_due(&cred) {
             if let Err(e) = provider.refresh(&mut cred).await {
-                if cred.access_token.is_none() {
+                if !cred.has_auth() {
                     return Err(e);
                 }
             }
@@ -2658,7 +2658,7 @@ impl Engine {
         let cap = provider.capabilities();
         if cap.token_refresh && refresh_due(cred) {
             if let Err(e) = provider.refresh(cred).await {
-                if cred.access_token.is_none() {
+                if !cred.has_auth() {
                     return Err(e);
                 }
             }
@@ -2840,7 +2840,7 @@ impl Engine {
         let provider = provider_for(account.vendor);
         if provider.capabilities().token_refresh && refresh_due(&cred) {
             if let Err(e) = provider.refresh(&mut cred).await {
-                if cred.access_token.is_none() {
+                if !cred.has_auth() {
                     let outcome = CheckinOutcome {
                         account_id: account.id.clone(),
                         vendor: account.vendor,
@@ -4419,7 +4419,7 @@ async fn force_refresh_after_auth_reject(provider: &dyn Provider, cred: &mut Cre
     if provider.refresh(cred).await.is_err() {
         return false;
     }
-    cred.access_token.is_some()
+    cred.has_auth()
 }
 
 #[cfg(test)]

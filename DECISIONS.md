@@ -776,6 +776,42 @@ Android 用 Keystore。程序自己不保管密钥，也不设第二把锁。
 
 ---
 
+## D43 华为云码道接入方式（0.22.0）
+
+**决定**：
+
+- **落盘 id 固定为 `huawei-codedao`**，显示名「华为云码道」。id 一旦落盘不改名，
+  历史 `accounts.json` / `history.jsonl` 才能继续反序列化。
+- **鉴权用手里的 IAM 临时凭据**：`access_key` / `secret_key` / `security_token` 存在加密仓，
+  每个请求按华为云 `SDK-HMAC-SHA256` 签名（含 `host`，规范化后不重复发送）。
+- **签到按活动状态判断**：`GET /v1/ops/delivery?channel=DESKTOP` 里
+  `type == "USER_LOGIN"` 的是每日签到；`claimable=true` 才领，`status` 为
+  `CLAIMED/CONFIRMED/CONSUMED` 视为今天已签。领取后以服务端再次返回的状态为准。
+- **官方明细不接入**：客户端只有「按消息/会话查单次消耗」，没有按时间段翻页的流水，
+  因此 `usage=false`，由引擎用本机签到记录兜底（与 Trae 未登录网页时同一口径）。
+- **续期用刷新令牌 + DPoP**：`login_context` 原样保存登录态里的 PKCE 校验码与
+  DPoP 密钥对，续期时签一个 ES256 JWT；不引入新依赖（手动 HMAC-SHA256，签名用
+  `p256`）。
+- **导入方式与其它平台一致**：浏览器授权（PKCE + DPoP + 本地回调）与本机导入
+  （`%APPDATA%\codearts\secretStorage\*.enc`，safeStorage `v10` + AES-256-GCM，
+  密钥在 `Local State`，DPAPI 保护）都支持。
+
+**原因**：
+
+- 客户端登录态里没有 Bearer 令牌，只有 AK/SK + 安全令牌；自己造一套令牌格式会在
+  客户端升级后立刻失效。
+- 每日签到是运营活动，不是固定接口；按活动状态判断能自然覆盖「活动未开始 / 没资格 /
+  今天已领」，不需要猜日期。
+
+**代价 / 注意**：
+
+- 本机导入与客户端共用同一个刷新令牌：任一方先续期，另一方的旧刷新令牌可能失效；
+  这是「本机导入绑定当前登录态」的既有边界（D16 / D42），面板提示已覆盖。
+- 领取动作在接入当天因「今天已领」无法实测，代码按官方客户端的 claim → confirm
+  顺序实现，次日实测确认（见 `SPEC.md` 验收状态）。
+
+---
+
 ## 已解决（原「待定」）
 
 | 编号 | 事项 | 结论 |

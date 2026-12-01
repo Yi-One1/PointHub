@@ -9,6 +9,7 @@
 //! - 所有错误向上抛 [`ph_core::Error`]，由引擎决定是否重试。
 
 pub mod client_crypto;
+pub mod codearts;
 pub mod http;
 pub mod identity;
 pub mod local_import;
@@ -159,6 +160,7 @@ pub fn provider_for(vendor: Vendor) -> Box<dyn Provider> {
         Vendor::WorkBuddy => Box::new(workbuddy::WorkBuddyProvider::new()),
         Vendor::TraeCn => Box::new(trae::TraeCnProvider::new()),
         Vendor::QoderCn => Box::new(qoder::QoderCnProvider::new()),
+        Vendor::HuaweiCodeArts => Box::new(codearts::HuaweiCodeArtsProvider::new()),
     }
 }
 

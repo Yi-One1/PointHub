@@ -17,7 +17,7 @@
 | 3 | 同一 agent 多账号 | 已落地 | 账号模型按 id 独立，凭据各自加密，桌面端可加多个 |
 | 4 | Windows + Android 双端互通 | 已落地 | 安卓 App 双模式（连接电脑 / 本机）；持久设备配对后可远程查看、远程签到，`/api/sync/pull` 与 `/api/sync/push` 双向同步账号、快照、历史、活动；凭据不跨电脑；每账号唯一执行端（D03 / D15）。安卓端 WorkManager 每天 00:16 自动签到（第 1 条）。Windows 防火墙：安装器自动写入按程序、仅本地子网的放行规则（D25） |
 | 5 | 手动单个签到 + 一键全部签到 | 已落地 | 总览每行「签到」/ 顶部「一键全部签到」/ 悬浮球面板「一键签到」/ 托盘菜单 / `phctl checkin` |
-| 6 | 浏览器授权 + 本机导入 | 已落地 | **浏览器授权**：WorkBuddy 走官方插件授权；Trae CN 走授权页 + 本地回调 + `ExchangeToken`；Qoder CN 走设备码轮询，三平台均可用，令牌可续期（D21）。**本机导入**：WorkBuddy / Trae CN / Qoder CN 均可（只读客户端登录态，验证余额后落库，仅 Windows）；两种方式统一按平台用户 id 去重，旧记录导入时自动合并（D19） |
+| 6 | 浏览器授权 + 本机导入 | 已落地 | **浏览器授权**：WorkBuddy 走官方插件授权；Trae CN 走授权页 + 本地回调 + `ExchangeToken`；Qoder CN 走设备码轮询；华为云码道走 PKCE + DPoP + 本地回调，四平台均可用，令牌可续期（D21 / D44）。**本机导入**：WorkBuddy / Trae CN / Qoder CN / 华为云码道 均可（只读客户端登录态，验证余额后落库，仅 Windows）；两种方式统一按平台用户 id 去重，旧记录导入时自动合并（D19） |
 | 7 | 双端更新功能 | 已落地 | 检查/下载链路已通：启动自动查 GitHub Releases（可关）+ 设置页「检查」（查到新版本后原地变「更新」）+ 总览新版本提示可跳转；Windows 下载 `_Setup.exe` 后启动安装向导（**已在旧版上实测走通**）；安卓应用内下载 APK 并调起系统安装器，首次引导「安装未知应用」、返回后自动续装（D26）；来源可切镜像前缀。**未做**：Windows 静默自替换（不接 Tauri updater，D08） |
 | 8 | 卸载干净无残留 | 已落地 | 安装包 NSIS 钩子调用 `pointhub.exe --purge-data` / `--purge-app`；默认清理账号、令牌、日志、自启、快捷方式、计划任务、WebView2 缓存与 `PointHub*` 防火墙规则，勾选「保留账号数据」则只删程序痕迹；静默卸载无法提权时跳过防火墙规则并在日志留痕；判定标准见 D10 / D25 |
 | 9 | Windows 数据目录可自定义 | 已落地 | 发行版默认 `<exe 所在目录>\data`，旧数据首次启动自动迁移并清空 `%LOCALAPPDATA%\PointHub`（D20）；设置页「更换数据目录」→ 复制 + 指针文件 + 重启生效；`ph_store::locate` |
@@ -44,7 +44,7 @@
 ```
 Account            账号元数据（不含令牌）
 ├─ id              不可变 uuid
-├─ vendor          workbuddy | trae-cn | qoder-cn
+├─ vendor          workbuddy | trae-cn | qoder-cn | huawei-codedao
 ├─ label           用户起的别名
 ├─ hint            脱敏标识（前 6 后 4）
 ├─ schedule        { hour, minute, jitter_minutes }
@@ -59,6 +59,10 @@ Credential         凭据（只在加密仓里）
 ├─ machine_id      授权时的设备标识
 ├─ device_key      Trae 续期用的设备私钥 PEM（D21）
 ├─ refresh_token_id Qoder 续期需要的令牌 id
+├─ access_key      华为云码道 IAM 临时凭据（AK）
+├─ secret_key      华为云码道 IAM 临时凭据（SK）
+├─ security_token  华为云码道安全令牌（X-Security-Token）
+├─ login_context   华为云码道续期用的 PKCE + DPoP 密钥对
 ├─ cookie          网页会话形态
 ├─ domain          WorkBuddy 鉴权域名 / Qoder 自定义端点
 └─ user_agent      会话绑定的 UA（需原样回放时用）
@@ -76,7 +80,7 @@ VendorSnapshot     一次采样
 
 ---
 
-## 三、平台接口契约（三平台均已实机验证）
+## 三、平台接口契约（WorkBuddy / Trae CN / Qoder CN 已实机验证；华为云码道余额与签到状态已实机，领取待次日实测）
 
 ### WorkBuddy
 
@@ -127,6 +131,24 @@ VendorSnapshot     一次采样
 坑：签到是**活动制**，活动列表为空按「无签到活动」处理（`checkin_available=false`），
 不重试不告警；不在窗口内则为「待签到」，同样不报错、不计入失败。
 令牌不透明，身份只能问 userinfo。续期需要保存返回的 `refresh_token_id`。
+
+### 华为云码道
+
+| 动作 | 方法 / 路径 | 鉴权 |
+|---|---|---|
+| 福利 / 签到活动 | `GET https://snap-access.cn-north-4.myhuaweicloud.com/v1/ops/delivery?channel=DESKTOP` | `SDK-HMAC-SHA256`（AK/SK + `X-Security-Token`） |
+| 领取签到 | `POST .../v1/ops/claim` `{campaignId, idempotentKey, channel}` | 同上 |
+| 确认领取 | `POST .../v1/ops/confirm` `{userBenefitId}` | 同上 |
+| 余额 | `GET .../snap-manager/v1/package/overview` → `all_credit_package.package_credit_remain` | 同上 |
+| 身份 | `GET https://sts.cn-north-4.myhuaweicloud.com/v5/caller-identity` | 同上 |
+| 浏览器授权 | `https://codearts.huaweicloud.com/portal/authorize` + 本地回调 | PKCE + DPoP |
+| 换令牌 / 续期 | `POST https://sts.cn-north-4.myhuaweicloud.com/v1/oauth2/tokens` | `DPoP`（ES256 JWT，私钥在登录态里） |
+
+坑：凭据不是 Bearer，而是 IAM 临时凭据，必须逐请求签名；签名时 `host` 参与
+规范化头但不重复发送。签到是**活动制**，`type == "USER_LOGIN"` 的那条就是
+「每日签到领 50 积分」，按 `claimable` + `status` 判断，不按日期猜。
+官方没有「按时间段翻页读流水」的接口（只有按消息/会话查单次消耗），
+所以 `usage=false`，明细由本机签到记录兜底。
 
 ---
 
@@ -191,14 +213,16 @@ VendorSnapshot     一次采样
 
 ## 六、验收状态（截至 v0.21.1）
 
-- [x] 当前基线：`cargo test --workspace` 233 项（另 2 条 perf 探针 `#[ignore]`）、
-      桌面端 25 项、前端 231 项全绿；`tsc --noEmit` 与 `vite build` 通过（2026-12-01 复跑确认）
+- [x] 当前基线：`cargo test --workspace` 246 项（另 2 条 perf 探针 `#[ignore]`）、
+      桌面端 25 项、前端 233 项全绿；`tsc --noEmit` 与 `vite build` 通过（2026-12-02 复跑确认）
 - [x] 前端 `tsc --noEmit` 零错误，`vite build` 成功
 - [x] 桌面端启动、数据目录可创建、CLI 全链路闭环
 - [x] WorkBuddy 真实账号端到端：签到、余额、旅行均跑通
 - [x] Trae CN 真实账号端到端：状态 / 领取 / 余额均跑通（领取前预检，避免重复「成功」）
 - [x] Qoder CN 真实账号端到端：活动查询 / 领取 / 余额均跑通（免费号实测可领）
-- [x] 本机导入：WorkBuddy / Trae CN / Qoder CN 三平台登录态解密与验证导入
+- [x] 本机导入：WorkBuddy / Trae CN / Qoder CN / 华为云码道 四平台登录态解密与验证导入
+- [x] 华为云码道真实账号：IAM 签名请求、余额（350 积分）、每日签到状态与身份（`caller-identity`）
+      均实测通过；领取动作待次日（2026-12-03）实测
 - [x] 发布版体积：最新 Windows 便携包约 5.8 MB（安装包 2.4 MB）；最近 Android 包约 9.3 MB
 - [x] 安卓出包，并在模拟器上验证安装与启动
 - [x] Redmi K80 Pro / Android 17 真机验证（targetSdk 36 后可连局域网）

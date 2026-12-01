@@ -12,6 +12,7 @@
 //! | WorkBuddy | `~/.workbuddy/checkin-rt.json` | 明文 JSON 里的 `rt`（长效令牌） |
 //! | Trae CN | `%APPDATA%\Trae CN\User\globalStorage\storage.json` | `iCubeAuthInfo://icube.cloudide`（AES-128-CBC 或明文 JSON） |
 //! | Qoder CN | `%APPDATA%\com.qodercn.app*\auth.v1.dat` | `v10` + AES-256-GCM，密钥在 `Local State`（DPAPI 保护） |
+//! | 华为云码道 | `%APPDATA%\codearts\secretStorage\*.enc` | `v10` + AES-256-GCM，密钥在 `Local State`（DPAPI 保护）；内容是 `session` + `loginContext` |
 //!
 //! Trae / Qoder 取到的是**短期 access token**（有效期数天到一个月），过期后
 //! 客户端会自己续期，用户重新点一次「本机导入」即可，不需要手抄令牌。
@@ -103,6 +104,7 @@ fn read_credential(vendor: Vendor, home: &Path, allow_key_fetch: bool) -> Result
         Vendor::WorkBuddy => workbuddy_credential(home, allow_key_fetch),
         Vendor::TraeCn => trae_credential(home),
         Vendor::QoderCn => qoder_credential(home),
+        Vendor::HuaweiCodeArts => codearts_credential(home),
     }
 }
 
@@ -412,7 +414,7 @@ fn qoder_credential(home: &Path) -> Result<LocalCredential> {
 
     let raw = std::fs::read(root.join(QODER_AUTH_FILE))
         .map_err(|e| Error::Io(format!("读取 Qoder 的登录态失败：{e}")))?;
-    let session: Value = serde_json::from_slice(&decrypt_qoder_v10(&key, &raw)?)
+    let session: Value = serde_json::from_slice(&decrypt_v10("Qoder", &key, &raw)?)
         .map_err(|_| Error::Format("Qoder 登录态解密后不是合法 JSON".into()))?;
     let token = session
         .get("token")
@@ -481,14 +483,173 @@ fn qoder_root(home: &Path) -> Option<PathBuf> {
 }
 
 /// `auth.v1.dat` = `v10` + 12 字节 nonce + (密文 + 16 字节 GCM 标签)。
-fn decrypt_qoder_v10(key: &[u8], raw: &[u8]) -> Result<Vec<u8>> {
+fn decrypt_v10(who: &str, key: &[u8], raw: &[u8]) -> Result<Vec<u8>> {
     if raw.len() < 3 + 12 + 16 + 2 {
-        return Err(Error::Format("Qoder 登录态文件过短".into()));
+        return Err(Error::Format(format!("{who} 登录态文件过短")));
     }
     if &raw[..3] != b"v10" {
-        return Err(Error::Format("不支持的 Qoder 登录态格式".into()));
+        return Err(Error::Format(format!("不支持的 {who} 登录态格式")));
     }
     client_crypto::aes256_gcm_decrypt(key, &raw[3..15], &raw[15..])
+}
+
+// ---------------------------------------------------------------- 华为云码道
+
+const CODEARTS_DIR: &str = "codearts";
+const CODEARTS_SECRET_DIR: &str = "secretStorage";
+
+fn codearts_credential(home: &Path) -> Result<LocalCredential> {
+    let root = roaming_dir(home).join(CODEARTS_DIR);
+    if !root.is_dir() {
+        return Err(Error::NotFound(
+            "没找到华为云码道客户端的登录态。请先打开并登录华为云码道客户端。".into(),
+        ));
+    }
+    let key = read_safe_storage_key(&root, "华为云码道")?;
+
+    let dir = root.join(CODEARTS_SECRET_DIR);
+    let mut found: Option<LocalCredential> = None;
+    let mut last_error: Option<Error> = None;
+    let entries = std::fs::read_dir(&dir).map_err(|e| {
+        Error::NotFound(format!(
+            "没找到华为云码道的登录态（{}）。请先打开并登录客户端。",
+            e
+        ))
+    })?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("enc") {
+            continue;
+        }
+        let raw = match std::fs::read(&path) {
+            Ok(v) => v,
+            Err(e) => {
+                last_error = Some(Error::Io(format!("读取华为云码道登录态失败：{e}")));
+                continue;
+            }
+        };
+        match decode_codearts_secret(&key, &raw) {
+            Ok(Some(cred)) => {
+                // 多个 .enc 时取最后修改时间的那个（客户端只会有一个活跃会话）。
+                if found.is_none() {
+                    found = Some(cred);
+                }
+            }
+            Ok(None) => {}
+            Err(e) => last_error = Some(e),
+        }
+    }
+
+    found.ok_or_else(|| {
+        last_error.unwrap_or_else(|| {
+            Error::Auth(
+                "华为云码道客户端当前未登录（secretStorage 里没有会话）。请打开客户端登录后再试。"
+                    .into(),
+            )
+        })
+    })
+}
+
+/// 从 `%APPDATA%\codearts\Local State` 取 safeStorage 密钥（DPAPI 保护）。
+fn read_safe_storage_key(root: &Path, who: &str) -> Result<Vec<u8>> {
+    let state_raw = std::fs::read(root.join(QODER_LOCAL_STATE))
+        .map_err(|e| Error::Io(format!("读取 {who} 的 Local State 失败：{e}")))?;
+    let state: Value = serde_json::from_slice(&state_raw)
+        .map_err(|_| Error::Format(format!("{who} 的 Local State 无法解析")))?;
+    let encrypted_key = state
+        .pointer("/os_crypt/encrypted_key")
+        .and_then(Value::as_str)
+        .ok_or_else(|| Error::Format(format!("{who} 的 Local State 缺少 os_crypt.encrypted_key")))?;
+    let key_blob = base64::engine::general_purpose::STANDARD
+        .decode(encrypted_key)
+        .map_err(|_| Error::Format(format!("{who} 的登录态密钥不是有效 Base64")))?;
+    let key_blob = key_blob
+        .strip_prefix(b"DPAPI".as_slice())
+        .ok_or_else(|| Error::Format(format!("{who} 的登录态密钥格式已变化")))?;
+    client_crypto::dpapi_unprotect(key_blob)
+        .map_err(|_| Error::Auth(format!("解不开 {who} 登录态（需要同一 Windows 用户），请重新登录客户端")))
+}
+
+/// 解一个 `.enc`：Base64 → `v10` AES-256-GCM → JSON。
+///
+/// 不是登录会话的文件返回 `Ok(None)`，不当作错误。
+fn decode_codearts_secret(key: &[u8], raw: &[u8]) -> Result<Option<LocalCredential>> {
+    let text = String::from_utf8_lossy(raw);
+    let text = text.trim();
+    let inner = base64::engine::general_purpose::STANDARD
+        .decode(text)
+        .or_else(|_| base64::engine::general_purpose::STANDARD.decode(text.trim_end_matches('=')))
+        .map_err(|_| Error::Format("华为云码道登录态不是有效 Base64".into()))?;
+    let plain = decrypt_v10("华为云码道", key, &inner)?;
+    let root: Value = serde_json::from_slice(&plain)
+        .map_err(|_| Error::Format("华为云码道登录态解密后不是合法 JSON".into()))?;
+    let Some(session) = root.get("session").filter(|v| v.is_object()) else {
+        return Ok(None);
+    };
+    let pick = |key: &str| -> Option<String> {
+        session
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let Some(access_key) = pick("accessKey") else {
+        return Ok(None);
+    };
+    let secret_key = pick("secretKey")
+        .ok_or_else(|| Error::Format("华为云码道登录态缺少 Secret Key，请重新登录客户端".into()))?;
+    let security_token = pick("securityToken").ok_or_else(|| {
+        Error::Format("华为云码道登录态缺少安全令牌，请重新登录客户端".into())
+    })?;
+    let refresh_token = pick("refreshToken");
+    let expires_at = session
+        .get("expiresAt")
+        .and_then(Value::as_i64)
+        .map(|ms| if ms > 10_000_000_000 { ms / 1000 } else { ms });
+    if refresh_token.is_none() {
+        if let Some(exp) = expires_at {
+            if exp <= chrono::Local::now().timestamp() {
+                return Err(Error::Auth(format!(
+                    "华为云码道登录态已于 {} 过期，请打开客户端重新登录后再导入。",
+                    fmt_time(exp)
+                )));
+            }
+        }
+    }
+
+    let nickname = pick("userName");
+    let detail = match (&nickname, expires_at) {
+        (Some(name), Some(exp)) => format!(
+            "已找到华为云码道客户端登录态（{name}，有效期至 {}）",
+            fmt_time(exp)
+        ),
+        (Some(name), None) => format!("已找到华为云码道客户端登录态（{name}）"),
+        (None, Some(exp)) => format!(
+            "已找到华为云码道客户端登录态（有效期至 {}）",
+            fmt_time(exp)
+        ),
+        (None, None) => "已找到华为云码道客户端登录态".into(),
+    };
+
+    Ok(Some(LocalCredential {
+        credential: Credential {
+            access_key: Some(access_key),
+            secret_key: Some(secret_key),
+            security_token: Some(security_token),
+            refresh_token,
+            expires_at,
+            platform_uid: pick("userId"),
+            nickname: nickname.clone(),
+            login_context: root
+                .get("loginContext")
+                .filter(|v| v.is_object())
+                .map(|v| v.to_string()),
+            ..Default::default()
+        },
+        nickname,
+        detail,
+    }))
 }
 
 // ---------------------------------------------------------------- 路径与时间
@@ -892,6 +1053,111 @@ mod tests {
             "{}",
             err.user_message()
         );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    // ---------------------------------------------------------- 华为云码道夹具
+
+    #[cfg(windows)]
+    fn write_codearts_store(home: &Path, key: &[u8], value: &Value, name: &str) {
+        let root = roaming_dir(home).join(CODEARTS_DIR);
+        let secrets = root.join(CODEARTS_SECRET_DIR);
+        std::fs::create_dir_all(&secrets).unwrap();
+
+        let mut sealed_key = b"DPAPI".to_vec();
+        sealed_key.extend(client_crypto::dpapi_protect(key).unwrap());
+        let state = serde_json::json!({
+            "os_crypt": {
+                "encrypted_key": base64::engine::general_purpose::STANDARD.encode(sealed_key)
+            }
+        });
+        std::fs::write(root.join(QODER_LOCAL_STATE), state.to_string()).unwrap();
+
+        let nonce = [9u8, 8, 7, 6, 5, 4, 3, 2, 1, 12, 11, 10];
+        let plain = serde_json::to_vec(value).unwrap();
+        let sealed = client_crypto::aes256_gcm_encrypt(key, &nonce, &plain);
+        let mut raw = b"v10".to_vec();
+        raw.extend_from_slice(&nonce);
+        raw.extend_from_slice(&sealed);
+        let encoded = base64::engine::general_purpose::STANDARD.encode(raw);
+        std::fs::write(secrets.join(format!("{name}.enc")), encoded).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reads_codearts_iam_session_and_login_context() {
+        let home = temp_home("codearts-ok");
+        let key = [21u8; 32];
+        let value = serde_json::json!({
+            "session": {
+                "accessKey": "HSTA-access",
+                "secretKey": "secret-key",
+                "securityToken": "security-token",
+                "refreshToken": "refresh-token",
+                "expiresAt": 4_102_444_800_000i64,
+                "userId": "huawei-user-1",
+                "userName": "hw074083665091090"
+            },
+            "loginContext": {
+                "pkcePair": { "codeVerifier": "verifier" },
+                "dpopKeyPair": { "privateKey": "{}", "publicKey": "{}" }
+            }
+        });
+        write_codearts_store(&home, &key, &value, "session");
+
+        let found = import_in(Vendor::HuaweiCodeArts, &home, false).unwrap();
+        assert_eq!(found.credential.access_key.as_deref(), Some("HSTA-access"));
+        assert_eq!(found.credential.secret_key.as_deref(), Some("secret-key"));
+        assert_eq!(
+            found.credential.security_token.as_deref(),
+            Some("security-token")
+        );
+        assert_eq!(found.credential.platform_uid.as_deref(), Some("huawei-user-1"));
+        assert_eq!(
+            found.credential.nickname.as_deref(),
+            Some("hw074083665091090")
+        );
+        assert!(found.credential.login_context.is_some());
+        assert!(found.detail.contains("hw074083665091090"));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn codearts_expired_without_refresh_token_is_rejected() {
+        let home = temp_home("codearts-expired");
+        let value = serde_json::json!({
+            "session": {
+                "accessKey": "a",
+                "secretKey": "b",
+                "securityToken": "c",
+                "expiresAt": 1_000i64
+            }
+        });
+        write_codearts_store(&home, &[3u8; 32], &value, "session");
+
+        let err = import_in(Vendor::HuaweiCodeArts, &home, false).unwrap_err();
+        assert!(
+            err.user_message().contains("过期"),
+            "{}",
+            err.user_message()
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn codearts_non_session_secret_is_ignored() {
+        let home = temp_home("codearts-other");
+        let key = [5u8; 32];
+        write_codearts_store(
+            &home,
+            &key,
+            &serde_json::json!({ "unrelated": true }),
+            "other",
+        );
+        let err = import_in(Vendor::HuaweiCodeArts, &home, false).unwrap_err();
+        assert!(err.user_message().contains("未登录") || err.user_message().contains("登录态"));
         let _ = std::fs::remove_dir_all(&home);
     }
 

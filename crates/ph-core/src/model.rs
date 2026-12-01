@@ -4,7 +4,7 @@ use std::fmt;
 
 /// 支持的 AI Agent 平台。
 ///
-/// 序列化用稳定的短 id（`workbuddy` / `trae-cn` / `qoder-cn`），
+/// 序列化用稳定的短 id（`workbuddy` / `trae-cn` / `qoder-cn` / `huawei-codedao`），
 /// 落盘后不要改名，否则历史数据无法反序列化。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Vendor {
@@ -14,10 +14,17 @@ pub enum Vendor {
     TraeCn,
     #[serde(rename = "qoder-cn")]
     QoderCn,
+    #[serde(rename = "huawei-codedao")]
+    HuaweiCodeArts,
 }
 
 impl Vendor {
-    pub const ALL: [Vendor; 3] = [Vendor::WorkBuddy, Vendor::TraeCn, Vendor::QoderCn];
+    pub const ALL: [Vendor; 4] = [
+        Vendor::WorkBuddy,
+        Vendor::TraeCn,
+        Vendor::QoderCn,
+        Vendor::HuaweiCodeArts,
+    ];
 
     /// 落盘 id，稳定不可变。
     pub fn id(self) -> &'static str {
@@ -25,6 +32,7 @@ impl Vendor {
             Vendor::WorkBuddy => "workbuddy",
             Vendor::TraeCn => "trae-cn",
             Vendor::QoderCn => "qoder-cn",
+            Vendor::HuaweiCodeArts => "huawei-codedao",
         }
     }
 
@@ -34,19 +42,22 @@ impl Vendor {
             Vendor::WorkBuddy => "WorkBuddy",
             Vendor::TraeCn => "Trae CN",
             Vendor::QoderCn => "Qoder CN",
+            Vendor::HuaweiCodeArts => "华为云码道",
         }
     }
 
     /// 该平台的签到刷新时刻（本地时间，时, 分）。
     ///
     /// 依据：WorkBuddy 与 Trae 的每日额度在 00:00 重置；
-    /// Qoder 的每日 100 Credits 于每天 10:00 刷新。
+    /// Qoder 的每日 100 Credits 于每天 10:00 刷新；
+    /// 华为云码道的「每日签到领 50 积分」按自然日 00:00 重置。
     /// 默认值故意留 10 分钟余量，避免踩在刷新瞬间。
     pub fn default_checkin_time(self) -> (u8, u8) {
         match self {
             Vendor::WorkBuddy => (0, 10),
             Vendor::TraeCn => (0, 10),
             Vendor::QoderCn => (10, 10),
+            Vendor::HuaweiCodeArts => (0, 10),
         }
     }
 
@@ -61,6 +72,9 @@ impl Vendor {
             "workbuddy" | "work-buddy" | "wb" | "codebuddy" => Some(Vendor::WorkBuddy),
             "trae-cn" | "trae" | "traecn" => Some(Vendor::TraeCn),
             "qoder-cn" | "qoder" | "qodercn" => Some(Vendor::QoderCn),
+            "huawei-codedao" | "huawei-codearts" | "codearts" | "codedao" => {
+                Some(Vendor::HuaweiCodeArts)
+            }
             _ => None,
         }
     }
@@ -214,6 +228,20 @@ pub struct Credential {
     /// 只用于给账号起默认名，不参与鉴权；用户手动改过名后不会再覆盖。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nickname: Option<String>,
+    /// 华为云码道的 IAM 临时凭据：Access Key。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_key: Option<String>,
+    /// 华为云码道的 IAM 临时凭据：Secret Key。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_key: Option<String>,
+    /// 华为云码道的 IAM 临时凭据：Security Token（随 X-Security-Token 头发送）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub security_token: Option<String>,
+    /// 华为云码道续期所需的登录上下文（JSON：PKCE 校验码 + DPoP 密钥对）。
+    ///
+    /// 只在做 `grant_type=refresh_token` 时使用，不参与其它请求。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login_context: Option<String>,
 }
 
 impl fmt::Debug for Credential {
@@ -241,6 +269,10 @@ impl fmt::Debug for Credential {
             .field("machine_id", &mask(&self.machine_id))
             .field("device_key", &mask(&self.device_key))
             .field("refresh_token_id", &mask(&self.refresh_token_id))
+            .field("access_key", &mask(&self.access_key))
+            .field("secret_key", &mask(&self.secret_key))
+            .field("security_token", &mask(&self.security_token))
+            .field("login_context", &mask(&self.login_context))
             .finish()
     }
 }
@@ -277,6 +309,14 @@ impl Credential {
         let head: String = chars.iter().take(6).collect();
         let tail: String = chars.iter().skip(chars.len() - 4).collect();
         format!("{head}...{tail}")
+    }
+
+    /// 是否还有可用于请求的鉴权材料。
+    ///
+    /// 大多数平台用 Bearer 令牌；华为云码道用 IAM 临时凭据（AK/SK + 安全令牌）。
+    /// 引擎在续期失败后据此判断「还能不能沿用旧凭据」。
+    pub fn has_auth(&self) -> bool {
+        self.access_token.is_some() || self.access_key.is_some()
     }
 }
 
@@ -840,5 +880,24 @@ mod tests {
     fn default_time_follows_refresh_window() {
         assert_eq!(Vendor::QoderCn.default_checkin_time(), (10, 10));
         assert_eq!(Vendor::WorkBuddy.default_checkin_time(), (0, 10));
+        assert_eq!(Vendor::HuaweiCodeArts.default_checkin_time(), (0, 10));
+        assert_eq!(Vendor::HuaweiCodeArts.id(), "huawei-codedao");
+        assert_eq!(Vendor::HuaweiCodeArts.display(), "华为云码道");
+        assert_eq!(Vendor::parse("CodeArts"), Some(Vendor::HuaweiCodeArts));
+    }
+
+    /// 新平台的凭据字段不能把老数据读坏：没有 AK/SK 的旧凭据照常可用。
+    #[test]
+    fn credential_auth_material_detects_iam_credentials() {
+        let old = Credential::from_access_token("token");
+        assert!(old.has_auth());
+        let iam = Credential {
+            access_key: Some("ak".into()),
+            secret_key: Some("sk".into()),
+            security_token: Some("st".into()),
+            ..Default::default()
+        };
+        assert!(iam.has_auth());
+        assert!(!Credential::default().has_auth());
     }
 }

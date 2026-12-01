@@ -4,7 +4,7 @@
  * 只做「路径 → URL」的集中登记，方便测试统一校验：
  * - 品牌图标来自用户提供的完整彩色图标，自带浅色圆角底；
  * - 积分图标四种色调，按位置语义选用（见 styles.css 的 .pts-*）；
- * - 平台 logo 只登记已实测的三个平台，未知平台由调用方回退成识别色圆点。
+ * - 平台 logo 只登记已实测的四个平台，未知平台由调用方回退成识别色圆点。
  */
 import brandIcon from "./assets/brand/pointhub-icon.svg";
 import brandMarkDark from "./assets/brand/pointhub-mark-dark.svg";
@@ -13,6 +13,7 @@ import pointsBronze from "./assets/points/points-bronze.png";
 import pointsInk from "./assets/points/points-ink.png";
 import pointsJade from "./assets/points/points-jade.png";
 import pointsRuby from "./assets/points/points-ruby.png";
+import vendorHuaweiCodeArts from "./assets/vendors/huawei-codedao.svg";
 import vendorQoder from "./assets/vendors/qoder.png";
 import vendorTrae from "./assets/vendors/trae.png";
 import vendorWorkBuddy from "./assets/vendors/workbuddy.png";
@@ -39,6 +40,7 @@ export const VENDOR_ICON: Record<string, string> = {
   "workbuddy": vendorWorkBuddy,
   "trae-cn": vendorTrae,
   "qoder-cn": vendorQoder,
+  "huawei-codedao": vendorHuaweiCodeArts,
 };
 
 /** 平台显示名：活动流水里用来区分不同平台的同名账号。 */
@@ -46,4 +48,5 @@ export const VENDOR_NAME: Record<string, string> = {
   "workbuddy": "WorkBuddy",
   "trae-cn": "Trae",
   "qoder-cn": "Qoder",
+  "huawei-codedao": "华为云码道",
 };

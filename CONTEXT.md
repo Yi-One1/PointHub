@@ -87,7 +87,7 @@ _Avoid_: 本机导入、OAuth 登录、浏览器数据读取
 _Avoid_: 账号 id、别名、令牌片段
 
 **平台（Vendor）**:
-一个 AI Agent 产品，当前为 workbuddy、trae-cn、qoder-cn 三者。
+一个 AI Agent 产品，当前为 workbuddy、trae-cn、qoder-cn、huawei-codedao 四者。
 _Avoid_: 供应商、厂商、Agent
 
 ## 术语详解
@@ -216,19 +216,20 @@ Windows 端与 Android 端通过**局域网直连**交换账号与历史，不�
 ### 浏览器授权（Browser Authorization）
 
 在本机默认浏览器里打开平台官方授权页，登录并确认后，由平台把**可续期**的凭据交回程序。
-不读取浏览器数据。WorkBuddy / Trae CN / Qoder CN 均支持，与「本机导入」
+不读取浏览器数据。WorkBuddy / Trae CN / Qoder CN / 华为云码道 均支持，与「本机导入」
 并列为两种导入方式。
 
 ### 平台用户 id（Platform UID）
 
 平台侧稳定不变的账号标识，用于去重与跨导入方式合并。来源优先级：
 凭据里已有的 `platform_uid` → 浏览器授权直接下发的 `user_id` → 令牌可解析时取 JWT
-（Trae 是 `data.id`，WorkBuddy 是 `sub`）→ 问接口（Qoder `userinfo`）。
+（Trae 是 `data.id`，WorkBuddy 是 `sub`）→ 问接口（Qoder `userinfo`、
+华为云码道 `caller-identity`）。
 
 ### 平台（Vendor）
 
-一个 AI Agent 产品。当前三个：`workbuddy`、`trae-cn`、`qoder-cn`。
-落盘用的是这三个短 id，**不可改名**，否则历史数据无法反序列化。
+一个 AI Agent 产品。当前四个：`workbuddy`、`trae-cn`、`qoder-cn`、`huawei-codedao`。
+落盘用的是这四个短 id，**不可改名**，否则历史数据无法反序列化。
 
 ## Relationships
 

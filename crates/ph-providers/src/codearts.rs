@@ -1,0 +1,991 @@
+//! 华为云码道（CodeArts）适配器。
+//!
+//! ## 机制（2026-12-02 用本机真实登录态 + 官方接口实测确认）
+//!
+//! 客户端的登录态不是 Bearer 令牌，而是华为云 IAM 的一整套临时凭据：
+//! `accessKey` / `secretKey` / `securityToken`，请求用华为云
+//! `SDK-HMAC-SHA256` 签名（见 [`sign`]）。
+//!
+//! 积分走「运营活动」模型：
+//!
+//! 1. `GET {snap}/v1/ops/delivery?channel=DESKTOP` 取福利列表，
+//!    其中 `type == "USER_LOGIN"` 的就是「每日签到领 50 积分」；
+//! 2. 余额取 `GET {snap}/snap-manager/v1/package/overview`
+//!    里的 `all_credit_package.package_credit_remain`；
+//! 3. 领取走 `POST {snap}/v1/ops/claim`（`campaignId` + `idempotentKey`），
+//!    响应里有 `userBenefitId` 时再 `POST /v1/ops/confirm` 完成确认。
+//!
+//! ## 令牌续期
+//!
+//! `POST {sts}/v1/oauth2/tokens`（`grant_type=refresh_token`）需要一个
+//! DPoP 头（ES256 JWT，私钥在客户端登录态的 `loginContext.dpopKeyPair` 里）。
+//! 本机导入会把整个 `loginContext` 一起存进加密仓，续期时原样使用。
+//!
+//! ## 官方明细
+//!
+//! 客户端只有 `GET /v1/ops/credit/usage?type=msg|session&id=...`，必须带具体的
+//! 消息/会话 id，**没有**「按时间段翻页读流水」的接口。因此 `usage = false`，
+//! 由引擎退回本机签到记录；这与 Trae / Qoder 在「未登录网页」时的口径一致。
+
+use crate::http;
+use crate::oauth;
+use crate::{Capabilities, Provider};
+use async_trait::async_trait;
+use ph_core::{
+    Account, CheckinOutcome, CheckinStatus, Credential, Error, Result, Vendor, VendorSnapshot,
+};
+use serde_json::{json, Value};
+
+/// 运营中心（福利 / 积分包 / 身份）。
+const SNAP_BASE: &str = "https://snap-access.cn-north-4.myhuaweicloud.com";
+/// IAM 临时凭据与续期。
+const STS_BASE: &str = "https://sts.cn-north-4.myhuaweicloud.com";
+/// 网页授权入口。
+const PORTAL_AUTHORIZE: &str = "https://codearts.huaweicloud.com/portal/authorize";
+const CLIENT_ID: &str = "codearts";
+const PLUGIN_NAME: &str = "snap_AIIDE";
+const PLUGIN_VERSION: &str = "5.1.0";
+/// 客户端自己的回调路径；端口由桌面端选定后拼进授权地址。
+pub const AUTH_REDIRECT_PATH: &str = "/oauth/callback";
+
+const DELIVERY_PATH: &str = "/v1/ops/delivery?channel=DESKTOP";
+const CLAIM_PATH: &str = "/v1/ops/claim";
+const CONFIRM_PATH: &str = "/v1/ops/confirm";
+const OVERVIEW_PATH: &str = "/snap-manager/v1/package/overview";
+const CALLER_IDENTITY_PATH: &str = "/v5/caller-identity";
+const TOKEN_PATH: &str = "/v1/oauth2/tokens";
+
+/// 每日签到活动的类型，官方客户端按这个字段识别。
+const DAILY_TYPE: &str = "USER_LOGIN";
+
+/// 一次浏览器授权会话。`code_verifier` / DPoP 私钥只在内存里，不落盘、不展示。
+#[derive(Debug, Clone)]
+pub struct AuthSession {
+    pub id: String,
+    pub auth_url: String,
+    pub port: u16,
+    code_verifier: String,
+    dpop_private: String,
+    dpop_public: String,
+    created_at: i64,
+}
+
+impl AuthSession {
+    pub fn is_expired(&self, now: i64) -> bool {
+        now - self.created_at > 600
+    }
+
+    /// 续期所需的登录上下文，导入时随凭据一起存。
+    pub fn login_context(&self) -> String {
+        json!({
+            "pkcePair": { "codeVerifier": self.code_verifier },
+            "dpopKeyPair": {
+                "privateKey": self.dpop_private,
+                "publicKey": self.dpop_public,
+            }
+        })
+        .to_string()
+    }
+}
+
+pub struct HuaweiCodeArtsProvider {
+    client: reqwest::Client,
+}
+
+impl HuaweiCodeArtsProvider {
+    pub fn new() -> Self {
+        Self {
+            client: http::build_client(None).expect("默认客户端一定可构建"),
+        }
+    }
+
+    // ------------------------------------------------------------ 浏览器授权
+
+    /// 发起一次授权：生成 PKCE + DPoP，返回浏览器地址。
+    pub fn begin_auth(port: u16) -> Result<AuthSession> {
+        let code_verifier = oauth::random_hex(64)?;
+        let challenge = oauth::code_challenge(&code_verifier);
+        let (dpop_private, dpop_public) = generate_dpop_key()?;
+        let ticket = oauth::random_hex(32)?;
+        let auth_url = format!(
+            "{PORTAL_AUTHORIZE}?theme=2&locale=zh-cn&uri_scheme=codearts&client_id={CLIENT_ID}\
+&port={port}&code_challenge={}&code_challenge_method=SHA-256&ticket_id={ticket}\
+&plugin-name={PLUGIN_NAME}&plugin-version={PLUGIN_VERSION}",
+            oauth::url_encode(&challenge)
+        );
+        Ok(AuthSession {
+            id: oauth::random_id()?,
+            auth_url,
+            port,
+            code_verifier,
+            dpop_private,
+            dpop_public,
+            created_at: chrono::Local::now().timestamp(),
+        })
+    }
+
+    /// 用回调里的 `code` 换正式凭据，并补齐平台用户 id / 昵称。
+    pub async fn exchange_code(&self, session: &AuthSession, code: &str) -> Result<Credential> {
+        let redirect = format!("http://127.0.0.1:{}{AUTH_REDIRECT_PATH}", session.port);
+        let context = session.login_context();
+        let mut cred = self
+            .token_request(
+                &[
+                    ("client_id", CLIENT_ID),
+                    ("code", code),
+                    ("code_verifier", &session.code_verifier),
+                    ("grant_type", "authorization_code"),
+                    ("redirect_uri", &redirect),
+                ],
+                &context,
+            )
+            .await?;
+        if let Ok((uid, name)) = self.caller_identity(&cred).await {
+            cred.platform_uid = uid;
+            cred.nickname = name;
+        }
+        Ok(cred)
+    }
+
+    /// 用签名接口问一次「我是谁」，返回（用户 id, 用户名）。
+    async fn caller_identity(&self, cred: &Credential) -> Result<(Option<String>, Option<String>)> {
+        let url = format!("{STS_BASE}{CALLER_IDENTITY_PATH}");
+        let resp = self
+            .signed("GET", &url, "", cred)?
+            .send()
+            .await
+            .map_err(map_reqwest)?;
+        let body = parse_response(resp, "华为云码道").await?;
+        let uid = http::pick_str(&body, &["principal_id", "user_id", "userId"]);
+        let name = body
+            .get("principal_urn")
+            .and_then(Value::as_str)
+            .map(|urn| urn.rsplit([':', '/']).next().unwrap_or(urn).to_string())
+            .filter(|s| !s.is_empty());
+        Ok((uid, name))
+    }
+
+    // ------------------------------------------------------------ Provider
+
+    fn signed(
+        &self,
+        method: &str,
+        url: &str,
+        body: &str,
+        cred: &Credential,
+    ) -> Result<reqwest::RequestBuilder> {
+        let headers = sign(method, url, body, cred)?;
+        let rb = match method {
+            "POST" => self.client.post(url),
+            _ => self.client.get(url),
+        };
+        let mut rb = rb;
+        for (k, v) in headers {
+            rb = rb.header(k, v);
+        }
+        Ok(rb)
+    }
+
+    async fn get_json(&self, path: &str, cred: &Credential) -> Result<Value> {
+        let url = format!("{SNAP_BASE}{path}");
+        let resp = self
+            .signed("GET", &url, "", cred)?
+            .send()
+            .await
+            .map_err(map_reqwest)?;
+        parse_response(resp, "华为云码道").await
+    }
+
+    async fn post_json(&self, path: &str, body: Value, cred: &Credential) -> Result<Value> {
+        let url = format!("{SNAP_BASE}{path}");
+        let text = body.to_string();
+        let resp = self
+            .signed("POST", &url, &text, cred)?
+            .header("Content-Type", "application/json")
+            .body(text)
+            .send()
+            .await
+            .map_err(map_reqwest)?;
+        parse_response(resp, "华为云码道").await
+    }
+
+    /// 余额：`all_credit_package.package_credit_remain`。
+    async fn fetch_balance(&self, cred: &Credential) -> Result<Option<f64>> {
+        let body = self.get_json(OVERVIEW_PATH, cred).await?;
+        let root = unwrap_data(&body);
+        Ok(root
+            .get("all_credit_package")
+            .and_then(|p| {
+                http::pick_f64(
+                    p,
+                    &[
+                        "package_credit_remain",
+                        "package_credit_user_remain",
+                        "package_credit_available",
+                    ],
+                )
+            })
+            .or_else(|| http::pick_f64(root, &["package_credit_remain"])))
+    }
+
+    async fn delivery(&self, cred: &Credential) -> Result<Value> {
+        let body = self.get_json(DELIVERY_PATH, cred).await?;
+        if let Some(code) = http::code_of(&body) {
+            if code != 0 && code != 200 {
+                return Err(Error::Upstream(format!(
+                    "华为云码道福利接口返回错误（{code}）：{}",
+                    http::msg_of(&body)
+                )));
+            }
+        }
+        Ok(body)
+    }
+
+    /// 在福利列表里找「每日签到」活动。
+    fn daily_campaign(delivery: &Value) -> Option<&Value> {
+        let items = unwrap_data(delivery).get("items")?.as_array()?;
+        items.iter().find(|item| {
+            item.get("type").and_then(Value::as_str) == Some(DAILY_TYPE)
+                || item
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| t.contains("签到"))
+        })
+    }
+
+    fn campaign_status(campaign: &Value) -> String {
+        campaign
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_ascii_uppercase()
+    }
+
+    fn campaign_claimable(campaign: &Value) -> bool {
+        campaign
+            .get("claimable")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    fn claimed_today(campaign: &Value) -> bool {
+        matches!(
+            Self::campaign_status(campaign).as_str(),
+            "CLAIMED" | "CONFIRMED" | "CONSUMED"
+        )
+    }
+
+    /// 活动是否还在有效期内（`extra.startTime` / `extra.endTime`）。
+    fn campaign_active(campaign: &Value, now: i64) -> bool {
+        let extra = campaign.get("extra");
+        let get = |key: &str| -> Option<i64> {
+            extra
+                .and_then(|e| e.get(key))
+                .and_then(Value::as_str)
+                .and_then(parse_rfc3339)
+        };
+        get("startTime").map_or(true, |s| s <= now) && get("endTime").map_or(true, |e| now < e)
+    }
+
+    fn campaign_credit(campaign: &Value) -> Option<i64> {
+        campaign
+            .get("benefitAmount")
+            .and_then(|v| v.as_f64())
+            .map(|f| f as i64)
+    }
+
+    /// 续期：`grant_type=refresh_token` + DPoP。
+    async fn refresh_session(&self, cred: &mut Credential) -> Result<()> {
+        let refresh_token = cred
+            .refresh_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| Error::Auth("华为云码道没有续期令牌，请重新导入".into()))?
+            .to_string();
+        let context = cred
+            .login_context
+            .as_deref()
+            .ok_or_else(|| Error::Auth("华为云码道缺少续期上下文，请重新导入".into()))?;
+        let verifier = login_parts(context).0;
+        let updated = self
+            .token_request(
+                &[
+                    ("client_id", CLIENT_ID),
+                    ("code_verifier", &verifier),
+                    ("grant_type", "refresh_token"),
+                    ("refresh_token", &refresh_token),
+                ],
+                context,
+            )
+            .await?;
+        cred.access_key = updated.access_key;
+        cred.secret_key = updated.secret_key;
+        cred.security_token = updated.security_token;
+        cred.refresh_token = updated.refresh_token.or(cred.refresh_token.take());
+        cred.expires_at = updated.expires_at;
+        Ok(())
+    }
+
+    /// 换令牌 / 续期共用同一端点。
+    async fn token_request(&self, form: &[(&str, &str)], context: &str) -> Result<Credential> {
+        let url = format!("{STS_BASE}{TOKEN_PATH}");
+        let form: Vec<(&str, &str)> = form.to_vec();
+        let (_, private_jwk, public_jwk) = login_parts_full(context)?;
+        let dpop = dpop_jwt(&private_jwk, &public_jwk, "POST", &url)?;
+        let form: Vec<(&str, &str)> = form.to_vec();
+        let body = form
+            .iter()
+            .map(|(k, v)| format!("{}={}", oauth::url_encode(k), oauth::url_encode(v)))
+            .collect::<Vec<_>>()
+            .join("&");
+        let resp = self
+            .client
+            .post(&url)
+            .header("DPoP", dpop)
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body(body)
+            .send()
+            .await
+            .map_err(map_reqwest)?;
+        let status = resp.status().as_u16();
+        let value: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+        if status >= 400 {
+            return Err(Error::Auth(format!(
+                "华为云码道登录已失效（HTTP {status}）：{}",
+                http::msg_of(&value)
+            )));
+        }
+        let creds = value.get("credentials").unwrap_or(&value);
+        let access_key = http::pick_str(creds, &["access_key_id", "accessKeyId"])
+            .ok_or_else(|| Error::Upstream("华为云码道换令牌响应缺少 Access Key".into()))?;
+        let secret_key = http::pick_str(creds, &["secret_access_key", "secretAccessKey"])
+            .ok_or_else(|| Error::Upstream("华为云码道换令牌响应缺少 Secret Key".into()))?;
+        let security_token = http::pick_str(creds, &["security_token", "securityToken"])
+            .ok_or_else(|| Error::Upstream("华为云码道换令牌响应缺少 Security Token".into()))?;
+        let expires_at = http::pick_str(creds, &["expiration"])
+            .and_then(|s| parse_rfc3339(&s))
+            .map(|sec| sec);
+        Ok(Credential {
+            access_key: Some(access_key),
+            secret_key: Some(secret_key),
+            security_token: Some(security_token),
+            refresh_token: http::pick_str(&value, &["refresh_token", "refreshToken"]),
+            expires_at,
+            login_context: Some(context.to_string()),
+            ..Default::default()
+        })
+    }
+}
+
+impl Default for HuaweiCodeArtsProvider {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait]
+impl Provider for HuaweiCodeArtsProvider {
+    fn vendor(&self) -> Vendor {
+        Vendor::HuaweiCodeArts
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            checkin: true,
+            travel: false,
+            balance: true,
+            token_refresh: true,
+            // 官方只有「按消息/会话查单次消耗」，没有按时间段翻页的流水接口，
+            // 明细由引擎用本机签到记录兜底。
+            usage: false,
+            verified: true,
+        }
+    }
+
+    async fn refresh(&self, cred: &mut Credential) -> Result<()> {
+        self.refresh_session(cred).await
+    }
+
+    async fn identity(&self, cred: &Credential) -> Result<Option<String>> {
+        if let Some(uid) = cred
+            .platform_uid
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Ok(Some(uid.to_string()));
+        }
+        Ok(self.caller_identity(cred).await?.0)
+    }
+
+    async fn nickname(&self, cred: &Credential) -> Result<Option<String>> {
+        Ok(cred.nickname.clone())
+    }
+
+    async fn snapshot(&self, account: &Account, cred: &Credential) -> Result<VendorSnapshot> {
+        let now = chrono::Local::now().timestamp();
+        let mut snap = VendorSnapshot::empty(account, now);
+        let mut notes = Vec::new();
+
+        match self.delivery(cred).await {
+            Ok(delivery) => {
+                if let Some(campaign) = Self::daily_campaign(&delivery) {
+                    let active = Self::campaign_active(campaign, now);
+                    let claimed = Self::claimed_today(campaign);
+                    snap.checkin_available = Some(active);
+                    snap.checked_in_today = Some(claimed);
+                    snap.daily_credit = Self::campaign_credit(campaign);
+                    if !active {
+                        notes.push("每日签到活动已结束".to_string());
+                    } else if !claimed && !Self::campaign_claimable(campaign) {
+                        notes.push("当前不可领取（活动未开始或账号无资格）".to_string());
+                    }
+                } else {
+                    snap.checkin_available = Some(false);
+                    snap.checked_in_today = Some(false);
+                    notes.push("该账号没有每日签到活动".to_string());
+                }
+            }
+            Err(Error::Auth(m)) => return Err(Error::Auth(m)),
+            Err(e) => notes.push(format!("签到状态查询失败：{}", e.user_message())),
+        }
+
+        match self.fetch_balance(cred).await {
+            Ok(Some(b)) => snap.balance = Some(b),
+            Ok(None) => notes.push("余额接口没有返回可识别的积分字段".into()),
+            Err(Error::Auth(m)) => return Err(Error::Auth(m)),
+            Err(e) => notes.push(format!("余额查询失败：{}", e.user_message())),
+        }
+
+        if !notes.is_empty() {
+            snap.note = Some(notes.join("；"));
+        }
+        Ok(snap)
+    }
+
+    async fn checkin(&self, account: &Account, cred: &Credential) -> Result<CheckinOutcome> {
+        let now = chrono::Local::now().timestamp();
+        let delivery = self.delivery(cred).await?;
+        let Some(campaign) = Self::daily_campaign(&delivery).cloned() else {
+            return Ok(outcome(
+                account,
+                CheckinStatus::NotEligible,
+                None,
+                "该账号没有每日签到活动",
+                now,
+            ));
+        };
+        if Self::claimed_today(&campaign) {
+            return Ok(outcome(
+                account,
+                CheckinStatus::AlreadyDone,
+                Self::campaign_credit(&campaign),
+                "今日已签到，无需重复操作",
+                now,
+            ));
+        }
+        if !Self::campaign_active(&campaign, now) {
+            return Ok(outcome(
+                account,
+                CheckinStatus::NotEligible,
+                None,
+                "每日签到活动不在有效期内",
+                now,
+            ));
+        }
+        if !Self::campaign_claimable(&campaign) {
+            return Ok(outcome(
+                account,
+                CheckinStatus::Failed,
+                None,
+                format!(
+                    "活动状态异常（{}），暂不可领取",
+                    Self::campaign_status(&campaign)
+                ),
+                now,
+            ));
+        }
+
+        let Some(campaign_id) = campaign.get("campaignId").and_then(Value::as_i64) else {
+            return Err(Error::Upstream("华为云码道签到活动缺少 campaignId".into()));
+        };
+        let credit = Self::campaign_credit(&campaign);
+        let idempotent = format!("ph-{campaign_id}-{}", oauth::random_hex(16)?);
+        let claim = self
+            .post_json(
+                CLAIM_PATH,
+                json!({
+                    "campaignId": campaign_id,
+                    "idempotentKey": idempotent,
+                    "channel": "DESKTOP",
+                }),
+                cred,
+            )
+            .await?;
+
+        let data = unwrap_data(&claim);
+        if let Some(user_benefit_id) = http::pick_str(data, &["userBenefitId", "user_benefit_id"]) {
+            let _ = self
+                .post_json(
+                    CONFIRM_PATH,
+                    json!({ "userBenefitId": user_benefit_id }),
+                    cred,
+                )
+                .await;
+        }
+
+        // 以服务端最终状态为准：领取请求成功不代表马上可查。
+        let claimed = self
+            .delivery(cred)
+            .await
+            .ok()
+            .and_then(|d| Self::daily_campaign(&d).map(|c| Self::claimed_today(c)))
+            .unwrap_or(false);
+        let at = chrono::Local::now().timestamp();
+        if claimed {
+            let amount = credit.map(|c| format!("+{c} 积分")).unwrap_or_default();
+            return Ok(outcome(
+                account,
+                CheckinStatus::Claimed,
+                credit,
+                format!("签到成功{amount}"),
+                at,
+            ));
+        }
+        Ok(outcome(
+            account,
+            CheckinStatus::Failed,
+            None,
+            "领取请求已发送，但服务端仍显示未领取，请稍后重试",
+            at,
+        ))
+    }
+}
+
+// ---------------------------------------------------------------- 签名
+
+/// 华为云 `SDK-HMAC-SHA256` 签名，返回要随请求发送的全部头。
+///
+/// 逐行对齐官方客户端实现：规范化 URI/查询串 → 规范化头 → 规范请求 →
+/// HMAC-SHA256(secret, "SDK-HMAC-SHA256\n时间\n规范请求摘要")。
+pub fn sign(
+    method: &str,
+    url: &str,
+    body: &str,
+    cred: &Credential,
+) -> Result<Vec<(String, String)>> {
+    let access_key = cred
+        .access_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| Error::Auth("华为云码道缺少 Access Key，请重新导入".into()))?;
+    let secret_key = cred
+        .secret_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| Error::Auth("华为云码道缺少 Secret Key，请重新导入".into()))?;
+    let security_token = cred
+        .security_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| Error::Auth("华为云码道缺少安全令牌，请重新导入".into()))?;
+
+    let parsed =
+        reqwest::Url::parse(url).map_err(|e| Error::Format(format!("接口地址无法解析：{e}")))?;
+    let canonical_uri = canonical_uri(parsed.path());
+    let canonical_query = canonical_query(parsed.query().unwrap_or(""));
+    let host = parsed
+        .host_str()
+        .map(|h| match parsed.port() {
+            Some(p) => format!("{h}:{p}"),
+            None => h.to_string(),
+        })
+        .unwrap_or_default();
+    let time = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+
+    let mut headers = vec![
+        ("content-type".to_string(), "application/json".to_string()),
+        ("x-language".to_string(), "zh-cn".to_string()),
+        ("agent-type".to_string(), "PromptCenter".to_string()),
+        ("x-security-token".to_string(), security_token.to_string()),
+        ("host".to_string(), host),
+        ("x-sdk-date".to_string(), time.clone()),
+    ];
+    headers.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let canonical_headers = headers
+        .iter()
+        .map(|(k, v)| format!("{k}:{}", v.trim()))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    let signed_headers = headers
+        .iter()
+        .map(|(k, _)| k.as_str())
+        .collect::<Vec<_>>()
+        .join(";");
+
+    let body_hash = hex(&sha256(body.as_bytes()));
+    let canonical_request = format!(
+        "{}\n{}\n{}\n{}\n{}\n{}",
+        method.to_ascii_uppercase(),
+        canonical_uri,
+        canonical_query,
+        canonical_headers,
+        signed_headers,
+        body_hash
+    );
+    let string_to_sign = format!(
+        "SDK-HMAC-SHA256\n{time}\n{}",
+        hex(&sha256(canonical_request.as_bytes()))
+    );
+    let signature = hex(&hmac_sha256(
+        secret_key.as_bytes(),
+        string_to_sign.as_bytes(),
+    ));
+    let authorization = format!(
+        "SDK-HMAC-SHA256 Access={access_key}, SignedHeaders={signed_headers}, Signature={signature}"
+    );
+
+    let mut out: Vec<(String, String)> = headers
+        .into_iter()
+        .filter(|(k, _)| k != "host")
+        .map(|(k, v)| {
+            let name = match k.as_str() {
+                "content-type" => "Content-Type",
+                "x-language" => "X-Language",
+                "agent-type" => "Agent-Type",
+                "x-security-token" => "X-Security-Token",
+                "x-sdk-date" => "X-Sdk-Date",
+                other => other,
+            };
+            (name.to_string(), v)
+        })
+        .collect();
+    out.push(("Authorization".into(), authorization));
+    Ok(out)
+}
+
+fn canonical_uri(path: &str) -> String {
+    let encoded = path
+        .split('/')
+        .map(oauth::url_encode)
+        .collect::<Vec<_>>()
+        .join("/");
+    if encoded.ends_with('/') {
+        encoded
+    } else {
+        format!("{encoded}/")
+    }
+}
+
+fn canonical_query(raw: &str) -> String {
+    let mut items: Vec<String> = raw
+        .split('&')
+        .filter(|s| !s.is_empty())
+        .map(|pair| {
+            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+            format!(
+                "{}={}",
+                oauth::url_encode(&decode_plus(k)),
+                oauth::url_encode(&decode_plus(v))
+            )
+        })
+        .collect();
+    items.sort();
+    items.join("&")
+}
+
+fn decode_plus(s: &str) -> String {
+    s.replace('+', " ")
+}
+
+fn sha256(data: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(data).into()
+}
+
+/// HMAC-SHA256（不额外引入依赖，块长 64 字节）。
+fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
+    const BLOCK: usize = 64;
+    let mut k = [0u8; BLOCK];
+    if key.len() > BLOCK {
+        k[..32].copy_from_slice(&sha256(key));
+    } else {
+        k[..key.len()].copy_from_slice(key);
+    }
+    let mut ipad = [0x36u8; BLOCK];
+    let mut opad = [0x5cu8; BLOCK];
+    for i in 0..BLOCK {
+        ipad[i] ^= k[i];
+        opad[i] ^= k[i];
+    }
+    use sha2::{Digest, Sha256};
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(data);
+    let inner = inner.finalize();
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner);
+    outer.finalize().into()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+// ---------------------------------------------------------------- DPoP
+
+/// 生成 DPoP 用的 ES256 密钥对，返回（私钥 JWK, 公钥 JWK）。
+fn generate_dpop_key() -> Result<(String, String)> {
+    use p256::elliptic_curve::sec1::ToEncodedPoint;
+    let secret = p256::SecretKey::random(&mut rand::rngs::OsRng);
+    let point = secret.public_key().to_encoded_point(false);
+    let x = oauth::b64url(
+        point
+            .x()
+            .ok_or_else(|| Error::Format("DPoP 公钥缺少 x".into()))?
+            .as_slice(),
+    );
+    let y = oauth::b64url(
+        point
+            .y()
+            .ok_or_else(|| Error::Format("DPoP 公钥缺少 y".into()))?
+            .as_slice(),
+    );
+    let d = oauth::b64url(secret.to_bytes().as_slice());
+    let public = json!({ "kty": "EC", "crv": "P-256", "x": x, "y": y }).to_string();
+    let private = json!({ "kty": "EC", "crv": "P-256", "x": x, "y": y, "d": d }).to_string();
+    Ok((private, public))
+}
+
+/// 从 loginContext 里取（code_verifier, 私钥 JWK, 公钥 JWK）。
+fn login_parts(context: &str) -> (String, String, String) {
+    login_parts_full(context).unwrap_or_default()
+}
+
+fn login_parts_full(context: &str) -> Result<(String, String, String)> {
+    let v: Value = serde_json::from_str(context)
+        .map_err(|_| Error::Auth("华为云码道登录上下文无法解析，请重新导入".into()))?;
+    let verifier = v
+        .pointer("/pkcePair/codeVerifier")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let private = v
+        .pointer("/dpopKeyPair/privateKey")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let public = v
+        .pointer("/dpopKeyPair/publicKey")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if verifier.is_empty() || private.is_empty() || public.is_empty() {
+        return Err(Error::Auth(
+            "华为云码道登录上下文缺少续期信息，请重新导入".into(),
+        ));
+    }
+    Ok((verifier, private, public))
+}
+
+/// 生成 DPoP 头：ES256 JWT（`typ=dpop+jwt`，头部内嵌公钥 JWK）。
+fn dpop_jwt(private_jwk: &str, public_jwk: &str, method: &str, url: &str) -> Result<String> {
+    use p256::ecdsa::signature::Signer;
+    use p256::ecdsa::SigningKey;
+
+    let private: Value = serde_json::from_str(private_jwk)
+        .map_err(|_| Error::Auth("华为云码道 DPoP 私钥损坏，请重新导入".into()))?;
+    let public: Value = serde_json::from_str(public_jwk)
+        .map_err(|_| Error::Auth("华为云码道 DPoP 公钥损坏，请重新导入".into()))?;
+    let d = private
+        .get("d")
+        .and_then(Value::as_str)
+        .ok_or_else(|| Error::Auth("华为云码道 DPoP 私钥缺少 d".into()))?;
+    let raw = base64_decode_url(d)?;
+    let key = SigningKey::from_slice(&raw)
+        .map_err(|_| Error::Auth("华为云码道 DPoP 私钥无法使用，请重新导入".into()))?;
+
+    let header = json!({ "alg": "ES256", "typ": "dpop+jwt", "jwk": public }).to_string();
+    let now = chrono::Utc::now().timestamp();
+    let payload = json!({
+        "htm": method,
+        "htu": url,
+        "iat": now,
+        "jti": oauth::random_hex(16)?,
+    })
+    .to_string();
+    let signing_input = format!(
+        "{}.{}",
+        oauth::b64url(header.as_bytes()),
+        oauth::b64url(payload.as_bytes())
+    );
+    let signature: p256::ecdsa::Signature = key.sign(signing_input.as_bytes());
+    Ok(format!(
+        "{signing_input}.{}",
+        oauth::b64url(signature.to_bytes().as_slice())
+    ))
+}
+
+fn base64_decode_url(s: &str) -> Result<Vec<u8>> {
+    use base64::Engine as _;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(s.trim_end_matches('='))
+        .map_err(|_| Error::Auth("华为云码道登录上下文不是有效 Base64".into()))
+}
+
+// ---------------------------------------------------------------- 小工具
+
+fn map_reqwest(e: reqwest::Error) -> Error {
+    if e.is_timeout() {
+        Error::Network("请求华为云超时，请检查网络后重试".into())
+    } else {
+        Error::Network(format!("请求华为云失败：{e}"))
+    }
+}
+
+async fn parse_response(resp: reqwest::Response, who: &str) -> Result<Value> {
+    let status = resp.status().as_u16();
+    let value: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+    if status == 401 || status == 403 {
+        return Err(Error::Auth(format!(
+            "{who} 凭据已失效（HTTP {status}），请重新导入"
+        )));
+    }
+    if status >= 400 {
+        return Err(Error::Upstream(format!(
+            "{who} 接口返回 HTTP {status}：{}",
+            http::msg_of(&value)
+        )));
+    }
+    Ok(value)
+}
+
+/// 响应里的业务数据：有 `data` 包装就取 `data`，否则用顶层。
+fn unwrap_data(body: &Value) -> &Value {
+    body.get("data").filter(|d| d.is_object()).unwrap_or(body)
+}
+
+fn parse_rfc3339(s: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(s.trim())
+        .ok()
+        .map(|d| d.timestamp())
+}
+
+fn outcome(
+    account: &Account,
+    status: CheckinStatus,
+    credit: Option<i64>,
+    message: impl Into<String>,
+    at: i64,
+) -> CheckinOutcome {
+    CheckinOutcome {
+        account_id: account.id.clone(),
+        vendor: Vendor::HuaweiCodeArts,
+        status,
+        credit,
+        streak_days: None,
+        message: message.into(),
+        at,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cred() -> Credential {
+        Credential {
+            access_key: Some("AKIDEXAMPLE".into()),
+            secret_key: Some("secret".into()),
+            security_token: Some("token".into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn canonical_uri_and_query_follow_sdk_rules() {
+        assert_eq!(canonical_uri("/v1/ops/delivery"), "/v1/ops/delivery/");
+        assert_eq!(
+            canonical_query("channel=DESKTOP&a=1"),
+            "a=1&channel=DESKTOP"
+        );
+    }
+
+    #[test]
+    fn hmac_matches_known_vector() {
+        // RFC 4231 Test Case 2
+        let mac = hmac_sha256(b"Jefe", b"what do ya want for nothing?");
+        assert_eq!(
+            hex(&mac),
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
+    }
+
+    #[test]
+    fn sign_produces_authorization_with_signed_headers() {
+        let headers = sign(
+            "GET",
+            "https://snap-access.cn-north-4.myhuaweicloud.com/v1/ops/delivery?channel=DESKTOP",
+            "",
+            &cred(),
+        )
+        .unwrap();
+        let auth = headers
+            .iter()
+            .find(|(k, _)| k == "Authorization")
+            .map(|(_, v)| v.clone())
+            .unwrap();
+        assert!(auth.starts_with("SDK-HMAC-SHA256 Access=AKIDEXAMPLE, SignedHeaders="));
+        assert!(auth.contains("x-security-token"));
+        // host 只参与签名，不作为普通头重复发送。
+        assert!(!headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("host")));
+    }
+
+    #[test]
+    fn daily_campaign_is_found_by_type_or_title() {
+        let body = json!({
+            "code": 0,
+            "data": { "items": [
+                { "type": "USER_REGISTER", "title": "新用户注册" },
+                { "type": "USER_LOGIN", "title": "每日签到领50积分", "claimable": true }
+            ]}
+        });
+        let c = HuaweiCodeArtsProvider::daily_campaign(&body).unwrap();
+        assert_eq!(c.get("type").and_then(Value::as_str), Some("USER_LOGIN"));
+        assert!(HuaweiCodeArtsProvider::campaign_claimable(c));
+    }
+
+    #[test]
+    fn dpop_key_pair_signs_a_verifiable_jwt() {
+        use p256::ecdsa::signature::Verifier;
+        use p256::ecdsa::{Signature, VerifyingKey};
+
+        let (private, public) = generate_dpop_key().unwrap();
+        let jwt = dpop_jwt(&private, &public, "POST", "https://example.com/token").unwrap();
+        let parts: Vec<&str> = jwt.split('.').collect();
+        assert_eq!(parts.len(), 3);
+
+        let pub_jwk: Value = serde_json::from_str(&public).unwrap();
+        let x = base64_decode_url(pub_jwk["x"].as_str().unwrap()).unwrap();
+        let y = base64_decode_url(pub_jwk["y"].as_str().unwrap()).unwrap();
+        let mut sec1 = vec![0x04u8];
+        sec1.extend_from_slice(&x);
+        sec1.extend_from_slice(&y);
+        let pk = p256::PublicKey::from_sec1_bytes(&sec1).unwrap();
+        let vk = VerifyingKey::from(pk);
+
+        let signing_input = format!("{}.{}", parts[0], parts[1]);
+        let sig = Signature::from_slice(&base64_decode_url(parts[2]).unwrap()).unwrap();
+        assert!(vk.verify(signing_input.as_bytes(), &sig).is_ok());
+
+        let header = String::from_utf8(base64_decode_url(parts[0]).unwrap()).unwrap();
+        assert!(header.contains("\"typ\":\"dpop+jwt\""));
+    }
+}

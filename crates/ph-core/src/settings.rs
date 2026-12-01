@@ -392,8 +392,8 @@ mod tests {
         // 老版本 settings.json 完全没有 platform_schedules 段。
         let mut s: Settings = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
         assert!(s.platform_schedules.is_empty(), "缺字段时应先按空表读入");
-        assert!(s.ensure_platform_schedules(), "补齐三个平台应报告有改动");
-        assert_eq!(s.platform_schedules.len(), 3);
+        assert!(s.ensure_platform_schedules(), "补齐全部平台应报告有改动");
+        assert_eq!(s.platform_schedules.len(), Vendor::ALL.len());
         assert_eq!(
             s.platform_schedules.iter().map(|p| p.vendor).collect::<Vec<_>>(),
             Vendor::ALL.to_vec(),
@@ -428,7 +428,7 @@ mod tests {
             },
         ];
         assert!(s.ensure_platform_schedules());
-        assert_eq!(s.platform_schedules.len(), 3, "每平台只留一条");
+        assert_eq!(s.platform_schedules.len(), Vendor::ALL.len(), "每平台只留一条");
         // 用户改过的值要保住。
         let q = s.platform_schedule(Vendor::QoderCn);
         assert_eq!((q.hour, q.minute, q.spread_minutes), (9, 45, 8));
@@ -470,7 +470,12 @@ mod tests {
         s.platform_order = vec!["qoder-cn".into(), "trae-cn".into()];
         assert_eq!(
             s.ordered_vendors(),
-            vec![Vendor::QoderCn, Vendor::TraeCn, Vendor::WorkBuddy],
+            vec![
+                Vendor::QoderCn,
+                Vendor::TraeCn,
+                Vendor::WorkBuddy,
+                Vendor::HuaweiCodeArts
+            ],
             "用户排过的在前，未列出的补在末尾"
         );
 
@@ -478,7 +483,12 @@ mod tests {
         s.platform_order = vec!["bogus".into(), "trae-cn".into(), "trae-cn".into()];
         assert_eq!(
             s.ordered_vendors(),
-            vec![Vendor::TraeCn, Vendor::WorkBuddy, Vendor::QoderCn]
+            vec![
+                Vendor::TraeCn,
+                Vendor::WorkBuddy,
+                Vendor::QoderCn,
+                Vendor::HuaweiCodeArts
+            ]
         );
     }
 

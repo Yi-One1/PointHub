@@ -254,13 +254,11 @@ test("没有签到活动的账号不再进入自动签到队列", () => {
   );
 });
 
-test("Trae 本机导入面板提示切换 IDE 账号会失效", () => {
+test("本机导入面板统一提示退出/换号会让令牌失效", () => {
   assert.ok(
-    APP.includes('vendor === "trae-cn"'),
-    "Trae 本机导入要有单独提醒",
+    APP.includes("账号在本机客户端退出登录后，令牌可能会同步失效"),
+    "所有平台都要有失效提醒",
   );
-  assert.ok(
-    APP.includes("IDE 当前登录") && APP.includes("浏览器授权"),
-    "提醒要说明本机导入绑定 IDE 当前账号，并推荐浏览器授权",
-  );
+  assert.ok(APP.includes("推荐优先使用浏览器授权"), "提醒要推荐浏览器授权");
+  assert.ok(!APP.includes('vendor === "trae-cn"'), "提示不再只绑定 Trae");
 });

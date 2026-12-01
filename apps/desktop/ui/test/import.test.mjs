@@ -26,6 +26,14 @@ const LOCAL_IMPORT = readFileSync(
   path.resolve(UI_DIR, "..", "..", "..", "crates", "ph-providers", "src", "local_import.rs"),
   "utf8",
 );
+const CLI = readFileSync(
+  path.resolve(UI_DIR, "..", "..", "..", "crates", "ph-cli", "src", "main.rs"),
+  "utf8",
+);
+const TAURI_LIB = readFileSync(
+  path.resolve(UI_DIR, "..", "src-tauri", "src", "lib.rs"),
+  "utf8",
+);
 
 test("本机导入状态包含 needs_key 字段", () => {
   assert.match(TYPES, /interface LocalImportStatus \{[\s\S]*needs_key: boolean;/);
@@ -67,10 +75,33 @@ test("需要读取密钥时仍显示同样的步骤与导入按钮", () => {
 
 test("需要读取密钥时用普通提示，不再降级成警告块", () => {
   assert.match(APP, /\?\s*"hint"\s*:\s*"hint warn"/);
-  // “手动令牌”已由上方导入方式标签提供，面板里不再重复一个链接入口。
+  // 导入方式只剩两种，面板里不再出现「改用手动令牌」的兜底链接。
   assert.doesNotMatch(APP, /改用手动令牌/);
   assert.match(API, /allowKeyFetch = false/);
   assert.match(API, /invoke<string>\("local_import", \{ vendor, allowKeyFetch \}\)/);
+});
+
+test("手动令牌导入已从界面、命令、CLI 全部移除", () => {
+  assert.doesNotMatch(APP, /手动令牌/);
+  assert.doesNotMatch(APP, /mode === "token"/);
+  assert.doesNotMatch(API, /addAccount|add_account/);
+  assert.doesNotMatch(COMMANDS, /AddAccountPayload|pub async fn add_account/);
+  assert.doesNotMatch(TAURI_LIB, /commands::add_account/);
+  assert.doesNotMatch(CLI, /cmd_account_add|--refresh-token|--access-token/);
+});
+
+test("本机导入的失效提示对所有平台统一显示", () => {
+  const hint = "账号在本机客户端退出登录后，令牌可能会同步失效";
+  assert.equal((APP.match(new RegExp(hint, "g")) ?? []).length, 1, "提示只写一处");
+  assert.match(APP, /推荐优先使用浏览器授权/);
+  // 不再是 Trae 专属提示，也不再绑定某个平台。
+  assert.doesNotMatch(APP, /Trae 本机导入绑定的是/);
+  assert.doesNotMatch(APP, /vendor === "trae-cn" && \(\s*<p className="hint">/);
+  // 提示紧跟本机导入状态，三个平台走同一条渲染路径。
+  assert.match(
+    APP,
+    /\{localStatus\.detail\}[\s\S]{0,120}<p className="hint warn">\s*账号在本机客户端退出登录后/,
+  );
 });
 
 test("凭据说明链接落到数据与安全并定位数据目录", () => {

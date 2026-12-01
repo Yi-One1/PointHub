@@ -288,9 +288,9 @@ pub struct Engine {
 }
 
 /// 设备类型：安卓壳编译出来就是 `android`，其余按 `pc` 处理。
-/// 老数据不记导入来源：从默认命名（`平台 本机` / `平台 网页` / `平台 账号`）推断一次。
+/// 老数据不记导入来源：从默认命名（`平台 本机` / `平台 网页`）推断一次。
 ///
-/// 只认「平台名开头 + 三种后缀」，用户改过的名字认不出来就保持 `None`，
+/// 只认「平台名开头 + 两种后缀」，用户改过的名字认不出来就保持 `None`，
 /// 界面只是不显示来源，不会乱猜。
 fn infer_source(a: &Account) -> Option<String> {
     let label = a.label.trim();
@@ -299,7 +299,6 @@ fn infer_source(a: &Account) -> Option<String> {
     match rest.split_whitespace().next().unwrap_or("") {
         "本机" => Some("local".to_string()),
         "网页" => Some("browser".to_string()),
-        "账号" => Some("token".to_string()),
         _ => None,
     }
 }
@@ -1035,7 +1034,7 @@ impl Engine {
     /// 规则：
     /// - `label_custom == false` 且拿到昵称 → `label` 换成昵称；
     /// - 用户改过名（`label_custom == true`）→ 名字不动，只更新 nickname 字段；
-    /// - 昵称为空（例如手动令牌、平台没返回）→ 名字保持导入时的「平台 账号」。
+    /// - 昵称为空（例如本机导入的短期令牌、平台没返回）→ 名字保持导入时的「平台 账号」。
     pub fn apply_identity_meta(
         &mut self,
         id: &str,
@@ -1119,7 +1118,7 @@ impl Engine {
         if provider.capabilities().token_refresh && refresh_due(&cred) {
             provider.refresh(&mut cred).await?;
         }
-        // 本机导入 / 手动令牌的凭据里通常没有用户 id；验证前让适配器问一次平台，
+        // 本机导入的凭据里通常没有用户 id；验证前让适配器问一次平台，
         // 这样和浏览器授权导入的同一账号能命中同一条记录，不会各存一份。
         if cred.platform_uid.is_none() {
             if let Ok(Some(uid)) = provider.identity(&cred).await {
@@ -6372,10 +6371,8 @@ mod tests {
             infer_source(&mk(Vendor::TraeCn, "Trae CN 网页")).as_deref(),
             Some("browser")
         );
-        assert_eq!(
-            infer_source(&mk(Vendor::QoderCn, "Qoder CN 账号")).as_deref(),
-            Some("token")
-        );
+        // 默认名「平台 账号」不再对应任何导入方式：不猜来源。
+        assert_eq!(infer_source(&mk(Vendor::QoderCn, "Qoder CN 账号")), None);
         // 用户改过名、或平台前缀对不上：不猜
         assert_eq!(infer_source(&mk(Vendor::WorkBuddy, "我的主号")), None);
         assert_eq!(infer_source(&mk(Vendor::WorkBuddy, "Trae CN 本机")), None);

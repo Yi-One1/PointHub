@@ -25,15 +25,6 @@ export const api = {
   checkin: (ids?: string[]) => invoke<OutcomeView[]>("checkin", { ids: ids ?? null }),
   travel: (id: string, action: "auto" | "status" | "claim" | "depart" = "auto", location?: number) =>
     invoke<string>("travel", { id, action, location: location ?? null }),
-  addAccount: (payload: {
-    vendor: string;
-    label: string;
-    secret: string;
-    secret_kind: "refresh" | "access";
-    device_id?: string;
-    domain?: string;
-    cookie?: string;
-  }) => invoke<string>("add_account", { payload }),
   removeAccount: (id: string) => invoke<void>("remove_account", { id }),
   /** 指定平台（null 为全部）与区间的每日积分序列；趋势页「本月」传该月 1 号与天数 */
   creditDays: (vendor: string | null, from: string, days: number) =>

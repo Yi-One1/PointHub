@@ -1033,8 +1033,6 @@ function importSourceText(source: AccountView["source"]): string {
       return "本机导入";
     case "browser":
       return "浏览器授权";
-    case "token":
-      return "手动令牌";
     default:
       return "";
   }
@@ -1098,15 +1096,10 @@ function AccountsPage({
   onOpenSettings: (section?: SettingsSectionId) => void;
 }) {
   const [vendor, setVendor] = useState("workbuddy");
-  const [mode, setMode] = useState<"browser" | "local" | "token">("browser");
+  const [mode, setMode] = useState<"browser" | "local">("browser");
   const isPhone = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
   const [local, setLocal] = useState<LocalImportStatus[]>([]);
   const [importing, setImporting] = useState(false);
-  const [label, setLabel] = useState("");
-  const [secret, setSecret] = useState("");
-  const [kind, setKind] = useState<"refresh" | "access">("refresh");
-  const [deviceId, setDeviceId] = useState("");
-  const [domain, setDomain] = useState("");
   const [target, setTarget] = useState<AccountView | null>(null);
   // 就地改名：editingId 指向正在编辑的行；cancelRename 用来吞掉 Esc 之后的 blur 提交。
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -1174,29 +1167,6 @@ function AccountsPage({
       notify(String(e), "warn");
     } finally {
       setOpening(false);
-    }
-  };
-
-  const submit = async () => {
-    try {
-      const msg = await api.addAccount({
-        vendor,
-        // 留空交给后端：先试平台昵称，拿不到才用「平台 账号」。
-        // 传默认名会被当成「用户自定义」，昵称就永远覆盖不上。
-        label,
-        secret,
-        secret_kind: kind,
-        device_id: deviceId || undefined,
-        domain: domain || undefined,
-      });
-      setLabel("");
-      setSecret("");
-      setDeviceId("");
-      setDomain("");
-      onChanged(await api.bootstrap());
-      notify(msg);
-    } catch (e) {
-      notify(String(e), "warn");
     }
   };
 
@@ -1491,9 +1461,6 @@ function AccountsPage({
                     本机导入
                   </button>
                 )}
-                <button className={`seg-item ${mode === "token" ? "active" : ""}`} onClick={() => setMode("token")}>
-                  手动令牌
-                </button>
               </div>
             </div>
 
@@ -1527,7 +1494,7 @@ function AccountsPage({
                   不读取你浏览器的任何数据，也不用另开一个专用浏览器。
                 </p>
               </>
-            ) : mode === "local" ? (
+            ) : (
               <>
                 {localStatus ? (
                   <>
@@ -1537,6 +1504,10 @@ function AccountsPage({
                       }
                     >
                       {localStatus.detail}
+                    </p>
+                    <p className="hint warn">
+                      账号在本机客户端退出登录后，令牌可能会同步失效；
+                      多个账号要长期同时使用，<strong>推荐优先使用浏览器授权</strong>。
                     </p>
                     {localStatus.needs_key && (
                       <p className="hint">
@@ -1554,79 +1525,12 @@ function AccountsPage({
                         >
                           {importing ? "正在导入…" : `从本机导入 ${cap?.display ?? vendor}`}
                         </button>
-                        {vendor === "trae-cn" && (
-                          <p className="hint">
-                            Trae 本机导入绑定的是 <strong>IDE 当前登录</strong>的账号；
-                            在 IDE 里切换账号会让旧账号的令牌失效。两个账号要长期同时使用，
-                            请改用「浏览器授权」。
-                          </p>
-                        )}
                       </>
                     )}
                   </>
                 ) : (
                   <p className="hint">正在检查本机客户端…</p>
                 )}
-              </>
-            ) : (
-              <>
-                <div className="field">
-                  <label>别名</label>
-                  <input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="例如：主号" />
-                </div>
-
-                <div className="field">
-                  <label>凭据类型</label>
-                  <div className="seg">
-                    <button
-                      className={`seg-item ${kind === "refresh" ? "active" : ""}`}
-                      onClick={() => setKind("refresh")}
-                    >
-                      长效令牌（推荐）
-                    </button>
-                    <button className={`seg-item ${kind === "access" ? "active" : ""}`} onClick={() => setKind("access")}>
-                      短期令牌
-                    </button>
-                  </div>
-                </div>
-
-                <div className="field">
-                  <label>令牌</label>
-                  <textarea
-                    value={secret}
-                    onChange={(e) => setSecret(e.target.value)}
-                    rows={3}
-                    placeholder="粘贴令牌原文；只保存在本机加密仓"
-                    spellCheck={false}
-                  />
-                </div>
-
-                {vendor === "trae-cn" && (
-                  <div className="field">
-                    <label>设备 ID（Trae 必填）</label>
-                    <input
-                      value={deviceId}
-                      onChange={(e) => setDeviceId(e.target.value)}
-                      placeholder="x-device-id 原值"
-                      spellCheck={false}
-                    />
-                  </div>
-                )}
-
-                <div className="field">
-                  <label>鉴权域名（可选）</label>
-                  <input
-                    value={domain}
-                    onChange={(e) => setDomain(e.target.value)}
-                    placeholder="默认 www.codebuddy.cn"
-                    spellCheck={false}
-                  />
-                  <p className="hint">WorkBuddy 以登录态里的域名为准；留空用默认值。</p>
-                </div>
-
-                <button className="btn primary block" onClick={submit} disabled={!secret.trim() || busy !== null}>
-                  添加
-                </button>
               </>
             )}
 

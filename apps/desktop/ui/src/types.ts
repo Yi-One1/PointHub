@@ -153,7 +153,7 @@ export interface AccountView {
   /** 名字是否用户手动改过；true 时重导不覆盖 */
   label_custom: boolean;
   /** 导入来源：local / browser / token；老数据为 null */
-  source: "local" | "browser" | "token" | null;
+  source: "local" | "browser" | null;
 }
 
 export interface PlatformCap {

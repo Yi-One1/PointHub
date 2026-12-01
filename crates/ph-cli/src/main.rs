@@ -6,7 +6,6 @@
 //!
 //! 用法：`phctl <命令> [参数]`，`phctl help` 看全部。
 
-use ph_core::{Credential, Vendor};
 use ph_engine::Engine;
 use ph_providers::TravelAction;
 use std::collections::HashMap;
@@ -59,9 +58,8 @@ async fn run(args: Vec<String>) -> Result<i32, String> {
             let sub = opts.get("_0").cloned().unwrap_or_default();
             match sub.as_str() {
                 "list" | "" => cmd_account_list(data_dir),
-                "add" => cmd_account_add(data_dir, &opts),
                 "rm" | "remove" => cmd_account_rm(data_dir, &opts),
-                other => Err(format!("未知子命令 account {other}，可用：list / add / rm")),
+                other => Err(format!("未知子命令 account {other}，可用：list / rm")),
             }
         }
         "status" => cmd_status(data_dir, &opts).await,
@@ -139,7 +137,7 @@ fn yn(b: bool) -> &'static str {
 fn cmd_account_list(dir: Option<PathBuf>) -> Result<i32, String> {
     let eng = open(dir)?;
     if eng.accounts().is_empty() {
-        println!("还没有账号。用 `phctl account add --vendor workbuddy --label 主号 --refresh-token <令牌>` 添加。");
+        println!("还没有账号。请在桌面端「积分枢纽」里用浏览器授权或本机导入添加。");
         return Ok(0);
     }
     println!(
@@ -175,61 +173,6 @@ fn short_id(id: &str) -> String {
     } else {
         id.to_string()
     }
-}
-
-fn cmd_account_add(dir: Option<PathBuf>, opts: &HashMap<String, String>) -> Result<i32, String> {
-    let mut eng = open(dir)?;
-    let vendor_raw = opts
-        .get("vendor")
-        .ok_or("缺少 --vendor（workbuddy / trae-cn / qoder-cn）")?;
-    let vendor = Vendor::parse(vendor_raw)
-        .ok_or_else(|| format!("不认识的平台：{vendor_raw}"))?;
-
-    let mut cred = Credential::default();
-    if let Some(t) = opts.get("refresh-token") {
-        cred.refresh_token = Some(t.trim().to_string());
-    }
-    if let Some(t) = opts.get("access-token") {
-        cred.access_token = Some(t.trim().to_string());
-    }
-    if let Some(t) = opts.get("device-id") {
-        cred.device_id = Some(t.trim().to_string());
-    }
-    if let Some(t) = opts.get("cookie") {
-        cred.cookie = Some(t.trim().to_string());
-    }
-    if let Some(t) = opts.get("domain") {
-        cred.domain = Some(t.trim().to_string());
-    }
-    if cred.refresh_token.is_none() && cred.access_token.is_none() {
-        return Err("至少要给 --refresh-token 或 --access-token".into());
-    }
-    let label = opts.get("label").cloned().unwrap_or_default();
-    let (acc, updated, merged) = eng
-        .upsert_account(vendor, label, cred)
-        .map_err(|e| e.user_message())?;
-    if updated {
-        println!(
-            "该账号已存在，已更新凭据：{} / {}（id {}{}）",
-            acc.vendor.display(),
-            acc.label,
-            acc.id,
-            if merged > 0 {
-                format!("，合并 {merged} 条重复")
-            } else {
-                String::new()
-            }
-        );
-    } else {
-        println!(
-            "已添加：{} / {}（id {}）",
-            acc.vendor.display(),
-            acc.label,
-            acc.id
-        );
-    }
-    println!("下一步：`phctl status --id {}` 验证凭据是否可用。", acc.id);
-    Ok(0)
 }
 
 fn cmd_account_rm(dir: Option<PathBuf>, opts: &HashMap<String, String>) -> Result<i32, String> {
@@ -404,7 +347,6 @@ fn print_help() {
 命令
   doctor                       环境自检 + 平台能力矩阵
   account list                 列出账号
-  account add                  添加账号
   account rm <id|别名>          删除账号
   status [--id <账号>]          查询积分与今日签到状态
   checkin [--id <账号>]         签到（不带 --id 即一键全部）
@@ -415,17 +357,9 @@ fn print_help() {
 通用选项
   --data-dir <路径>             指定数据目录（默认 %LOCALAPPDATA%\PointHub）
 
-account add 选项
-  --vendor <workbuddy|trae-cn|qoder-cn>   必填
-  --label <别名>                          默认「<平台> 账号」
-  --refresh-token <长效令牌>               推荐，可自续期
-  --access-token <短期令牌>                没有长效令牌时用
-  --device-id <设备id>                     Trae CN 必填
-  --domain <域名或完整地址>                 WorkBuddy 默认 www.codebuddy.cn
-  --cookie <Cookie>                        部分平台需要
+添加账号请用桌面端「积分枢纽」：浏览器授权（推荐）或本机导入。
 
 示例
-  phctl account add --vendor workbuddy --label 主号 --refresh-token <令牌>
   phctl status
   phctl checkin
   phctl travel --id 主号

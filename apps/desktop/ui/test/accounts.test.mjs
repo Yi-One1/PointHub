@@ -87,13 +87,13 @@ test("账号页保留导入来源与指纹悬停提示", () => {
 test("导入来源有中文文案", () => {
   assert.ok(APP.includes('return "本机导入";'));
   assert.ok(APP.includes('return "浏览器授权";'));
-  assert.ok(APP.includes('return "手动令牌";'));
+  assert.ok(!APP.includes("手动令牌"), "手动令牌导入已删除，不应再有来源文案");
 });
 
 test("账号视图带上昵称、自定义标记与来源", () => {
   assert.match(TYPES, /nickname: string \| null;/);
   assert.match(TYPES, /label_custom: boolean;/);
-  assert.match(TYPES, /source: "local" \| "browser" \| "token" \| null;/);
+  assert.match(TYPES, /source: "local" \| "browser" \| null;/);
 });
 
 test("账号副标题与页面其他小字同一字体，不再单独用等宽字体", () => {

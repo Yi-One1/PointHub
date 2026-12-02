@@ -268,18 +268,8 @@ impl HuaweiCodeArtsProvider {
             .await
             .map_err(map_reqwest)?;
         let status = resp.status().as_u16();
-        let value: Value = resp.json().await.unwrap_or_else(|_| json!({}));
-        if status == 401 || status == 403 {
-            return Err(Error::Auth(
-                "华为云码道网页登录态已失效，请重新点「登录网页读取官方明细」".into(),
-            ));
-        }
-        if status >= 400 {
-            return Err(Error::Upstream(format!(
-                "华为云码道网页接口返回 HTTP {status}：{}",
-                http::msg_of(&value)
-            )));
-        }
+        let text = resp.text().await.unwrap_or_default();
+        let value = parse_portal_body(status, &text)?;
         if let Some(code) = http::code_of(&value) {
             if code != 0 && code != 200 {
                 return Err(Error::Upstream(format!(
@@ -310,7 +300,7 @@ impl HuaweiCodeArtsProvider {
             size
         );
         let body = self.portal_get(cred, &path).await?;
-        let data = unwrap_data(&body);
+        let data = portal_usage_root(&body)?;
         let total = data
             .get("totalElements")
             .and_then(Value::as_u64)
@@ -467,19 +457,10 @@ impl HuaweiCodeArtsProvider {
     /// 临时凭据由客户端自己轮换，重读文件既是最快的恢复方式，也避免和客户端
     /// 抢同一个刷新令牌导致客户端掉线。
     async fn refresh_session(&self, cred: &mut Credential) -> Result<()> {
-        match crate::local_import::reload_codearts(cred.platform_uid.as_deref()) {
-            Ok(found) => {
-                let now = chrono::Local::now().timestamp();
-                let expired = found.credential.expires_at.map_or(false, |e| e <= now);
-                if !expired {
-                    *cred = found.credential;
-                    return Ok(());
-                }
-            }
-            Err(Error::Auth(msg)) if msg.contains("另一个账号") => {
-                return Err(Error::Auth(msg));
-            }
-            Err(_) => {}
+        let reloaded = crate::local_import::reload_codearts(cred.platform_uid.as_deref());
+        if let Some(fresh) = reload_verdict(reloaded, chrono::Local::now().timestamp()) {
+            *cred = fresh;
+            return Ok(());
         }
 
         let refresh_token = cred
@@ -647,43 +628,9 @@ impl Provider for HuaweiCodeArtsProvider {
 
     async fn snapshot(&self, account: &Account, cred: &Credential) -> Result<VendorSnapshot> {
         let now = chrono::Local::now().timestamp();
-        let mut snap = VendorSnapshot::empty(account, now);
-        let mut notes = Vec::new();
-
-        match self.delivery(cred).await {
-            Ok(delivery) => {
-                if let Some(campaign) = Self::daily_campaign(&delivery) {
-                    let active = Self::campaign_active(campaign, now);
-                    let claimed = Self::claimed_today(campaign);
-                    snap.checkin_available = Some(active);
-                    snap.checked_in_today = Some(claimed);
-                    snap.daily_credit = Self::campaign_credit(campaign);
-                    if !active {
-                        notes.push("每日签到活动已结束".to_string());
-                    } else if !claimed && !Self::campaign_claimable(campaign) {
-                        notes.push("当前不可领取（活动未开始或账号无资格）".to_string());
-                    }
-                } else {
-                    snap.checkin_available = Some(false);
-                    snap.checked_in_today = Some(false);
-                    notes.push("该账号没有每日签到活动".to_string());
-                }
-            }
-            Err(Error::Auth(m)) => return Err(Error::Auth(m)),
-            Err(e) => notes.push(format!("签到状态查询失败：{}", e.user_message())),
-        }
-
-        match self.fetch_balance(cred).await {
-            Ok(Some(b)) => snap.balance = Some(b),
-            Ok(None) => notes.push("余额接口没有返回可识别的积分字段".into()),
-            Err(Error::Auth(m)) => return Err(Error::Auth(m)),
-            Err(e) => notes.push(format!("余额查询失败：{}", e.user_message())),
-        }
-
-        if !notes.is_empty() {
-            snap.note = Some(notes.join("；"));
-        }
-        Ok(snap)
+        let delivery = self.delivery(cred).await;
+        let balance = self.fetch_balance(cred).await;
+        build_snapshot(account, now, delivery, balance)
     }
 
     async fn checkin(&self, account: &Account, cred: &Credential) -> Result<CheckinOutcome> {
@@ -1144,9 +1091,89 @@ fn map_reqwest(e: reqwest::Error) -> Error {
     }
 }
 
+/// 本机登录态读取结果 → 是否直接接管当前凭据。
+///
+/// **读出「客户端登录的是另一个账号」不是致命错误**：浏览器授权导入的账号自己有
+/// `refresh_token` + `login_context`，必须继续走 OAuth 续期。旧实现在这里直接返回
+/// 错误，导致多账号时「不是客户端当前登录的那个账号」每次续期都失败，IAM 凭据过期
+/// 后余额和签到长期拿不到，界面上还只显示「未采样」（2026-12-02 实测）。
+fn reload_verdict(
+    found: Result<crate::local_import::LocalCredential>,
+    now: i64,
+) -> Option<Credential> {
+    let found = found.ok()?;
+    let expired = found.credential.expires_at.map_or(false, |e| e <= now);
+    if expired {
+        None
+    } else {
+        Some(found.credential)
+    }
+}
+
+/// 从两次查询的结果拼一份快照。
+///
+/// 规则（都是踩过的坑）：
+/// - **签到状态查不到就算采样失败**：旧实现把它降级成 `note`，快照仍返回 `Ok`，
+///   于是 `last_error` 是空的，界面显示「未采样」，用户以为只是还没刷新
+///   （2026-12-02 实测：账号实际已签到，界面既无积分也无状态）。
+/// - **余额查不到只是缺值**：留 `None` + 说明，不影响「今天签没签」这个事实。
+fn build_snapshot(
+    account: &Account,
+    now: i64,
+    delivery: Result<Value>,
+    balance: Result<Option<f64>>,
+) -> Result<VendorSnapshot> {
+    let mut snap = VendorSnapshot::empty(account, now);
+    let mut notes = Vec::new();
+
+    match delivery {
+        Ok(delivery) => {
+            if let Some(campaign) = HuaweiCodeArtsProvider::daily_campaign(&delivery) {
+                let active = HuaweiCodeArtsProvider::campaign_active(campaign, now);
+                let claimed = HuaweiCodeArtsProvider::claimed_today(campaign);
+                snap.checkin_available = Some(active);
+                snap.checked_in_today = Some(claimed);
+                snap.daily_credit = HuaweiCodeArtsProvider::campaign_credit(campaign);
+                if !active {
+                    notes.push("每日签到活动已结束".to_string());
+                } else if !claimed && !HuaweiCodeArtsProvider::campaign_claimable(campaign) {
+                    notes.push("当前不可领取（活动未开始或账号无资格）".to_string());
+                }
+            } else {
+                snap.checkin_available = Some(false);
+                snap.checked_in_today = Some(false);
+                notes.push("该账号没有每日签到活动".to_string());
+            }
+        }
+        Err(e) => return Err(e),
+    }
+
+    match balance {
+        Ok(Some(b)) => snap.balance = Some(b),
+        Ok(None) => notes.push("余额接口没有返回可识别的积分字段".into()),
+        Err(Error::Auth(m)) => return Err(Error::Auth(m)),
+        Err(e) => notes.push(format!("余额查询失败：{}", e.user_message())),
+    }
+
+    if !notes.is_empty() {
+        snap.note = Some(notes.join("；"));
+    }
+    Ok(snap)
+}
+
 async fn parse_response(resp: reqwest::Response, who: &str) -> Result<Value> {
     let status = resp.status().as_u16();
-    let value: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+    let text = resp.text().await.unwrap_or_default();
+    let parsed: Option<Value> = serde_json::from_str(&text).ok();
+    // 网关在凭据失效时返回的是 XML 或空体（不是业务 JSON）。这种情况按 Auth 处理，
+    // 才能触发「续期后重试一次」；归到 Upstream 会让过期账号一直显示 HTTP 400，
+    // 状态栏却只说「平台接口返回异常」，用户看不出该重新导入。
+    if matches!(status, 400 | 401 | 403) && parsed.is_none() {
+        return Err(Error::Auth(format!(
+            "{who} 凭据已失效（HTTP {status}），请重新导入"
+        )));
+    }
+    let value = parsed.unwrap_or_else(|| json!({}));
     if status == 401 || status == 403 {
         return Err(Error::Auth(format!(
             "{who} 凭据已失效（HTTP {status}），请重新导入"
@@ -1159,6 +1186,57 @@ async fn parse_response(resp: reqwest::Response, who: &str) -> Result<Value> {
         )));
     }
     Ok(value)
+}
+
+/// 门户 BFF 的响应必须是业务 JSON；登录态失效时门户返回的是 HTML 登录页（HTTP 200）。
+///
+/// 旧实现用 `resp.json().unwrap_or({})`，于是登录页被解析成空对象、明细被当成
+/// 「这个时间范围内没有记录」缓存下来，界面上既没有记录也没有登录入口
+/// （2026-12-02 实测：两个账号同时静默变空）。这里把「不是 JSON」一律判成
+/// 登录态失效，让界面亮出「重新登录」。
+fn parse_portal_body(status: u16, text: &str) -> Result<Value> {
+    if status == 401 || status == 403 {
+        return Err(portal_login_expired());
+    }
+    let parsed: Option<Value> = serde_json::from_str(text.trim()).ok();
+    let Some(value) = parsed else {
+        let looks_like_page = text.trim_start().starts_with('<')
+            || text.contains("authui/login")
+            || text.contains("<html");
+        if status < 400 && looks_like_page {
+            return Err(portal_login_expired());
+        }
+        return Err(Error::Upstream(format!(
+            "华为云码道网页接口返回了无法识别的内容（HTTP {status}），可能是登录态失效或平台改版"
+        )));
+    };
+    if status >= 400 {
+        return Err(Error::Upstream(format!(
+            "华为云码道网页接口返回 HTTP {status}：{}",
+            http::msg_of(&value)
+        )));
+    }
+    Ok(value)
+}
+
+fn portal_login_expired() -> Error {
+    Error::Auth("华为云码道网页登录态已失效，请重新点「网页登录」读取官方明细".into())
+}
+
+/// 使用明细的响应必须带分页结构；空对象不能当成「这个范围没有记录」。
+///
+/// 少了这层校验，任何一次结构异常（未登录、网关改版）都会被缓存成
+/// 「官方 0 条」，用户看到的是「没有记录」而不是「登录态失效」。
+fn portal_usage_root(body: &Value) -> Result<&Value> {
+    let data = unwrap_data(body);
+    let has_content = data.get("content").is_some_and(Value::is_array);
+    let has_total = data.get("totalElements").is_some_and(Value::is_u64);
+    if !has_content && !has_total {
+        return Err(Error::Upstream(
+            "华为云码道使用明细返回的结构不认识（可能是登录态失效或平台改版）".into(),
+        ));
+    }
+    Ok(data)
 }
 
 /// 响应里的业务数据：有 `data` 包装就取 `data`，否则用顶层。
@@ -1478,5 +1556,136 @@ mod tests {
         );
         assert_eq!(user.name.as_deref(), Some("Yi-One2"));
         assert!(parse_web_user(&json!({ "roles": [] })).is_none());
+    }
+
+    // ------------------------------------------------- 续期：本机登录态只是「优先」
+
+    fn local_cred(uid: &str, expires_at: Option<i64>) -> crate::local_import::LocalCredential {
+        crate::local_import::LocalCredential {
+            credential: Credential {
+                access_key: Some("AK".into()),
+                secret_key: Some("SK".into()),
+                security_token: Some("ST".into()),
+                platform_uid: Some(uid.into()),
+                expires_at,
+                ..Default::default()
+            },
+            detail: "测试".into(),
+            nickname: None,
+        }
+    }
+
+    #[test]
+    fn reload_verdict_adopts_same_account_only_when_fresh() {
+        let now = 1_800_000_000;
+        let fresh = reload_verdict(Ok(local_cred("u1", Some(now + 600))), now);
+        assert!(fresh.is_some(), "同一账号且未过期，直接接管");
+        let expired = reload_verdict(Ok(local_cred("u1", Some(now - 1))), now);
+        assert!(expired.is_none(), "已过期要走 OAuth 续期");
+    }
+
+    #[test]
+    fn reload_verdict_falls_through_when_client_holds_another_account() {
+        // 0.22.0 的坑：读到「另一个账号」直接返回 Err，浏览器授权导入的账号
+        // 于是永远续不上期（余额/签到长期为空）。必须继续走自己的 OAuth 续期。
+        let err = Error::Auth("华为云码道客户端当前登录的是另一个账号，请重新导入本账号".into());
+        assert!(
+            reload_verdict(Err(err), 1_800_000_000).is_none(),
+            "读到别的账号不能当成致命错误"
+        );
+    }
+
+    // ------------------------------------------------- 门户响应：登录页≠没有记录
+
+    #[test]
+    fn portal_body_rejects_login_page_instead_of_faking_empty() {
+        let html = "<!DOCTYPE html><html><head><title>login</title></head>\
+                    <body><script src=\"/authui/login.js\"></script></body></html>";
+        let err = parse_portal_body(200, html).unwrap_err();
+        assert!(
+            matches!(err, Error::Auth(_)),
+            "HTML 登录页必须判成登录态失效，而不是 0 条记录：{err:?}"
+        );
+    }
+
+    #[test]
+    fn portal_body_keeps_business_json() {
+        let ok = parse_portal_body(200, r#"{"data":{"content":[],"totalElements":0}}"#).unwrap();
+        assert_eq!(ok["data"]["totalElements"], 0);
+        // 401 无论是 JSON 还是空体都算登录态失效
+        assert!(matches!(
+            parse_portal_body(401, "{}").unwrap_err(),
+            Error::Auth(_)
+        ));
+        // 500 仍是接口异常，不能误导用户去重新登录
+        assert!(matches!(
+            parse_portal_body(500, "{}").unwrap_err(),
+            Error::Upstream(_)
+        ));
+    }
+
+    #[test]
+    fn usage_root_refuses_unknown_shape() {
+        assert!(portal_usage_root(&json!({})).is_err(), "空对象不能当 0 条");
+        assert!(portal_usage_root(&json!({ "data": {} })).is_err());
+        let ok = json!({ "data": { "content": [], "totalElements": 0 } });
+        assert!(portal_usage_root(&ok).is_ok());
+    }
+
+    // ------------------------------------------------- 快照：签到状态查不到就是失败
+
+    fn daily_delivery() -> Value {
+        json!({ "data": { "items": [{
+            "type": "USER_LOGIN",
+            "status": "UNCLAIMED",
+            "claimable": true,
+            "benefitAmount": 50,
+            "extra": {
+                "startTime": "2026-01-01T00:00:00+08:00",
+                "endTime": "2027-01-01T00:00:00+08:00"
+            }
+        }] } })
+    }
+
+    #[test]
+    fn snapshot_keeps_balance_when_only_balance_fails() {
+        let account = Account::new(Vendor::HuaweiCodeArts, "t", "hint");
+        let snap = build_snapshot(
+            &account,
+            1_790_000_000,
+            Ok(daily_delivery()),
+            Err(Error::Upstream("HTTP 500".into())),
+        )
+        .unwrap();
+        assert_eq!(snap.checked_in_today, Some(false));
+        assert_eq!(snap.balance, None, "拿不到就是 None，不能填 0");
+        assert!(snap.note.unwrap_or_default().contains("余额查询失败"));
+    }
+
+    #[test]
+    fn snapshot_fails_when_checkin_state_is_unknown() {
+        // 关键回归：签到状态查不到时不能返回 Ok(snapshot)，否则总览只显示
+        // 「未采样」，用户看不到「签到失败」与原因。
+        let account = Account::new(Vendor::HuaweiCodeArts, "t", "hint");
+        let err = build_snapshot(
+            &account,
+            1_790_000_000,
+            Err(Error::Upstream("华为云码道 接口返回 HTTP 400".into())),
+            Ok(Some(349.65)),
+        )
+        .unwrap_err();
+        assert!(matches!(err, Error::Upstream(_)), "{err:?}");
+    }
+
+    #[test]
+    fn snapshot_records_balance_and_claim_state_together() {
+        let account = Account::new(Vendor::HuaweiCodeArts, "t", "hint");
+        let now = 1_790_000_000;
+        let snap = build_snapshot(&account, now, Ok(daily_delivery()), Ok(Some(349.65))).unwrap();
+        assert_eq!(snap.balance, Some(349.65));
+        assert_eq!(snap.checked_in_today, Some(false));
+        assert_eq!(snap.checkin_available, Some(true));
+        assert_eq!(snap.daily_credit, Some(50));
+        assert!(snap.note.is_none());
     }
 }

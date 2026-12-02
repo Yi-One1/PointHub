@@ -529,7 +529,7 @@ fn codearts_credential(home: &Path) -> Result<LocalCredential> {
     let key = read_safe_storage_key(&root, "华为云码道")?;
 
     let dir = root.join(CODEARTS_SECRET_DIR);
-    let mut found: Option<LocalCredential> = None;
+    let mut found: Option<(std::time::SystemTime, LocalCredential)> = None;
     let mut last_error: Option<Error> = None;
     let entries = std::fs::read_dir(&dir).map_err(|e| {
         Error::NotFound(format!(
@@ -551,9 +551,15 @@ fn codearts_credential(home: &Path) -> Result<LocalCredential> {
         };
         match decode_codearts_secret(&key, &raw) {
             Ok(Some(cred)) => {
-                // 多个 .enc 时取最后修改时间的那个（客户端只会有一个活跃会话）。
-                if found.is_none() {
-                    found = Some(cred);
+                // 多个 .enc 时以文件修改时间为准取最新的那个：客户端每次登录都会
+                // 写一份新会话，取「先遍历到的」会读到历史账号，续期时就会报
+                // 「客户端当前登录的是另一个账号」（2026-12-02 实测踩过）。
+                let mtime = entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::UNIX_EPOCH);
+                if found.as_ref().map_or(true, |(at, _)| mtime >= *at) {
+                    found = Some((mtime, cred));
                 }
             }
             Ok(None) => {}
@@ -561,7 +567,7 @@ fn codearts_credential(home: &Path) -> Result<LocalCredential> {
         }
     }
 
-    found.ok_or_else(|| {
+    found.map(|(_, cred)| cred).ok_or_else(|| {
         last_error.unwrap_or_else(|| {
             Error::Auth(
                 "华为云码道客户端当前未登录（secretStorage 里没有会话）。请打开客户端登录后再试。"
@@ -1183,6 +1189,43 @@ mod tests {
         );
         assert!(found.credential.login_context.is_some());
         assert!(found.detail.contains("hw074083665091090"));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn codearts_takes_newest_session_when_several_exist() {
+        // 客户端每次登录都会在 secretStorage 里留一份会话；先遍历到的那份可能是
+        // 历史账号。续期时读了旧账号就会报「客户端登录的是另一个账号」。
+        let home = temp_home("codearts-multi");
+        let key = [23u8; 32];
+        let session = |uid: &str| {
+            serde_json::json!({
+                "session": {
+                    "accessKey": "AK",
+                    "secretKey": "SK",
+                    "securityToken": "ST",
+                    "refreshToken": format!("rt-{uid}"),
+                    "expiresAt": 4_102_444_800_000i64,
+                    "userId": uid,
+                    "userName": uid
+                },
+                "loginContext": {
+                    "pkcePair": { "codeVerifier": "v" },
+                    "dpopKeyPair": { "privateKey": "{}", "publicKey": "{}" }
+                }
+            })
+        };
+        write_codearts_store(&home, &key, &session("old-user"), "a-old");
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        write_codearts_store(&home, &key, &session("new-user"), "b-new");
+
+        let found = import_in(Vendor::HuaweiCodeArts, &home, false).unwrap();
+        assert_eq!(
+            found.credential.platform_uid.as_deref(),
+            Some("new-user"),
+            "多个 .enc 要按修改时间取最新的那份"
+        );
         let _ = std::fs::remove_dir_all(&home);
     }
 

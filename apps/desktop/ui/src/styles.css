@@ -1160,9 +1160,15 @@ html[data-theme="dark"] .go.solid {
 .acct-sub {
   font-size: 11px;
   color: var(--faint);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* 账号页副标题里的失败状态：行内只有状态变色，原因留在悬停提示里 */
+.acct-sub .sub-err {
+  color: var(--danger);
 }
 
 .acct-balance {

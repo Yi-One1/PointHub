@@ -81,6 +81,13 @@ test("需要读取密钥时用普通提示，不再降级成警告块", () => {
   assert.match(API, /invoke<string>\("local_import", \{ vendor, allowKeyFetch \}\)/);
 });
 
+test("本机导入面板不再解释「启动客户端读密钥」", () => {
+  // 用户确认整段删除：面板只留步骤、按钮与统一失效提示。
+  assert.doesNotMatch(APP, /无窗口、不联网/);
+  assert.doesNotMatch(APP, /读取本地密钥/);
+  assert.doesNotMatch(APP, /读完立即退出/);
+});
+
 test("手动令牌导入已从界面、命令、CLI 全部移除", () => {
   assert.doesNotMatch(APP, /手动令牌/);
   assert.doesNotMatch(APP, /mode === "token"/);

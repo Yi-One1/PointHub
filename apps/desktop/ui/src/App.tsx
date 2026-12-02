@@ -1019,11 +1019,18 @@ function EventRow({ e }: { e: StateView["events"][number] }) {
 ///
 /// 两页共用一份文案——令牌指纹本身不是身份标识（续期后会变），
 /// 所以必须说明它「只用于区分凭据」，否则又会被当成账号 id。
+/// 调度时间从行内移到提示里：行内位置留给「现在怎么样」，
+/// 「什么时候自动跑」属于配置，需要时看提示即可（2026-12-02 用户确认）。
 function accountMetaTitle(a: AccountView): string {
+  const st = statusOf(a);
   return [
+    `${st.text}：${st.hint}`,
     `令牌指纹 ${a.hint}｜仅用于区分同一平台的多份凭据，重新导入后会变`,
     `签到时间：${a.schedule_text}`,
-  ].join("\n");
+    a.last_error ? `最近一次失败：${a.last_error}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
 }
 
 /// 导入来源的界面用词；老数据没有来源时返回空串（界面只显示签到时间）。
@@ -1317,6 +1324,7 @@ function AccountsPage({
                       pageDrag.drag?.kind === "account" && pageDrag.drag.fromId === a.id;
                     const acctDragOver =
                       pageDrag.drag?.kind === "account" && pageDrag.drag.overId === a.id;
+                    const acctStatus = statusOf(a);
                     return (
                     <li
                       key={a.id}
@@ -1380,9 +1388,13 @@ function AccountsPage({
                           className="acct-sub"
                           title={accountMetaTitle(a)}
                         >
-                          {[importSourceText(a.source), a.schedule_text]
-                            .filter(Boolean)
-                            .join(" · ")}
+                          {importSourceText(a.source) && (
+                            <span>{importSourceText(a.source)} · </span>
+                          )}
+                          <span className={acctStatus.kind === "err" ? "sub-err" : undefined}>
+                            {acctStatus.text}
+                          </span>
+                          {a.captured_at !== null && ` · ${clock(a.captured_at)}`}
                         </div>
                       </div>
                       <div className="acct-balance">
@@ -1520,12 +1532,6 @@ function AccountsPage({
                       账号在本机客户端退出登录后，令牌可能会同步失效；
                       多个账号要长期同时使用，<strong>推荐优先使用浏览器授权</strong>。
                     </p>
-                    {localStatus.needs_key && (
-                      <p className="hint">
-                        导入时会<strong>无窗口、不联网</strong>地短暂启动一次{" "}
-                        {cap?.display ?? "该平台"}客户端读取本地密钥，读完立即退出。
-                      </p>
-                    )}
                     {(localStatus.available || localStatus.needs_key) && (
                       <>
                         <LocalImportSteps />

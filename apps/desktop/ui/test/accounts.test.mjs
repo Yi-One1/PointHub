@@ -70,18 +70,27 @@ test("总览账号小字只留签到时间与连签，不再挂指纹提示与�
   assert.ok(!/^\s*\{a\.hint\}\s*$/m.test(APP), "仍有地方把令牌指纹当成正文渲染");
 });
 
-test("账号页保留导入来源与指纹悬停提示", () => {
-  assert.equal(
-    (APP.match(/\[importSourceText\(a\.source\), a\.schedule_text\]/g) ?? []).length,
-    1,
-    "账号页应保留导入来源与签到时间",
+test("账号页副标题显示来源、状态与采样时间，签到时间退到悬停", () => {
+  const start = APP.indexOf('<div\n                          className="acct-sub"');
+  assert.ok(start > 0, "账号页副标题应使用 .acct-sub");
+  const sub = APP.slice(start, APP.indexOf("</div>", start));
+  assert.ok(sub.includes("importSourceText(a.source)"), "副标题仍要显示导入来源");
+  assert.ok(sub.includes("acctStatus.text"), "副标题应显示账号状态（已签到 / 签到失败 / 待签到…）");
+  assert.ok(sub.includes("clock(a.captured_at)"), "副标题应显示最近采样时间");
+  assert.ok(!sub.includes("a.schedule_text"), "调度时间已从行内移到悬停提示");
+  assert.ok(
+    APP.includes("const acctStatus = statusOf(a)"),
+    "状态必须复用 statusOf，不能另写一套口径",
   );
   assert.equal(
     (APP.match(/title=\{accountMetaTitle\(a\)\}/g) ?? []).length,
     1,
     "账号页应保留同一份悬停文案",
   );
-  assert.ok(APP.includes("令牌指纹 ${a.hint}"), "悬停提示应说明指纹是什么、干什么用");
+  const title = APP.slice(APP.indexOf("function accountMetaTitle"), APP.indexOf("function importSourceText"));
+  assert.ok(title.includes("签到时间：${a.schedule_text}"), "调度时间应保留在悬停提示里");
+  assert.ok(title.includes("${st.text}：${st.hint}"), "悬停提示应解释当前状态");
+  assert.ok(title.includes("令牌指纹 ${a.hint}"), "悬停提示应说明指纹是什么、干什么用");
 });
 
 test("导入来源有中文文案", () => {

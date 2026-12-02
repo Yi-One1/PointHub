@@ -1625,18 +1625,10 @@ pub async fn save_settings(
         Ordering::Relaxed,
     );
 
-    // 自启状态对齐（仅桌面；安卓没有这个机制）
+    // 自启状态对齐（仅桌面；安卓没有这个机制）。
+    // 统一走 `apply_autostart`：预览版不写系统项、要开就幂等重写一次路径。
     #[cfg(desktop)]
-    {
-        use tauri_plugin_autostart::ManagerExt;
-        let manager = app.autolaunch();
-        let current = manager.is_enabled().unwrap_or(false);
-        if settings.autostart && !current {
-            let _ = manager.enable();
-        } else if !settings.autostart && current {
-            let _ = manager.disable();
-        }
-    }
+    crate::apply_autostart(&app, settings.autostart);
 
     // 悬浮球开关
     if settings.ball.enabled != state.ball_enabled.load(Ordering::Relaxed) {

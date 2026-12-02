@@ -354,3 +354,30 @@ test("主窗口默认不显示，由启动逻辑决定是否弹出", () => {
     "非静默启动要显式 show 主窗口",
   );
 });
+
+test("三项默认值锁在 Rust 侧：自启开、最小化开、托盘双击", () => {
+  // 前端不做默认值兜底：它拿到的就是 settings.json / Settings::default()。
+  // 默认值只能在 Rust 里定义一次，两处各写一份必然漂移。
+  const block = RUST_SETTINGS.slice(
+    RUST_SETTINGS.indexOf("pub struct Settings {"),
+    RUST_SETTINGS.indexOf("impl Default for Settings"),
+  );
+  assert.match(
+    block,
+    /\#\[serde\(default = "default_true"\)\]\s*pub autostart: bool/,
+    "autostart 缺字段时应补 true（老配置读出来也默认开启）",
+  );
+  assert.match(
+    block,
+    /\#\[serde\(default = "default_true"\)\]\s*pub startup_minimized: bool/,
+    "startup_minimized 缺字段时应补 true",
+  );
+  assert.match(
+    RUST_SETTINGS,
+    /\#\[derive\([^)]*Default[^)]*\)\][\s\S]*?enum TrayClick \{[\s\S]*?#\[default\]\s*Double/,
+    "TrayClick 的默认值应为 Double",
+  );
+  // 下拉框必须由后端值驱动，不能写死默认项（否则后端改默认，界面不动）。
+  assert.match(SCREEN, /value=\{draft\.tray_click\}/, "下拉框应绑定 draft.tray_click");
+  assert.doesNotMatch(SCREEN, /defaultValue=\{?"?(single|double)"?\}?/, "不要写死下拉默认值");
+});

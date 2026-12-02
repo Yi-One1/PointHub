@@ -165,14 +165,17 @@ pub fn default_mirror() -> String {
 /// 托盘图标左键的动作：单击打开主界面，还是只在双击时打开。
 ///
 /// 两者只能二选一：Windows 托盘上「单击就能开」和「双击才开」是互斥的体验，
-/// 同时生效只会让单击既开窗又算作双击的前半截。默认单击，保持老用户的手感。
+/// 同时生效只会让单击既开窗又算作双击的前半截。
+///
+/// 默认双击（0.23.0 起）：与 Windows 托盘惯例一致，单击误触不会把窗口弹出来。
+/// 想要一击即开的老手感，在设置里切成「单击打开主界面」即可。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TrayClick {
-    /// 左键单击即打开主界面（默认）。
-    #[default]
+    /// 左键单击即打开主界面。
     Single,
-    /// 左键双击才打开主界面；单击不做任何事。
+    /// 左键双击才打开主界面；单击不做任何事（默认）。
+    #[default]
     Double,
 }
 
@@ -245,14 +248,15 @@ pub struct Settings {
     pub mode: AppMode,
     #[serde(default)]
     pub theme: ThemeMode,
-    /// 开机自启。
-    #[serde(default)]
+    /// 开机自启（默认开：这个程序的用处就是「开机后自动签到」，
+    /// 装完不生效才是意外）。
+    #[serde(default = "default_true")]
     pub autostart: bool,
-    /// 开机自启启动时不显示主窗口，只留托盘图标。
+    /// 开机自启启动时不显示主窗口，只留托盘图标（默认开）。
     ///
     /// **只对开机自启那一次生效**：手动双击图标必须显示窗口，否则用户点了却什么
     /// 都没发生，只会以为程序没启动。判定见 `launch_without_window`。
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub startup_minimized: bool,
     /// 托盘图标左键的动作（单击 / 双击打开主界面）。
     #[serde(default)]
@@ -300,8 +304,8 @@ impl Default for Settings {
         Self {
             mode: AppMode::default(),
             theme: ThemeMode::default(),
-            autostart: false,
-            startup_minimized: false,
+            autostart: true,
+            startup_minimized: true,
             tray_click: TrayClick::default(),
             minimize_to_tray: true,
             notify_on_checkin: true,
@@ -422,45 +426,73 @@ mod tests {
     }
 
     #[test]
-    fn new_startup_settings_default_to_old_behavior() {
-        // 老 settings.json 没有这两个字段：读出来必须是「不静默 + 单击打开」，
-        // 升级后手感不该有任何变化。
+    fn startup_settings_default_to_autostart_minimized_and_double_click() {
+        // 0.23.0 起这三项的默认值就是「用户期望的样子」：
+        // 开机自启开、开机那次静默进托盘、托盘左键双击才开窗。
+        let s = Settings::default();
+        assert!(s.autostart, "开机自启默认应为开");
+        assert!(s.startup_minimized, "启动时最小化默认应为开");
+        assert_eq!(s.tray_click, TrayClick::Double);
+        assert!(!s.tray_click.opens_on_single(), "默认下单击不该开窗");
+    }
+
+    #[test]
+    fn missing_fields_fall_back_to_the_new_defaults() {
+        // 老 settings.json 没有这几个字段时也必须读到新默认，而不是旧行为：
+        // 否则「新装」和「升级」两套默认值，界面和实际行为会对不上。
         let s: Settings = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
+        assert!(s.autostart);
+        assert!(s.startup_minimized);
+        assert_eq!(s.tray_click, TrayClick::Double);
+    }
+
+    #[test]
+    fn explicit_old_values_still_win() {
+        // 默认值只补「没写过」的字段；用户显式关掉的不能被默认值改回来。
+        let s: Settings = serde_json::from_str(
+            r#"{"autostart":false,"startup_minimized":false,"tray_click":"single"}"#,
+        )
+        .unwrap();
+        assert!(!s.autostart);
         assert!(!s.startup_minimized);
-        assert_eq!(s.tray_click, TrayClick::Single);
         assert!(s.tray_click.opens_on_single());
     }
 
     #[test]
     fn startup_hidden_only_applies_to_autostart_launch() {
         let mut s = Settings::default();
-        assert!(!s.launch_without_window(true), "默认关着，自启也要出窗口");
-        assert!(!s.launch_without_window(false));
-
-        s.startup_minimized = true;
         assert!(
             s.launch_without_window(true),
-            "开机自启 + 开关打开 = 静默进托盘"
+            "默认全开：开机自启那次应静默进托盘"
         );
         assert!(
             !s.launch_without_window(false),
             "手动打开必须显示窗口，否则用户会以为程序没启动"
         );
+
+        s.startup_minimized = false;
+        assert!(!s.launch_without_window(true), "关掉开关后自启也要出窗口");
     }
 
     #[test]
     fn tray_click_round_trips_as_lowercase() {
-        // 界面按 "single" / "double" 传值，字段缺失时回落单击。
-        let s: Settings = serde_json::from_str(r#"{"tray_click":"double"}"#).unwrap();
-        assert_eq!(s.tray_click, TrayClick::Double);
-        assert!(!s.tray_click.opens_on_single());
+        // 界面按 "single" / "double" 传值；字段缺失时回落双击。
+        let s: Settings = serde_json::from_str(r#"{"tray_click":"single"}"#).unwrap();
+        assert_eq!(s.tray_click, TrayClick::Single);
+        assert!(s.tray_click.opens_on_single());
 
         let back = serde_json::to_string(&Settings {
-            tray_click: TrayClick::Double,
+            tray_click: TrayClick::Single,
             ..Settings::default()
         })
         .unwrap();
-        assert!(back.contains(r#""tray_click":"double""#), "{back}");
+        assert!(back.contains(r#""tray_click":"single""#), "{back}");
+        // 默认值写出去是 "double"，前端拿到就能直接选中对应项。
+        let default_json = serde_json::to_string(&Settings::default()).unwrap();
+        assert!(
+            default_json.contains(r#""tray_click":"double""#),
+            "{default_json}"
+        );
     }
 
     #[test]

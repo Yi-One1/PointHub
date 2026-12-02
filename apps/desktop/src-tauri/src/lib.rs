@@ -603,26 +603,43 @@ pub fn close_ball(app: &tauri::AppHandle) {
 #[cfg(mobile)]
 pub fn close_ball(_app: &tauri::AppHandle) {}
 
+/// 把系统的开机自启项对齐到设置。
+///
+/// 三条规则都是踩出来的：
+///
+/// 1. **预览版（debug 构建）不碰系统项**。预览跑的是 `target\debug\pointhub.exe`，
+///    一旦把它写进 `HKCU\...\Run`，开机拉起的是调试版、而且不带 `--data-dir`
+///    （用另一套空数据），等于把真正安装版的入口顶掉——本机已经出现过这种值。
+/// 2. **要开就无条件重写一次**（`enable()` 只是覆盖写同名值，幂等）。只在
+///    「现在是关的」时才写，会让「自启项指向旧路径」永远修不回来：换版本、
+///    便携版换位置之后 `is_enabled()` 依然是 true，于是再也不会纠正。
+/// 3. 要关且当前是开的才去删，避免在注册表里刷无意义的操作。
+#[cfg(desktop)]
+pub fn apply_autostart(app: &tauri::AppHandle, wanted: bool) {
+    if cfg!(debug_assertions) {
+        eprintln!("预览版（debug 构建）不改系统的开机自启项：{wanted}");
+        return;
+    }
+    use tauri_plugin_autostart::ManagerExt;
+    let manager = app.autolaunch();
+    if wanted {
+        let _ = manager.enable();
+    } else if manager.is_enabled().unwrap_or(false) {
+        let _ = manager.disable();
+    }
+}
+
 #[cfg(desktop)]
 fn sync_autostart(app: &tauri::AppHandle) {
-    use tauri_plugin_autostart::ManagerExt;
     let state = app.state::<SharedState>();
     // 只读设置，用 try_lock 避免阻塞启动流程。
     let wanted = match state.engine.try_lock() {
         Ok(engine) => engine.settings().autostart,
-        Err(_) => false,
+        // 拿不到锁就这次不同步。**不能当成 false**：那会在「开机自启默认开」之后，
+        // 偶尔因为引擎正忙而把用户的自启项悄悄删掉。
+        Err(_) => return,
     };
-    let manager = app.autolaunch();
-    let current = manager.is_enabled().unwrap_or(false);
-    match (wanted, current) {
-        (true, false) => {
-            let _ = manager.enable();
-        }
-        (false, true) => {
-            let _ = manager.disable();
-        }
-        _ => {}
-    }
+    apply_autostart(app, wanted);
 }
 
 // ------------------------------------------------------------------ 常驻调度
@@ -823,6 +840,64 @@ mod single_instance_tests {
         assert!(
             src.contains("bring_main_window(app)"),
             "第二次启动没有唤起主窗口"
+        );
+    }
+}
+
+#[cfg(test)]
+mod autostart_tests {
+    const SRC: &str = include_str!("lib.rs");
+
+    /// 预览版绝不能写系统自启项。
+    ///
+    /// 预览跑的是 `target\debug\pointhub.exe`，写进 Run 键之后开机拉起的是调试版、
+    /// 而且不带 `--data-dir`（另一套空数据）。用户机器上真出现过
+    /// `PointHub = ...\target\debug\pointhub.exe --autostart` 这种值。
+    #[test]
+    fn debug_build_never_touches_the_os_entry() {
+        let body = {
+            let start = SRC.find("pub fn apply_autostart(").expect("apply_autostart 应存在");
+            let end = SRC[start..].find("fn sync_autostart(").expect("后面应是 sync_autostart");
+            &SRC[start..start + end]
+        };
+        assert!(
+            body.contains("cfg!(debug_assertions)"),
+            "必须区分预览版与正式版"
+        );
+        let guard = body.find("cfg!(debug_assertions)").unwrap();
+        let enable = body.find("manager.enable()").unwrap();
+        assert!(guard < enable, "debug 判断必须在写注册表之前");
+    }
+
+    /// 要开就无条件重写：只在「现在是关的」才写，会让指向旧路径的自启项永远修不回来。
+    #[test]
+    fn enabling_rewrites_the_path_every_time() {
+        let body = {
+            let start = SRC.find("pub fn apply_autostart(").unwrap();
+            let end = SRC[start..].find("fn sync_autostart(").unwrap();
+            &SRC[start..start + end]
+        };
+        assert!(
+            !body.contains("let current"),
+            "不能再按 is_enabled() 短路，否则旧路径永远修不回来"
+        );
+        assert!(
+            body.contains("if wanted {\n        let _ = manager.enable();"),
+            "wanted 为真时应直接 enable（幂等覆盖写）"
+        );
+    }
+
+    /// 读不到设置时不能把用户的自启关掉。
+    #[test]
+    fn lock_contention_skips_instead_of_disabling() {
+        let start = SRC.find("fn sync_autostart(").unwrap();
+        let end = SRC[start..]
+            .find("常驻调度")
+            .expect("sync_autostart 后面应是常驻调度段");
+        let body = &SRC[start..start + end];
+        assert!(
+            body.contains("Err(_) => return"),
+            "try_lock 失败必须这次跳过，不能当作 false 去 disable"
         );
     }
 }

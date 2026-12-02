@@ -84,6 +84,48 @@ pub struct AuthStart {
     pub auth_url: String,
 }
 
+/// 授权页是否优先用 workbuddy.cn 品牌域名。
+///
+/// 平台返回的授权页在 `www.codebuddy.cn/login/`（与 workbuddy.cn 是同一套后端，
+/// 只是另一个品牌域名）。用户要求打开的是「WorkBuddy」的登录页，所以这里换主机、
+/// 保留路径与 `state`。
+///
+/// **这是一次对平台行为的下注**：如果 workbuddy.cn 的登录页不认这套
+/// `platform` + `state`，授权会卡住。真出问题时把这个常量改回 `false` 即可回退到
+/// 平台原链接（见 DECISIONS D48）。
+const PREFER_WORKBUDDY_HOST: bool = true;
+
+/// 把授权页主机从 `codebuddy.cn` 换成 `workbuddy.cn`；其它主机原样返回。
+///
+/// 只动主机：scheme、路径、查询串（含 `state`）全部保留，避免把平台下发的
+/// 一次性 state 改坏。
+fn preferred_auth_url(raw: &str) -> String {
+    if !PREFER_WORKBUDDY_HOST {
+        return raw.to_string();
+    }
+    const FROM: &str = "codebuddy.cn";
+    const TO: &str = "workbuddy.cn";
+
+    let Some(scheme_end) = raw.find("://") else {
+        return raw.to_string();
+    };
+    let rest = &raw[scheme_end + 3..];
+    let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let host = &rest[..host_end];
+    let lower = host.to_ascii_lowercase();
+    // 必须是 codebuddy.cn 本身或其子域，避免把 "notcodebuddy.cn" 也换掉。
+    if lower != FROM && !lower.ends_with(&format!(".{FROM}")) {
+        return raw.to_string();
+    }
+    let new_host = format!("{}{TO}", &host[..host.len() - FROM.len()]);
+    format!(
+        "{}{}{}",
+        &raw[..scheme_end + 3],
+        new_host,
+        &rest[host_end..]
+    )
+}
+
 /// 授权换回来的凭据。`refresh_token` 才是长期能用的那把钥匙。
 #[derive(Debug, Clone)]
 pub struct AuthCredential {
@@ -695,7 +737,10 @@ impl WorkBuddyProvider {
         let auth_url = http::pick_str(&data, &["authUrl", "auth_url", "url"])
             .or_else(|| http::pick_str(&body, &["authUrl"]))
             .ok_or_else(|| Error::Upstream("授权接口没有返回授权地址，平台可能改版".into()))?;
-        Ok(AuthStart { state, auth_url })
+        Ok(AuthStart {
+            state,
+            auth_url: preferred_auth_url(&auth_url),
+        })
     }
 
     /// 轮询一次授权结果。用户还没点授权时返回 `Pending`，不是错误。
@@ -1592,5 +1637,46 @@ mod tests {
         assert!(err.user_message().contains("内部错误"));
         let err = parse_usage_page(&json!({"code": 0, "data": {}}), 1, 20).unwrap_err();
         assert!(err.user_message().contains("记录列表"));
+    }
+
+    // ------------------------------------------------- 授权页品牌域名（D48）
+
+    #[test]
+    fn auth_url_switches_codebuddy_host_to_workbuddy() {
+        let url = "https://www.codebuddy.cn/login/?platform=workbuddy&state=abc123";
+        assert_eq!(
+            preferred_auth_url(url),
+            "https://www.workbuddy.cn/login/?platform=workbuddy&state=abc123",
+            "只换主机，路径与 state 必须原样保留"
+        );
+        // 不带 www 也要换
+        assert_eq!(
+            preferred_auth_url("https://codebuddy.cn/login/?state=x"),
+            "https://workbuddy.cn/login/?state=x"
+        );
+    }
+
+    #[test]
+    fn auth_url_leaves_other_hosts_alone() {
+        // 已经是 workbuddy.cn：不动
+        let same = "https://www.workbuddy.cn/login/?platform=workbuddy&state=abc";
+        assert_eq!(preferred_auth_url(same), same);
+        // 统一登录 / SSO 域名：不能碰，否则授权直接断
+        let sso = "https://sso.tencent.com/oauth?state=abc";
+        assert_eq!(preferred_auth_url(sso), sso);
+        // 名字里只是包含 codebuddy.cn 的第三方域名，不能误伤
+        let evil = "https://notcodebuddy.cn/login/?state=abc";
+        assert_eq!(preferred_auth_url(evil), evil);
+        // 不是 URL 的串：原样返回，交给上层报错
+        assert_eq!(preferred_auth_url("login?state=x"), "login?state=x");
+    }
+
+    #[test]
+    fn auth_url_keeps_query_and_fragment() {
+        let url = "https://www.codebuddy.cn/login/?a=1&state=s#frag";
+        assert_eq!(
+            preferred_auth_url(url),
+            "https://www.workbuddy.cn/login/?a=1&state=s#frag"
+        );
     }
 }

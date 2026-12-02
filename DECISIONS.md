@@ -853,6 +853,31 @@ Android 用 Keystore。程序自己不保管密钥，也不设第二把锁。
 
 ---
 
+## D48 WorkBuddy 授权页改用 workbuddy.cn 主机（未发布）
+
+**决定**：
+
+- 平台下发的授权地址是 `https://www.codebuddy.cn/login/?platform=workbuddy&state=…`
+  （同一个后端的另一个品牌域名）。用户要求打开的是「WorkBuddy」的登录页，
+  所以在 `begin_auth` 里**只换主机**为 `www.workbuddy.cn`，路径与 `state` 原样保留。
+- 换主机的判断写成纯函数 `preferred_auth_url`：只认 `codebuddy.cn` 本身或它的子域，
+  SSO / 统一登录域名一律不动，`notcodebuddy.cn` 这类字符串也不会误伤。
+- 开关是常量 `PREFER_WORKBUDDY_HOST`：真出问题改回 `false` 即回到平台原链接，
+  不需要改逻辑。
+
+**原因**：用户看到的登录页是 CodeBuddy 品牌，与产品名（积分枢纽 / WorkBuddy）对不上，
+第一反应是「是不是导错了平台」。
+
+**代价 / 风险**：
+
+- **这是对平台行为的下注**：`workbuddy.cn` 的登录页是否接受同一套
+  `platform=workbuddy` + `state`，只能实测。若登录后不回调、或 `state` 不被认，
+  表现为「浏览器里登录成功、软件一直等」——此时按上面的开关回退。
+- 平台若把两个品牌域名彻底拆开（各自独立账号体系），这个改写会指向一个登不进
+  本账号的站点；同样是回退处理。
+
+---
+
 ## D47 启动不等网络：本地数据先上屏，官方明细后台补（未发布）
 
 **决定**：

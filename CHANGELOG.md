@@ -39,6 +39,12 @@
   回来即覆盖；缓存带结构版本号，升级后自动失效、退回原启动页。WebView 的首帧
   底色也按主题先刷上，深色主题不再先闪一帧白。
 
+**调整**
+
+- WorkBuddy 浏览器授权改为打开 `www.workbuddy.cn/login/`（平台下发的是
+  `www.codebuddy.cn/login/`）：只换主机，路径与 `state` 原样保留；真不认这套
+  参数时把 `PREFER_WORKBUDDY_HOST` 改回 `false` 即可回退（D48）。
+
 ## [0.22.0] - 2026-12-02
 
 > **MINOR**：向下兼容的新功能（新增华为云码道平台）。

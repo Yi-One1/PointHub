@@ -475,6 +475,45 @@ export default function SettingsScreen({
 
                   <div className="row">
                     <div>
+                      <div className="row-title">启动时最小化</div>
+                      <div className="row-desc">
+                        只在开机自启时生效：开机后静默进托盘，不弹窗口。手动打开仍显示窗口。
+                      </div>
+                    </div>
+                    <Switch
+                      checked={draft.startup_minimized}
+                      onChange={(v) => change({ ...draft, startup_minimized: v })}
+                      label="启动时最小化"
+                      disabled={!draft.autostart}
+                    />
+                  </div>
+
+                  <div className="row">
+                    <div>
+                      <div className="row-title">托盘左键动作</div>
+                      <div className="row-desc">
+                        {draft.tray_click === "single"
+                          ? "单击托盘图标即打开主界面；菜单仍用右键打开。"
+                          : "双击托盘图标才打开主界面，单击不做任何事；菜单仍用右键打开。"}
+                      </div>
+                    </div>
+                    <select
+                      className="select"
+                      value={draft.tray_click}
+                      onChange={(e) =>
+                        change({
+                          ...draft,
+                          tray_click: e.target.value as Settings["tray_click"],
+                        })
+                      }
+                    >
+                      <option value="single">单击打开主界面</option>
+                      <option value="double">双击打开主界面</option>
+                    </select>
+                  </div>
+
+                  <div className="row">
+                    <div>
                       <div className="row-title">关闭窗口时最小化到托盘</div>
                     </div>
                     <Switch

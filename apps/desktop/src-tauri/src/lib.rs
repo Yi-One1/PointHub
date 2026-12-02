@@ -42,6 +42,13 @@ pub struct AppState {
     /// 数据目录。发布版没有控制台，诊断信息要落到这里的 `logs/`。
     pub data_dir: std::path::PathBuf,
     pub minimize_to_tray: AtomicBool,
+    /// 托盘左键是否「双击才开窗」；设置里可改，改完立刻生效，不需要重启。
+    pub tray_click_double: AtomicBool,
+    /// 这次启动是否静默进托盘（开机自启 + 设置里打开了「启动时最小化」）。
+    ///
+    /// 在 setup 里一次性算好：窗口要不要弹出来，必须在建窗之后、跑任何网络任务之前
+    /// 就有答案。
+    pub launch_hidden: bool,
     pub ball_enabled: AtomicBool,
     /// 局域网服务开关与端口（从设置里同步过来，供同步上下文的 setup 读取）。
     pub sync_enabled: AtomicBool,
@@ -182,6 +189,11 @@ pub fn run() {
             let state: SharedState = Arc::new(AppState {
                 data_dir: engine.data_dir().to_path_buf(),
                 minimize_to_tray: AtomicBool::new(engine.settings().minimize_to_tray),
+                tray_click_double: AtomicBool::new(
+                    engine.settings().tray_click == ph_core::TrayClick::Double,
+                ),
+                // 只有「开机自启那一次」且开关打开时才不弹窗口；手动双击永远出窗口。
+                launch_hidden: engine.settings().launch_without_window(is_autostart_launch()),
                 // 移动端没有悬浮球，标志位保留但不起作用。
                 ball_enabled: AtomicBool::new(engine.settings().ball.enabled),
                 sync_enabled: AtomicBool::new(engine.settings().sync.enabled),
@@ -222,6 +234,14 @@ pub fn run() {
                 }
 
                 build_tray(app.handle())?;
+                // 主窗口要不要弹出来，由这里决定（tauri.conf.json 里 visible=false）：
+                // 静默启动时只留托盘，其余情况立即显示。放在建托盘之后，
+                // 保证「不显示窗口」时用户仍有入口，不会变成没有界面的进程。
+                if app.state::<SharedState>().launch_hidden {
+                    eprintln!("开机自启：按设置静默进入托盘，界面从托盘图标打开");
+                } else if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.show();
+                }
                 if app.state::<SharedState>().ball_enabled.load(Ordering::Relaxed) {
                     if let Err(e) = open_ball(app.handle()) {
                         // 悬浮球失败不能拖垮主窗口。
@@ -298,6 +318,15 @@ fn data_dir_arg() -> Option<std::path::PathBuf> {
         }
     }
     None
+}
+
+/// 这次启动是不是开机自启拉起来的。
+///
+/// 自启插件在注册时带了 `--autostart`（见 `tauri_plugin_autostart::init`），
+/// 用它区分「开机自启」和「用户手动双击」——「启动时最小化」只对前者生效。
+/// 移动端没有自启参数，恒为 false。
+fn is_autostart_launch() -> bool {
+    std::env::args().any(|a| a == "--autostart")
 }
 
 /// 快捷方式文件名 = 安装包里的产品名（`tauri.conf.json` 的 `productName`）。
@@ -441,13 +470,27 @@ fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
-            {
-                bring_main_window(tray.app_handle());
+            let app = tray.app_handle();
+            // 双击事件只有 Windows 有；其它平台一律按单击处理，否则用户会被锁在外面。
+            let double = cfg!(windows)
+                && app
+                    .state::<SharedState>()
+                    .tray_click_double
+                    .load(Ordering::Relaxed);
+            match event {
+                // 单击开窗（默认）：双击也会先触发一次单击，开一次就够，
+                // bring_main_window 本身是幂等的。
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                } if !double => bring_main_window(app),
+                // 双击开窗：单击刻意不做任何事，避免误触弹窗（菜单仍在右键）。
+                TrayIconEvent::DoubleClick {
+                    button: MouseButton::Left,
+                    ..
+                } if double => bring_main_window(app),
+                _ => {}
             }
         });
 

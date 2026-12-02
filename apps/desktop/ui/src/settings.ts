@@ -43,6 +43,8 @@ export const SETTINGS_FIELD_SECTIONS: Record<keyof Settings, SettingsSectionId> 
   mode: "phone",
   theme: "appearance",
   autostart: "general",
+  startup_minimized: "general",
+  tray_click: "general",
   minimize_to_tray: "general",
   notify_on_checkin: "checkin",
   notify_on_failure: "checkin",

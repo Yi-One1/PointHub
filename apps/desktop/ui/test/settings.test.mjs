@@ -32,6 +32,14 @@ const PREVIEW = readFileSync(
   path.resolve(UI_DIR, "..", "..", "..", "scripts", "preview.ps1"),
   "utf8",
 );
+const RUST_SETTINGS = readFileSync(
+  path.resolve(UI_DIR, "..", "..", "..", "crates", "ph-core", "src", "settings.rs"),
+  "utf8",
+);
+const TAURI_CONF = readFileSync(
+  path.resolve(UI_DIR, "..", "src-tauri", "tauri.conf.json"),
+  "utf8",
+);
 const STORE = readFileSync(
   path.resolve(UI_DIR, "..", "..", "..", "crates", "ph-store", "src", "lib.rs"),
   "utf8",
@@ -293,4 +301,56 @@ test("积分与明细共用同一个自动刷新间隔", () => {
   // 自动刷新改为传 AppHandle，完成后广播给明细页静默重取。
   assert.ok(LIB.includes("run_refresh_inner(&app)"));
   assert.ok(COMMANDS.includes('emit("ph://usage-refreshed"'));
+});
+
+test("启动时最小化：只在开机自启时生效，未开自启时开关禁用", () => {
+  // 两行都在「通用」分组里，顺序是 开机自启 → 启动时最小化 → 托盘左键动作。
+  assert.ok(SCREEN.includes("启动时最小化"), "缺少「启动时最小化」这一行");
+  assert.ok(
+    SCREEN.includes("只在开机自启时生效"),
+    "说明文字要写清生效范围，否则用户会以为手动打开也不弹窗",
+  );
+  // 没开开机自启时这一项不可能生效，直接禁用，而不是让人开了却没反应。
+  assert.match(
+    SCREEN,
+    /label="启动时最小化"\s+disabled=\{!draft\.autostart\}/,
+    "「启动时最小化」应绑定 disabled={!draft.autostart}",
+  );
+  // 后端判定必须是「自启启动 && 开关」，不能只看开关。
+  assert.match(
+    RUST_SETTINGS,
+    /fn launch_without_window\(&self, autostart_launch: bool\) -> bool \{\s*autostart_launch && self\.startup_minimized/,
+    "launch_without_window 必须同时要求 autostart_launch",
+  );
+});
+
+test("托盘左键动作：下拉两项，单击/双击由设置分派", () => {
+  assert.ok(SCREEN.includes("托盘左键动作"), "缺少「托盘左键动作」这一行");
+  assert.ok(SCREEN.includes('value="single"'), "缺少「单击打开主界面」选项");
+  assert.ok(SCREEN.includes('value="double"'), "缺少「双击打开主界面」选项");
+  assert.ok(SCREEN.includes("单击打开主界面"));
+  assert.ok(SCREEN.includes("双击打开主界面"));
+
+  // 托盘事件必须两种都处理，并且按开关分派；只写一种就等于另一项设置无效。
+  assert.ok(LIB.includes("TrayIconEvent::DoubleClick"), "要处理托盘双击事件");
+  assert.ok(
+    LIB.includes("if !double => bring_main_window"),
+    "单击在「双击开窗」模式下不能开窗",
+  );
+  assert.ok(
+    LIB.includes("if double => bring_main_window"),
+    "双击在「双击开窗」模式下才开窗",
+  );
+  // 改设置立刻生效：保存时写回原子量，不需要重启。
+  assert.ok(COMMANDS.includes("tray_click_double"));
+});
+
+test("主窗口默认不显示，由启动逻辑决定是否弹出", () => {
+  // visible 为 true 的话，静默启动必然先闪一帧窗口，再怎么 hide 都晚了。
+  assert.match(TAURI_CONF, /"visible": false/, "主窗口应声明为默认不显示");
+  assert.ok(LIB.includes("launch_hidden"), "启动逻辑要读 launch_hidden");
+  assert.ok(
+    LIB.includes("} else if let Some(window) = app.get_webview_window(\"main\") {"),
+    "非静默启动要显式 show 主窗口",
+  );
 });

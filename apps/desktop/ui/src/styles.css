@@ -1518,6 +1518,12 @@ textarea {
   background: #fff;
 }
 
+/* 不可用：例如没开开机自启时，「启动时最小化」开关点了也不会生效 */
+.switch:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .switch.mini {
   width: 30px;
   height: 17px;

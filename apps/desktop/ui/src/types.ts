@@ -85,6 +85,10 @@ export interface Settings {
   mode: AppMode;
   theme: ThemeMode;
   autostart: boolean;
+  /** 开机自启启动时不显示主窗口，只留托盘；手动打开仍显示窗口 */
+  startup_minimized: boolean;
+  /** 托盘左键动作：单击打开主界面 / 双击打开主界面 */
+  tray_click: "single" | "double";
   minimize_to_tray: boolean;
   notify_on_checkin: boolean;
   notify_on_failure: boolean;

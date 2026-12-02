@@ -162,6 +162,27 @@ pub fn default_mirror() -> String {
     "https://ghfast.top/".to_string()
 }
 
+/// 托盘图标左键的动作：单击打开主界面，还是只在双击时打开。
+///
+/// 两者只能二选一：Windows 托盘上「单击就能开」和「双击才开」是互斥的体验，
+/// 同时生效只会让单击既开窗又算作双击的前半截。默认单击，保持老用户的手感。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TrayClick {
+    /// 左键单击即打开主界面（默认）。
+    #[default]
+    Single,
+    /// 左键双击才打开主界面；单击不做任何事。
+    Double,
+}
+
+impl TrayClick {
+    /// 这次左键点击（非双击）是否该打开窗口。
+    pub fn opens_on_single(self) -> bool {
+        matches!(self, Self::Single)
+    }
+}
+
 impl Default for UpdateSettings {
     fn default() -> Self {
         Self {
@@ -227,6 +248,15 @@ pub struct Settings {
     /// 开机自启。
     #[serde(default)]
     pub autostart: bool,
+    /// 开机自启启动时不显示主窗口，只留托盘图标。
+    ///
+    /// **只对开机自启那一次生效**：手动双击图标必须显示窗口，否则用户点了却什么
+    /// 都没发生，只会以为程序没启动。判定见 `launch_without_window`。
+    #[serde(default)]
+    pub startup_minimized: bool,
+    /// 托盘图标左键的动作（单击 / 双击打开主界面）。
+    #[serde(default)]
+    pub tray_click: TrayClick,
     /// 关闭窗口时最小化到托盘，而不是退出。
     #[serde(default = "default_true")]
     pub minimize_to_tray: bool,
@@ -271,6 +301,8 @@ impl Default for Settings {
             mode: AppMode::default(),
             theme: ThemeMode::default(),
             autostart: false,
+            startup_minimized: false,
+            tray_click: TrayClick::default(),
             minimize_to_tray: true,
             notify_on_checkin: true,
             notify_on_failure: true,
@@ -291,6 +323,14 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// 这次启动要不要「不显示主窗口」。
+    ///
+    /// 只有**开机自启**那一次才可能静默：手动双击图标时无论设置如何都要出窗口，
+    /// 否则用户点完什么都没发生，只会以为程序坏了。
+    pub fn launch_without_window(&self, autostart_launch: bool) -> bool {
+        autostart_launch && self.startup_minimized
+    }
+
     /// 为 `Vendor::ALL` 中缺失的平台补默认值，并去掉重复项。
     ///
     /// 归一化成「按 `Vendor::ALL` 顺序、每平台一条」：界面照这个顺序渲染，
@@ -379,6 +419,48 @@ mod tests {
         assert!(s.update.enabled);
         assert_eq!(s.update.source, UpdateSource::Github);
         assert_eq!(s.update.mirror, "https://ghfast.top/");
+    }
+
+    #[test]
+    fn new_startup_settings_default_to_old_behavior() {
+        // 老 settings.json 没有这两个字段：读出来必须是「不静默 + 单击打开」，
+        // 升级后手感不该有任何变化。
+        let s: Settings = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
+        assert!(!s.startup_minimized);
+        assert_eq!(s.tray_click, TrayClick::Single);
+        assert!(s.tray_click.opens_on_single());
+    }
+
+    #[test]
+    fn startup_hidden_only_applies_to_autostart_launch() {
+        let mut s = Settings::default();
+        assert!(!s.launch_without_window(true), "默认关着，自启也要出窗口");
+        assert!(!s.launch_without_window(false));
+
+        s.startup_minimized = true;
+        assert!(
+            s.launch_without_window(true),
+            "开机自启 + 开关打开 = 静默进托盘"
+        );
+        assert!(
+            !s.launch_without_window(false),
+            "手动打开必须显示窗口，否则用户会以为程序没启动"
+        );
+    }
+
+    #[test]
+    fn tray_click_round_trips_as_lowercase() {
+        // 界面按 "single" / "double" 传值，字段缺失时回落单击。
+        let s: Settings = serde_json::from_str(r#"{"tray_click":"double"}"#).unwrap();
+        assert_eq!(s.tray_click, TrayClick::Double);
+        assert!(!s.tray_click.opens_on_single());
+
+        let back = serde_json::to_string(&Settings {
+            tray_click: TrayClick::Double,
+            ..Settings::default()
+        })
+        .unwrap();
+        assert!(back.contains(r#""tray_click":"double""#), "{back}");
     }
 
     #[test]

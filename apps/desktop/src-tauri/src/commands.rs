@@ -1619,6 +1619,11 @@ pub async fn save_settings(
     state
         .minimize_to_tray
         .store(settings.minimize_to_tray, Ordering::Relaxed);
+    // 托盘左键动作即时生效：托盘事件读原子量，不重建托盘图标。
+    state.tray_click_double.store(
+        settings.tray_click == ph_core::TrayClick::Double,
+        Ordering::Relaxed,
+    );
 
     // 自启状态对齐（仅桌面；安卓没有这个机制）
     #[cfg(desktop)]

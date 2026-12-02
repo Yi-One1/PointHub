@@ -1544,17 +1544,17 @@ mod tests {
     #[test]
     fn parse_web_user_reads_portal_identity() {
         let value = json!({
-            "id": "01a233eac17b7e3c83aa380ac7a536ca",
-            "userId": "01a233eac17b7e3c83aa380ac7a536ca",
-            "name": "Yi-One2",
-            "userName": "Yi-One2"
+            "id": "0123456789abcdef0123456789abcdef",
+            "userId": "0123456789abcdef0123456789abcdef",
+            "name": "示例用户",
+            "userName": "示例用户"
         });
         let user = parse_web_user(&value).unwrap();
         assert_eq!(
             user.uid.as_deref(),
-            Some("01a233eac17b7e3c83aa380ac7a536ca")
+            Some("0123456789abcdef0123456789abcdef")
         );
-        assert_eq!(user.name.as_deref(), Some("Yi-One2"));
+        assert_eq!(user.name.as_deref(), Some("示例用户"));
         assert!(parse_web_user(&json!({ "roles": [] })).is_none());
     }
 

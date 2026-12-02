@@ -6,7 +6,7 @@
 > **产物不覆盖**：`dist/` 里已出的包视为交付历史，构建脚本拒绝覆盖或删除。
 > 要再出一版，先升 `Cargo.toml` 的 `[workspace.package] version`。
 
-## [未发布]
+## [0.23.0] - 2026-12-03
 
 > 新增设置项 + 三项默认值调整，向下兼容：老 `settings.json` 里**写过**的值一律保留，
 > 只有缺字段时才取新默认。按 SemVer 属于 MINOR。
@@ -36,6 +36,16 @@
   自启仍指向旧路径」的问题——只在「当前是关的」时才写的旧逻辑永远纠正不回来。
 - 读设置时若引擎正忙（`try_lock` 失败），这一轮直接跳过同步，不再把它当成「用户关了
   自启」把注册表项删掉。
+- **CI 每次推送都红的三条前端测试**：GitHub 的 Windows runner 用 `core.autocrlf=true`
+  检出，源码变 CRLF，而三处断言写死了 `\n`。`.gitattributes` 增加默认规则
+  `* text=auto eol=lf`（`.bat` / `.ps1` 仍覆盖为 CRLF，cmd.exe 不认 LF）。
+- 发布自检脚本按 UTF-8 读 `gh` 输出：中文资产 label 在 PowerShell 5.1 下解成乱码，
+  害得 `ConvertFrom-Json` 报「传入的对象无效」，本地六项全 PASS 却卡在远端比对。
+
+**其它**
+
+- CI 的 `actions/checkout`、`actions/setup-node` 升到 v7（v4 跑在已弃用的 Node 20 上），
+  工作流补 `permissions: contents: read`。
 
 ## [0.22.1] - 2026-12-02
 

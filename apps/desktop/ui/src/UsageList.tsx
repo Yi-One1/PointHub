@@ -10,6 +10,7 @@ import { api } from "./api";
 import { credits } from "./format";
 import { PointsIcon } from "./PointsIcon";
 import type { UsageItem, UsagePage } from "./types";
+import { webSessionHint } from "./webSession";
 
 export type UsagePreset = "today" | "7" | "30" | "custom";
 
@@ -399,6 +400,8 @@ export function UsageLoginHint({
   identityMismatch,
   dailyAggregate,
   note,
+  webLoginAt,
+  webLastOkAt,
   onReload,
 }: {
   accountId: string;
@@ -411,6 +414,9 @@ export function UsageLoginHint({
   dailyAggregate: boolean;
   /** 与登录入口相关的红字提醒，排在按钮右侧 */
   note?: string | null;
+  /** 网页登录时间与最近一次成功读取时间（epoch 秒），用于「可能已过期」提示 */
+  webLoginAt?: number | null;
+  webLastOkAt?: number | null;
   onReload: () => void;
 }) {
   const [busy, setBusy] = useState(false);
@@ -446,12 +452,15 @@ export function UsageLoginHint({
     };
   }, [accountId]);
 
-  if (!shouldShowUsageLogin(official, vendor, identityMismatch, dailyAggregate)) {
+  const session = webSessionHint(webLoginAt, webLastOkAt, Math.floor(Date.now() / 1000));
+  // 正常拿到数据时不再多挂一行说明；只有「需要用户注意」或「本来就没数据」时才提。
+  const showSession = session !== null && (session.tone === "warn" || !official);
+  if (!shouldShowUsageLogin(official, vendor, identityMismatch, dailyAggregate) && !showSession) {
     return null;
   }
 
-  // 登错号时是「重新登录」；其余情况统一叫「网页登录」。
-  const label = identityMismatch ? "重新登录" : "网页登录";
+  // 登错号、或登录态可能已过期时，提示语要明确是「重新登录」。
+  const label = identityMismatch || session?.tone === "warn" ? "重新登录" : "网页登录";
 
   const start = async () => {
     setBusy(true);
@@ -472,6 +481,10 @@ export function UsageLoginHint({
       </button>
       {note ? (
         <span className="usage-login-note">{note}</span>
+      ) : showSession ? (
+        <span className={session.tone === "warn" ? "usage-login-note" : "usage-login-msg"}>
+          {session.text}
+        </span>
       ) : dailyAggregate ? (
         <span className="usage-login-msg">
           当前为官方每日合计；登录网页后可查看按对话明细

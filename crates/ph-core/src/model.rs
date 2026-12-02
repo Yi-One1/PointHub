@@ -242,6 +242,13 @@ pub struct Credential {
     /// 只在做 `grant_type=refresh_token` 时使用，不参与其它请求。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login_context: Option<String>,
+    /// 网页登录完成的时间（epoch 秒）。网页会话没有续期能力，只能重新登录，
+    /// 所以要记下它是什么时候拿到的（D49）。
+    ///
+    /// 不记「Cookie 的过期时间」：门户域名下的 Cookie 有会话 Cookie 也有埋点
+    /// Cookie，取最早会说早、取最晚会说晚，两种都是在编一个假期限。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_login_at: Option<i64>,
 }
 
 impl fmt::Debug for Credential {
@@ -496,6 +503,17 @@ pub struct UsagePage {
     /// 界面先展示缓存（秒开），再据此在后台静默刷新，避免每次打开都阻塞等官方接口。
     #[serde(default)]
     pub stale: bool,
+    /// 网页登录态是什么时候拿到的（epoch 秒）；没登录过就是 `None`。
+    ///
+    /// 网页会话不能续期，界面据此显示「登录于 …」并在久未成功时提示重新登录（D49）。
+    #[serde(default)]
+    pub web_login_at: Option<i64>,
+    /// 这个账号最近一次**成功**读到官方明细的时间（epoch 秒）。
+    ///
+    /// 来源是每日汇总缓存，不需要额外写盘。它和 `web_login_at` 一起说明
+    /// 「登录之后到底有没有成功过」。
+    #[serde(default)]
+    pub web_last_ok_at: Option<i64>,
 }
 
 /// 某个账号某一天的官方明细汇总。

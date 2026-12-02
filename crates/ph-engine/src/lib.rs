@@ -1724,6 +1724,14 @@ impl Engine {
             .sum();
         let start = ((plan.page as usize - 1) * plan.page_size as usize).min(total);
         let end = (start + plan.page_size as usize).min(total);
+        // 网页会话的两个时间点：什么时候登录的、最近一次成功读到官方明细是什么时候。
+        // 前者在凭据里，后者在每日汇总缓存里（不额外写盘）。
+        let web_login_at = plan.stored.web_login_at;
+        let web_last_ok_at = self
+            .store
+            .load_usage_cache()
+            .ok()
+            .and_then(|c| c.fetched_at.get(&plan.account.id).copied());
         Ok(UsagePage {
             items: official_rows[start..end].to_vec(),
             total,
@@ -1736,6 +1744,8 @@ impl Engine {
             note,
             // 本次用每日汇总补过获得：说明行缓存不完整，让界面后台再拉一次。
             stale: stale || filled_gains,
+            web_login_at,
+            web_last_ok_at,
         })
     }
 
@@ -1951,6 +1961,11 @@ impl Engine {
             .sum();
         let start = ((page as usize - 1) * page_size as usize).min(total);
         let end = (start + page_size as usize).min(total);
+        let web_last_ok_at = self
+            .store
+            .load_usage_cache()
+            .ok()
+            .and_then(|c| c.fetched_at.get(account_id).copied());
         Ok(UsagePage {
             items: all[start..end].to_vec(),
             total,
@@ -1962,6 +1977,8 @@ impl Engine {
             gained,
             note,
             stale: stale || filled_gains,
+            web_login_at: stored.web_login_at,
+            web_last_ok_at,
         })
     }
 
@@ -2050,6 +2067,9 @@ impl Engine {
         cred.web_name = web_name;
         cred.web_uid = web_uid;
         cred.web_csrf = web_csrf;
+        // 记下这次登录的时间：网页会话不会续期，界面据此提示「登录多久了、
+        // 最近一次成功读取是什么时候」，而不是编一个到期时刻（D49）。
+        cred.web_login_at = Some(chrono::Local::now().timestamp());
         self.vault.put(account_id, cred);
         self.vault.flush()?;
         let prefix = format!("{account_id}|");
@@ -5754,6 +5774,28 @@ mod tests {
         assert!(!usage_range_covered(&cache, &acc.id, day, day));
         assert!(!e.usage_rows.contains_key(&rows_key));
         assert!(!e.usage_backfill_at.contains_key(&backfill_key));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn web_login_records_when_the_session_was_obtained() {
+        // 网页会话不能续期，界面只能靠「什么时候登录的 + 最近一次成功读取」
+        // 判断是否可能过期，所以登录时间必须落进凭据（D49）。
+        let dir = tmpdir("web-login-at");
+        let mut e = Engine::open(Some(dir.clone())).unwrap();
+        let acc = e
+            .add_account(
+                Vendor::QoderCn,
+                "Qoder",
+                Credential::from_refresh_token("tok-web-login-at"),
+            )
+            .unwrap();
+        let before = chrono::Local::now().timestamp();
+        e.set_web_cookie(&acc.id, "session=abc".into(), None, None, None)
+            .unwrap();
+        let stored = e.vault.get(&acc.id).unwrap().clone();
+        let at = stored.web_login_at.expect("登录时间必须落盘");
+        assert!(at >= before && at <= chrono::Local::now().timestamp());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

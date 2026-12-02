@@ -102,6 +102,8 @@ export function UsageModal({
           identityMismatch={data?.identity_mismatch ?? false}
           dailyAggregate={data?.daily_aggregate ?? false}
           note={showLogin ? data?.note : null}
+          webLoginAt={data?.web_login_at ?? null}
+          webLastOkAt={data?.web_last_ok_at ?? null}
           onReload={reload}
         />
         {!showLogin && data?.note && (

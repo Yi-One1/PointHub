@@ -274,7 +274,10 @@ test("G2 网页登录：软件内开窗、只存 Cookie、成功后通知明细�
   assert.ok(WEB_LOGIN.includes('"ph://web-login"'));
   assert.ok(!WEB_LOGIN.includes("cookie={cookie}"), "Cookie 不能写日志");
   assert.ok(API.includes('invoke<void>("web_login"'));
-  assert.ok(USAGE_LIST.includes('const label = identityMismatch ? "重新登录" : "网页登录"'));
+  assert.ok(
+    USAGE_LIST.includes('const label = identityMismatch || session?.tone === "warn" ? "重新登录" : "网页登录"'),
+    "登错号或登录态可能过期时，按钮文案应为「重新登录」",
+  );
   assert.ok(USAGE_LIST.includes('"ph://web-login"'));
   assert.ok(USAGE_SCREEN.includes("<UsageLoginHint"));
   assert.ok(USAGE_MODAL.includes("<UsageLoginHint"));

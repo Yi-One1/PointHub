@@ -253,6 +253,8 @@ fn start(app: AppHandle, account: Account, config: WebLoginConfig) -> Result<(),
                         &handle,
                         &format!("已保存 {} 网页登录态", config.name),
                     );
+                    // 只记名字与有效期，不记值：下次「能撑多久」就有据可查。
+                    log_cookie_lifetimes(&handle, &cookies, config.domain_marker);
                     let message = match matches {
                         Some(true) => match shown_name {
                             Some(name) => format!("网页登录成功，网页账号「{name}」与导入账号一致"),
@@ -311,8 +313,63 @@ fn cookie_header(cookies: &[tauri::webview::Cookie<'static>], domain_marker: &st
     (!parts.is_empty()).then(|| parts.join("; "))
 }
 
-/// Trae 专用：必须同时看到会话与登录后才下发的 `uid_tt`。
+/// Cookie 有效期的说明文本（**只有名字与时间，不含值**）。
 ///
+/// 用途只有一个：下次「昨天登录今天就不行」时，日志里能直接看出这批 Cookie
+/// 是会话 Cookie 还是有明确期限，省得再猜。`None` 表示会话 Cookie。
+fn cookie_lifetime_note(items: &[(String, Option<i64>)]) -> String {
+    items
+        .iter()
+        .map(|(name, exp)| match exp {
+            None => format!("{name}=会话"),
+            Some(ts) => {
+                let stamp = match chrono::DateTime::from_timestamp(*ts, 0) {
+                    Some(d) => d
+                        .with_timezone(&chrono::Local)
+                        .format("%m-%d %H:%M")
+                        .to_string(),
+                    None => "?".to_string(),
+                };
+                format!("{name}=至{stamp}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("，")
+}
+
+/// `cookie::Expiration` → epoch 秒；会话 Cookie（无明确期限）返回 None。
+#[cfg(desktop)]
+fn cookie_expiry_epoch(exp: Option<tauri::webview::cookie::Expiration>) -> Option<i64> {
+    match exp? {
+        tauri::webview::cookie::Expiration::DateTime(t) => Some(t.unix_timestamp()),
+        tauri::webview::cookie::Expiration::Session => None,
+    }
+}
+
+/// 把本次登录拿到的 Cookie 名字与有效期写进 `logs/login.log`。
+#[cfg(desktop)]
+fn log_cookie_lifetimes(
+    app: &AppHandle,
+    cookies: &[tauri::webview::Cookie<'static>],
+    domain_marker: &str,
+) {
+    let items: Vec<(String, Option<i64>)> = cookies
+        .iter()
+        .filter(|c| {
+            c.domain()
+                .map(|d| d.to_ascii_lowercase().contains(domain_marker))
+                .unwrap_or(true)
+        })
+        .filter(|c| !c.name().is_empty())
+        .map(|c| (c.name().to_string(), cookie_expiry_epoch(c.expires())))
+        .collect();
+    if items.is_empty() {
+        return;
+    }
+    crate::login::logln(app, &format!("网页 Cookie 有效期：{}", cookie_lifetime_note(&items)));
+}
+
+/// Trae 专用：必须同时看到会话与登录后才下发的 `uid_tt`。///
 /// 只看 `sessionid` 会把登录页刚打开时的匿名会话一起保存进账号。
 #[cfg(desktop)]
 fn trae_cookie_header(cookies: &[tauri::webview::Cookie<'static>]) -> Option<String> {
@@ -389,5 +446,18 @@ mod tests {
         );
         assert!(cookie_header(&cookies, "qoder.com.cn").is_some());
         assert!(cookie_header(&[], "qoder.com.cn").is_none());
+    }
+
+    #[test]
+    fn cookie_lifetime_note_marks_session_cookies() {
+        // 会话 Cookie 没有明确期限，必须写成「会话」而不是编一个时间。
+        let note = cookie_lifetime_note(&[
+            ("HWSID".to_string(), None),
+            ("tgw_l7_route".to_string(), Some(1_800_000_000)),
+        ]);
+        assert!(note.contains("HWSID=会话"), "{note}");
+        assert!(note.contains("tgw_l7_route=至"), "{note}");
+        // 只记名字与期限：调用方传进来就只有这两样，值是拿不到的。
+        assert_eq!(note.matches('=').count(), 2, "{note}");
     }
 }

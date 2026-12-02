@@ -374,6 +374,9 @@ impl QoderCnProvider {
             gained: 0.0,
             note: None,
             stale: false,
+            // 网页会话时间点由引擎合并时填（这里只是中间结果）。
+            web_login_at: None,
+            web_last_ok_at: None,
         })
     }
 
@@ -421,6 +424,8 @@ impl QoderCnProvider {
             gained: 0.0,
             note: None,
             stale: false,
+            web_login_at: None,
+            web_last_ok_at: None,
         })
     }
 

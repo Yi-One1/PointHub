@@ -203,6 +203,10 @@ export interface UsagePage {
   /** 所选时间范围内的获得合计（正数，只含官方发放） */
   gained: number;
   note: string | null;
+  /** 网页登录时间（epoch 秒）；没有网页登录态时为 null */
+  web_login_at?: number | null;
+  /** 最近一次成功读到官方明细的时间（epoch 秒） */
+  web_last_ok_at?: number | null;
 }
 
 /** 月度汇总（趋势页「本年度」里的一格；固定 12 条，没有任何数据的月 days 为 0） */

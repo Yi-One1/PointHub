@@ -35,7 +35,12 @@ export function isTraeVendor(vendor: string): boolean {
 
 /** 该平台的官方明细是否需要（或可以）网页登录。 */
 export function supportsWebLogin(vendor: string): boolean {
-  return isTraeVendor(vendor) || vendor === "qoder-cn" || vendor === "qoder";
+  return (
+    isTraeVendor(vendor) ||
+    vendor === "qoder-cn" ||
+    vendor === "qoder" ||
+    vendor === "huawei-codedao"
+  );
 }
 
 /** 明细为空时给用户一句能行动的话，而不是只报「没有记录」。 */

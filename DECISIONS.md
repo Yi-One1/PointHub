@@ -787,8 +787,13 @@ Android 用 Keystore。程序自己不保管密钥，也不设第二把锁。
 - **签到按活动状态判断**：`GET /v1/ops/delivery?channel=DESKTOP` 里
   `type == "USER_LOGIN"` 的是每日签到；`claimable=true` 才领，`status` 为
   `CLAIMED/CONFIRMED/CONSUMED` 视为今天已签。领取后以服务端再次返回的状态为准。
-- **官方明细不接入**：客户端只有「按消息/会话查单次消耗」，没有按时间段翻页的流水，
-  因此 `usage=false`，由引擎用本机签到记录兜底（与 Trae 未登录网页时同一口径）。
+- **官方明细走网页门户 BFF**：客户端只有「按消息/会话查单次消耗」，没有按时间段
+  翻页的流水；网页端「使用明细 / 获取明细」在
+  `codearts.huaweicloud.com/portal/promptcenter/...`，只认网页 Cookie（IAM 签名访问
+  这些路径 404）。因此明细需要先在软件内网页登录，`usage=true`；没有 Cookie 时
+  `usage_ready=false`，引擎仍用本机签到记录兜底。使用明细 `page` 从 0 开始，
+  `lastTime` 按本地时间解析；获取明细先读 `credit/overview` 的活动分组，再逐组取
+  `credit/campaign/{id}` 的发放记录。
 - **续期用刷新令牌 + DPoP**：`login_context` 原样保存登录态里的 PKCE 校验码与
   DPoP 密钥对，续期时签一个 ES256 JWT；不引入新依赖（手动 HMAC-SHA256，签名用
   `p256`）。**但续期优先重读本机客户端的当前登录态**：IAM 临时凭据由客户端自己轮换，
@@ -815,6 +820,10 @@ Android 用 Keystore。程序自己不保管密钥，也不设第二把锁。
   导入的临时凭据到期后仍需重新导入（D16 / D42）。
 - 领取动作在接入当天因「今天已领」无法实测，代码按官方客户端的 claim → confirm
   顺序实现，次日实测确认（见 `SPEC.md` 验收状态）。
+- 门户 `userId` 与 IAM `principal_id` 不是同一套 id，无法做「网页登录账号 = 导入账号」
+  的强比对；目前只校验网页会话有效。获取明细暂不包含「积分包（bonus）」分页，
+  该接口要求 `cftk` CSRF 头且当前网页登录态里没有该 Cookie；活动发放已覆盖签到 /
+  新人福利等主要来源。
 
 ---
 

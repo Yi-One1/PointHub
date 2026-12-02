@@ -23,16 +23,24 @@
 //!
 //! ## 官方明细
 //!
-//! 客户端只有 `GET /v1/ops/credit/usage?type=msg|session&id=...`，必须带具体的
-//! 消息/会话 id，**没有**「按时间段翻页读流水」的接口。因此 `usage = false`，
-//! 由引擎退回本机签到记录；这与 Trae / Qoder 在「未登录网页」时的口径一致。
+//! 客户端自己的 `/v1/ops/credit/usage` 只能按消息/会话 id 查单次消耗，没有
+//! 「按时间段翻页」的能力；网页端「套餐与用量 → 使用明细 / 获取明细」走的是
+//! 门户 BFF（`/portal/promptcenter/...`），只认网页 Cookie。因此：
+//!
+//! - 使用明细：`GET /portal/promptcenter/v1/ops/credit/admin/usage`
+//!   （`startDate` / `endDate` / `type=msg` / `page`(0 起) / `size`）；
+//! - 获取明细：`GET /portal/promptcenter/v1/ops/credit/overview` 拿活动分组，
+//!   再按 `campaignId` 取 `/credit/campaign/{id}?pageNum=&pageSize=` 的发放记录；
+//! - 未在软件内登录网页时 `usage_ready = false`，由引擎退回本机签到记录。
 
 use crate::http;
 use crate::oauth;
 use crate::{Capabilities, Provider};
 use async_trait::async_trait;
+use chrono::TimeZone;
 use ph_core::{
-    Account, CheckinOutcome, CheckinStatus, Credential, Error, Result, Vendor, VendorSnapshot,
+    Account, CheckinOutcome, CheckinStatus, Credential, Error, Result, UsageItem, UsagePage,
+    Vendor, VendorSnapshot,
 };
 use serde_json::{json, Value};
 
@@ -47,6 +55,14 @@ const PLUGIN_NAME: &str = "snap_AIIDE";
 const PLUGIN_VERSION: &str = "5.1.0";
 /// 客户端自己的回调路径；端口由桌面端选定后拼进授权地址。
 pub const AUTH_REDIRECT_PATH: &str = "/oauth/callback";
+
+/// 网页门户的 BFF 前缀：门户页面的接口都挂在 `/portal` 下，且只认 Cookie。
+const PORTAL_BASE: &str = "https://codearts.huaweicloud.com/portal";
+const PORTAL_USAGE_PATH: &str = "/promptcenter/v1/ops/credit/admin/usage";
+const PORTAL_OVERVIEW_PATH: &str = "/promptcenter/v1/ops/credit/overview";
+const PORTAL_CAMPAIGN_PATH: &str = "/promptcenter/v1/ops/credit/campaign";
+/// 门户使用明细没有明确上限，按界面可选的最大页大小 100 请求。
+const USAGE_MAX_PAGE: u32 = 100;
 
 const DELIVERY_PATH: &str = "/v1/ops/delivery?channel=DESKTOP";
 const CLAIM_PATH: &str = "/v1/ops/claim";
@@ -227,6 +243,157 @@ impl HuaweiCodeArtsProvider {
                 )
             })
             .or_else(|| http::pick_f64(root, &["package_credit_remain"])))
+    }
+
+    /// 调用网页门户接口。只认 Cookie，不签名、不带 IAM 头。
+    async fn portal_get(&self, cred: &Credential, path: &str) -> Result<Value> {
+        let cookie = cred
+            .cookie
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                Error::Auth("华为云码道官方明细需要网页登录态，请点「登录网页读取官方明细」".into())
+            })?;
+        let resp = self
+            .client
+            .get(format!("{PORTAL_BASE}{path}"))
+            .header("Accept", "application/json, text/plain, */*")
+            .header("Cookie", cookie)
+            .header("User-Agent", BROWSER_UA)
+            .header("x-requested-with", "XMLHttpRequest")
+            .header("language", "zh-cn")
+            .header("x-language", "zh-cn")
+            .send()
+            .await
+            .map_err(map_reqwest)?;
+        let status = resp.status().as_u16();
+        let value: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+        if status == 401 || status == 403 {
+            return Err(Error::Auth(
+                "华为云码道网页登录态已失效，请重新点「登录网页读取官方明细」".into(),
+            ));
+        }
+        if status >= 400 {
+            return Err(Error::Upstream(format!(
+                "华为云码道网页接口返回 HTTP {status}：{}",
+                http::msg_of(&value)
+            )));
+        }
+        if let Some(code) = http::code_of(&value) {
+            if code != 0 && code != 200 {
+                return Err(Error::Upstream(format!(
+                    "华为云码道网页接口返回错误（{code}）：{}",
+                    http::msg_of(&value)
+                )));
+            }
+        }
+        Ok(value)
+    }
+
+    /// 读取一页官方使用明细。
+    async fn portal_usage_page(
+        &self,
+        cred: &Credential,
+        from: chrono::NaiveDate,
+        to: chrono::NaiveDate,
+        page: u32,
+        page_size: u32,
+    ) -> Result<UsagePage> {
+        let page = page.max(1);
+        let size = page_size.clamp(1, USAGE_MAX_PAGE);
+        let path = format!(
+            "{PORTAL_USAGE_PATH}?startDate={}&endDate={}&type=msg&page={}&size={}",
+            from.format("%Y-%m-%d"),
+            to.format("%Y-%m-%d"),
+            page - 1,
+            size
+        );
+        let body = self.portal_get(cred, &path).await?;
+        let data = unwrap_data(&body);
+        let total = data
+            .get("totalElements")
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as usize;
+        let rows = data
+            .get("content")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut items: Vec<UsageItem> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, row)| parse_portal_usage_row(row, page, i))
+            .collect();
+        items.sort_by_key(|item| std::cmp::Reverse(item.at.unwrap_or(0)));
+        Ok(UsagePage {
+            items,
+            total,
+            has_more: (page as usize) * (size as usize) < total,
+            official: true,
+            spent: 0.0,
+            gained: 0.0,
+            ..Default::default()
+        })
+    }
+
+    /// 读取官方「获得」记录：先拿活动分组，再逐组取发放明细。
+    async fn portal_grants(
+        &self,
+        cred: &Credential,
+        from: chrono::NaiveDate,
+        to: chrono::NaiveDate,
+    ) -> Result<Vec<UsageItem>> {
+        let overview = self.portal_get(cred, PORTAL_OVERVIEW_PATH).await?;
+        let campaigns = unwrap_data(&overview)
+            .get("items")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut out = Vec::new();
+        for campaign in campaigns {
+            let Some(campaign_id) = campaign.get("campaignId").and_then(Value::as_i64) else {
+                continue;
+            };
+            let title = campaign
+                .get("campaignTitle")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if campaign
+                .get("claimCount")
+                .and_then(Value::as_i64)
+                .unwrap_or(0)
+                <= 0
+            {
+                continue;
+            }
+            let mut page = 1u32;
+            loop {
+                let path = format!(
+                    "{PORTAL_CAMPAIGN_PATH}/{campaign_id}?pageNum={page}&pageSize={USAGE_MAX_PAGE}"
+                );
+                let body = self.portal_get(cred, &path).await?;
+                let data = unwrap_data(&body);
+                let benefits = data
+                    .get("benefits")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let total = data.get("total").and_then(Value::as_i64).unwrap_or(0);
+                for benefit in &benefits {
+                    if let Some(item) = parse_portal_grant(benefit, &title, from, to) {
+                        out.push(item);
+                    }
+                }
+                if benefits.is_empty() || (page as i64) * (USAGE_MAX_PAGE as i64) >= total {
+                    break;
+                }
+                page += 1;
+            }
+        }
+        out.sort_by_key(|item| std::cmp::Reverse(item.at.unwrap_or(0)));
+        Ok(out)
     }
 
     async fn delivery(&self, cred: &Credential) -> Result<Value> {
@@ -414,9 +581,8 @@ impl Provider for HuaweiCodeArtsProvider {
             travel: false,
             balance: true,
             token_refresh: true,
-            // 官方只有「按消息/会话查单次消耗」，没有按时间段翻页的流水接口，
-            // 明细由引擎用本机签到记录兜底。
-            usage: false,
+            // 使用/获取明细走网页门户 BFF，需要先在软件内登录网页。
+            usage: true,
             verified: true,
         }
     }
@@ -439,6 +605,44 @@ impl Provider for HuaweiCodeArtsProvider {
 
     async fn nickname(&self, cred: &Credential) -> Result<Option<String>> {
         Ok(cred.nickname.clone())
+    }
+
+    fn usage_ready(&self, cred: &Credential) -> bool {
+        cred.cookie
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty())
+    }
+
+    fn usage_grants_ready(&self, cred: &Credential) -> bool {
+        self.usage_ready(cred)
+    }
+
+    fn usage_page_size(&self) -> u32 {
+        USAGE_MAX_PAGE
+    }
+
+    async fn usage_page(
+        &self,
+        _account: &Account,
+        cred: &Credential,
+        from: chrono::NaiveDate,
+        to: chrono::NaiveDate,
+        page: u32,
+        page_size: u32,
+    ) -> Result<UsagePage> {
+        self.portal_usage_page(cred, from, to, page, page_size)
+            .await
+    }
+
+    async fn usage_grants(
+        &self,
+        _account: &Account,
+        cred: &Credential,
+        from: chrono::NaiveDate,
+        to: chrono::NaiveDate,
+    ) -> Result<Vec<UsageItem>> {
+        self.portal_grants(cred, from, to).await
     }
 
     async fn snapshot(&self, account: &Account, cred: &Credential) -> Result<VendorSnapshot> {
@@ -858,6 +1062,33 @@ fn base64_decode_url(s: &str) -> Result<Vec<u8>> {
         .map_err(|_| Error::Auth("华为云码道登录上下文不是有效 Base64".into()))
 }
 
+// ---------------------------------------------------------------- 网页登录 / 明细探测
+
+const PORTAL_USAGE_URL: &str =
+    "https://codearts.huaweicloud.com/portal/settings/personal-usage?locale=zh-cn";
+const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+
+/// 网页会话是否有效：门户页面未登录会返回 804 字节的跳转脚本，登录后才是 SPA。
+pub async fn web_session_ok(cookie: &str) -> bool {
+    let Ok(client) = http::build_client(Some(BROWSER_UA)) else {
+        return false;
+    };
+    match client
+        .get(PORTAL_USAGE_URL)
+        .header("Cookie", cookie)
+        .header("User-Agent", BROWSER_UA)
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => {
+            let html = resp.text().await.unwrap_or_default();
+            html.len() > 2000 && !html.contains("authui/login")
+        }
+        _ => false,
+    }
+}
+
 // ---------------------------------------------------------------- 小工具
 
 fn map_reqwest(e: reqwest::Error) -> Error {
@@ -894,6 +1125,116 @@ fn parse_rfc3339(s: &str) -> Option<i64> {
     chrono::DateTime::parse_from_rfc3339(s.trim())
         .ok()
         .map(|d| d.timestamp())
+}
+
+/// 解析门户返回的两种时间：带时区的 RFC3339，以及不带时区的本地时间。
+fn parse_portal_time(s: &str) -> Option<i64> {
+    let s = s.trim();
+    if let Some(ts) = parse_rfc3339(s) {
+        return Some(ts);
+    }
+    for fmt in [
+        "%Y-%m-%dT%H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%d %H:%M:%S",
+    ] {
+        if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(s, fmt) {
+            return chrono::Local
+                .from_local_datetime(&naive)
+                .single()
+                .map(|d| d.timestamp());
+        }
+    }
+    None
+}
+
+fn format_portal_time(ts: i64) -> String {
+    chrono::Local
+        .timestamp_opt(ts, 0)
+        .single()
+        .map(|d| d.format("%Y-%m-%d %H:%M:%S").to_string())
+        .unwrap_or_default()
+}
+
+/// 一行「使用明细」：门户字段是 `lastTime` / `creditCost` / `modelName` /
+/// `clientType` / `querys` / `id`。
+fn parse_portal_usage_row(row: &Value, page: u32, index: usize) -> UsageItem {
+    let raw_time = http::pick_str(row, &["lastTime", "last_time"]).unwrap_or_default();
+    let at = parse_portal_time(&raw_time);
+    let time_text = at
+        .map(format_portal_time)
+        .filter(|s| !s.is_empty())
+        .or_else(|| Some(raw_time.clone()).filter(|s| !s.is_empty()));
+    let credit = http::pick_f64(row, &["creditCost", "credit_cost"]).unwrap_or(0.0);
+    let model =
+        http::pick_str(row, &["modelName", "model_name"]).unwrap_or_else(|| "模型调用".to_string());
+    let detail = row
+        .get("querys")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .collect::<Vec<_>>()
+                .join(" / ")
+        })
+        .filter(|s| !s.is_empty());
+    let id = http::pick_str(row, &["id"]).unwrap_or_else(|| format!("codearts-{page}-{index}"));
+    UsageItem {
+        id,
+        at,
+        time_text,
+        delta: -credit.abs(),
+        kind: "usage".into(),
+        title: model,
+        detail,
+        source: "official".into(),
+    }
+}
+
+/// 一条「获取明细」发放记录。
+fn parse_portal_grant(
+    benefit: &Value,
+    campaign: &str,
+    from: chrono::NaiveDate,
+    to: chrono::NaiveDate,
+) -> Option<UsageItem> {
+    let amount = http::pick_f64(benefit, &["claimedAmount", "claimed_amount"])?;
+    if amount <= 0.0 {
+        return None;
+    }
+    let raw_time = http::pick_str(benefit, &["claimedAt", "claimed_at"]).unwrap_or_default();
+    let at = parse_portal_time(&raw_time);
+    if let Some(ts) = at {
+        let day = chrono::Local
+            .timestamp_opt(ts, 0)
+            .single()
+            .map(|d| d.date_naive());
+        if day.is_some_and(|d| d < from || d > to) {
+            return None;
+        }
+    }
+    let benefit_text = http::pick_str(benefit, &["benefitText", "benefit_text"])
+        .unwrap_or_else(|| campaign.into());
+    let benefit_id = benefit
+        .get("benefitId")
+        .or_else(|| benefit.get("benefit_id"))
+        .and_then(|v| v.as_i64())
+        .map(|v| v.to_string())
+        .unwrap_or_default();
+    Some(UsageItem {
+        id: format!("benefit-{campaign}-{benefit_id}"),
+        at,
+        time_text: at
+            .map(format_portal_time)
+            .filter(|s| !s.is_empty())
+            .or_else(|| Some(raw_time).filter(|s| !s.is_empty())),
+        delta: amount.abs(),
+        detail: Some(campaign.to_string()).filter(|s| !s.is_empty() && s.as_str() != benefit_text),
+        kind: "grant".into(),
+        title: benefit_text,
+        source: "official".into(),
+    })
 }
 
 fn outcome(
@@ -1022,5 +1363,58 @@ mod tests {
 
         let header = String::from_utf8(base64_decode_url(parts[0]).unwrap()).unwrap();
         assert!(header.contains("\"typ\":\"dpop+jwt\""));
+    }
+
+    #[test]
+    fn portal_usage_row_maps_model_credit_and_query() {
+        let row = json!({
+            "id": "msg_23404a38d0022oD0F54yDFHNCf",
+            "lastTime": "2026-12-02T07:51:08.365",
+            "creditCost": 0.35,
+            "modelName": "glm-5.3-flash",
+            "clientType": "desktop",
+            "querys": ["今天天气怎么样"]
+        });
+        let item = parse_portal_usage_row(&row, 1, 0);
+        assert_eq!(item.id, "msg_23404a38d0022oD0F54yDFHNCf");
+        assert_eq!(item.delta, -0.35);
+        assert_eq!(item.kind, "usage");
+        assert_eq!(item.title, "glm-5.3-flash");
+        assert_eq!(item.detail.as_deref(), Some("今天天气怎么样"));
+        assert_eq!(item.source, "official");
+        // 门户给的是不带时区的本地时间，原样展示，不能偏移。
+        assert_eq!(item.time_text.as_deref(), Some("2026-12-02 07:51:08"));
+    }
+
+    #[test]
+    fn portal_grant_keeps_claim_time_and_filters_by_range() {
+        let benefit = json!({
+            "benefitId": 3020817,
+            "claimedAmount": 50.0,
+            "claimedAt": "2026-12-01T21:05:44.511Z",
+            "benefitText": "每日签到领50积分"
+        });
+        let from = chrono::NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
+        let to = chrono::NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+        let item = parse_portal_grant(&benefit, "每日签到领50积分", from, to).unwrap();
+        assert_eq!(item.id, "benefit-每日签到领50积分-3020817");
+        assert_eq!(item.delta, 50.0);
+        assert_eq!(item.kind, "grant");
+        assert!(item.at.is_some());
+        assert_eq!(item.title, "每日签到领50积分");
+
+        // 区间外没有这条发放记录。
+        let old = chrono::NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
+        let old_end = chrono::NaiveDate::from_ymd_opt(2020, 1, 31).unwrap();
+        assert!(parse_portal_grant(&benefit, "每日签到领50积分", old, old_end).is_none());
+    }
+
+    #[test]
+    fn portal_time_accepts_rfc3339_and_local_text() {
+        let z = parse_portal_time("2026-12-01T21:05:44.511Z").unwrap();
+        assert_eq!(z, 1796159144);
+        // 不带时区的文本按本机时区解释，回显应保持原来的墙上时间。
+        let local = parse_portal_time("2026-12-02T07:51:08.365").unwrap();
+        assert_eq!(format_portal_time(local), "2026-12-02 07:51:08");
     }
 }

@@ -4,7 +4,7 @@
 > `docs/SPEC.md`、`DECISIONS.md`。最后更新：2026-12-02，当前已发布版本 **v0.21.1**
 > （本轮 0.22.0 待收尾出包）。
 > 测试基线（报数必须带命令，判据是「0 failed / 0 skipped」）：
-> `cargo test --workspace` **246**（另 2 条 perf 探针 `#[ignore]`）/
+> `cargo test --workspace` **250**（另 2 条 perf 探针 `#[ignore]`）/
 > `apps/desktop/src-tauri` **25** / `apps/desktop/ui` `npm test` **233**；
 > `tsc --noEmit`、`vite build` 通过。
 
@@ -15,7 +15,8 @@
 
 - 本轮分组进行中：G1 删除手动令牌 + 统一本机导入提示（已验收，ced7eb5）；
   G2 新增「华为云码道」平台（已验收问题修复：POST 签名 Content-Type 重复导致 401，
-  领取 +50 实测通过）；G3 收尾时统一升版本、更新 CHANGELOG 与出包。
+  领取 +50 实测通过）；G3 华为签到 / 明细已实现并实测（明细需网页登录），
+  待验收；收尾时统一升版本、更新 CHANGELOG 与出包。
 - 0.21.1 已出包（Windows 便携 + 安装版，产物在 `dist/`），`main` 已推送，
   tag `v0.21.1` 指向发布提交。
 - 统计页 S1 数据口径 / S2 切换器交互 / S3 筛选与文案、统计页收尾 G1–G3 已在 0.21.0 收口。
@@ -25,6 +26,19 @@
 ---
 
 ## 一、已完成的事项
+
+### 0.22.0（本轮，待收尾发布）
+
+- **G1**：删除手动令牌导入入口，统一「本机导入」提示（`ced7eb5`，已验收）。
+- **G2**：新增「华为云码道」平台（`9f568de`）；IAM 签名领取 401 的根因是
+  `Content-Type` 重复，已修复并实测 +50（`17ae818`，已验收）。
+- **G3**：华为签到继续按活动状态判定；官方明细改走网页门户 BFF：
+  使用明细走 `GET /portal/promptcenter/v1/ops/credit/admin/usage`，
+  获取明细由 `credit/overview` + `credit/campaign/{id}` 组合。未网页登录时
+  `usage_ready=false`，仍退回本机签到记录。真实账号实测返回消耗 1 条、发放 2 条；
+  新增 3 项解析测试，全量基线 250。
+- 明细能力变化：华为 `usage=true`，前端沿用现有「登录网页读取官方明细」入口；
+  网页 `userId` 与 IAM `principal_id` 不同源，暂不做登错号强比对。
 
 ### 0.21.1（2026-12-01，PATCH）
 

@@ -57,6 +57,13 @@ fn config_for(vendor: Vendor) -> Option<WebLoginConfig> {
             domain_marker: "qoder.com.cn",
             name: "Qoder",
         }),
+        Vendor::HuaweiCodeArts => Some(WebLoginConfig {
+            // 直接打开「设置 → 用量」，登录后就是官方使用明细/获取明细。
+            login_url:
+                "https://codearts.huaweicloud.com/portal/settings/personal-usage?locale=zh-cn",
+            domain_marker: "huaweicloud.com",
+            name: "华为云码道",
+        }),
         _ => None,
     }
 }
@@ -194,10 +201,19 @@ fn start(app: AppHandle, account: Account, config: WebLoginConfig) -> Result<(),
             };
             let today = chrono::Local::now().date_naive();
             let from = today - chrono::Duration::days(6);
-            if let Err(Error::Auth(_)) = provider_for(vendor)
-                .usage_page(&account, &candidate, from, today, 1, 10)
-                .await
-            {
+            let valid = match vendor {
+                // 华为云码道：门户未登录会返回 804 字节跳转页，有内容才算登录成功。
+                Vendor::HuaweiCodeArts => {
+                    ph_providers::codearts::web_session_ok(&cookie).await
+                }
+                _ => !matches!(
+                    provider_for(vendor)
+                        .usage_page(&account, &candidate, from, today, 1, 10)
+                        .await,
+                    Err(Error::Auth(_))
+                ),
+            };
+            if !valid {
                 continue;
             }
 

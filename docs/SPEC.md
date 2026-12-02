@@ -143,12 +143,22 @@ VendorSnapshot     一次采样
 | 身份 | `GET https://sts.cn-north-4.myhuaweicloud.com/v5/caller-identity` | 同上 |
 | 浏览器授权 | `https://codearts.huaweicloud.com/portal/authorize` + 本地回调 | PKCE + DPoP |
 | 换令牌 / 续期 | `POST https://sts.cn-north-4.myhuaweicloud.com/v1/oauth2/tokens` | `DPoP`（ES256 JWT，私钥在登录态里） |
+| 使用明细 | `GET https://codearts.huaweicloud.com/portal/promptcenter/v1/ops/credit/admin/usage?startDate=&endDate=&type=msg&page=&size=` | 网页 Cookie |
+| 获取明细（活动分组） | `GET .../portal/promptcenter/v1/ops/credit/overview` | 网页 Cookie |
+| 获取明细（发放记录） | `GET .../portal/promptcenter/v1/ops/credit/campaign/{campaignId}?pageNum=&pageSize=` | 网页 Cookie |
 
 坑：凭据不是 Bearer，而是 IAM 临时凭据，必须逐请求签名；签名时 `host` 参与
 规范化头但不重复发送。签到是**活动制**，`type == "USER_LOGIN"` 的那条就是
 「每日签到领 50 积分」，按 `claimable` + `status` 判断，不按日期猜。
-官方没有「按时间段翻页读流水」的接口（只有按消息/会话查单次消耗），
-所以 `usage=false`，明细由本机签到记录兜底。
+
+官方明细只存在于网页门户 BFF（`/portal/promptcenter/...`），IAM 签名访问这些
+路径会 404。门户接口只认 Cookie，因此必须先在软件内完成一次网页登录：
+`usage_ready` 才为 true，否则引擎退回本机签到记录。使用明细的 `page` 从 0 开始，
+`lastTime` 是不带时区的本地时间（按本机时区解析）；消耗取 `creditCost`（正数，
+转成负数入账）。获取明细先 `overview` 拿活动分组（`claimCount > 0` 才有发放），
+再逐组取 `benefits`（`claimedAt` 为 UTC），按时间范围过滤后作为 `grant` 行。
+门户 `userId` 与 IAM `principal_id` 不是同一套 id，不能用于登错号比对；
+目前只校验网页会话有效。
 
 ---
 
@@ -213,7 +223,7 @@ VendorSnapshot     一次采样
 
 ## 六、验收状态（截至 v0.21.1）
 
-- [x] 当前基线：`cargo test --workspace` 246 项（另 2 条 perf 探针 `#[ignore]`）、
+- [x] 当前基线：`cargo test --workspace` 250 项（另 2 条 perf 探针 `#[ignore]`）、
       桌面端 25 项、前端 233 项全绿；`tsc --noEmit` 与 `vite build` 通过（2026-12-02 复跑确认）
 - [x] 前端 `tsc --noEmit` 零错误，`vite build` 成功
 - [x] 桌面端启动、数据目录可创建、CLI 全链路闭环
@@ -223,6 +233,8 @@ VendorSnapshot     一次采样
 - [x] 本机导入：WorkBuddy / Trae CN / Qoder CN / 华为云码道 四平台登录态解密与验证导入
 - [x] 华为云码道真实账号：IAM 签名请求、余额、每日签到状态、身份（`caller-identity`）
       与领取（+50 积分）均实测通过；续期优先重读本机登录态（2026-12-02）
+- [x] 华为云码道官方明细：网页登录后读取「使用明细」（按消息翻页）与「获取明细」
+      （活动分组 + 发放记录），真实账号实测返回 1 条消耗 / 2 条发放（2026-12-02）
 - [x] 发布版体积：最新 Windows 便携包约 5.8 MB（安装包 2.4 MB）；最近 Android 包约 9.3 MB
 - [x] 安卓出包，并在模拟器上验证安装与启动
 - [x] Redmi K80 Pro / Android 17 真机验证（targetSdk 36 后可连局域网）

@@ -41,9 +41,10 @@
 
 **调整**
 
-- WorkBuddy 浏览器授权改为打开 `www.workbuddy.cn/login/`（平台下发的是
-  `www.codebuddy.cn/login/`）：只换主机，路径与 `state` 原样保留；真不认这套
-  参数时把 `PREFER_WORKBUDDY_HOST` 改回 `false` 即可回退（D48）。
+- WorkBuddy 浏览器授权改为打开 `www.workbuddy.cn/login/` 的品牌登录页。平台下发的是
+  插件网关地址，浏览器会先 301 再 302 落到 `www.codebuddy.cn/login/`；现在直接构造
+  品牌站地址、原查询串（含 `state`）一字不改。形状不认识时仍用平台原链接；真出问题把
+  `PREFER_WORKBUDDY_HOST` 改回 `false` 即回退（D48）。
 
 ## [0.22.0] - 2026-12-02
 

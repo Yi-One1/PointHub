@@ -605,24 +605,26 @@ pub fn close_ball(_app: &tauri::AppHandle) {}
 
 /// 把系统的开机自启项对齐到设置。
 ///
-/// 三条规则都是踩出来的：
+/// 四条规则都是踩出来的：
 ///
-/// 1. **预览版（debug 构建）不碰系统项**。预览跑的是 `target\debug\pointhub.exe`，
-///    一旦把它写进 `HKCU\...\Run`，开机拉起的是调试版、而且不带 `--data-dir`
-///    （用另一套空数据），等于把真正安装版的入口顶掉——本机已经出现过这种值。
+/// 1. **预览版（debug 构建）只许关、不许开**。预览跑的是 `target\debug\pointhub.exe`，
+///    写进 `HKCU\...\Run` 后开机拉起的是调试版、而且不带 `--data-dir`（另一套空数据），
+///    等于把正式安装版的入口顶掉——本机实测已经出现过这种值。反过来，「关」只是删掉
+///    我们自己写的值，不会让系统多做任何事，所以预览版照做；不然在预览里关掉自启，
+///    机器上其实还在自启。
 /// 2. **要开就无条件重写一次**（`enable()` 只是覆盖写同名值，幂等）。只在
 ///    「现在是关的」时才写，会让「自启项指向旧路径」永远修不回来：换版本、
 ///    便携版换位置之后 `is_enabled()` 依然是 true，于是再也不会纠正。
 /// 3. 要关且当前是开的才去删，避免在注册表里刷无意义的操作。
 #[cfg(desktop)]
 pub fn apply_autostart(app: &tauri::AppHandle, wanted: bool) {
-    if cfg!(debug_assertions) {
-        eprintln!("预览版（debug 构建）不改系统的开机自启项：{wanted}");
-        return;
-    }
     use tauri_plugin_autostart::ManagerExt;
     let manager = app.autolaunch();
     if wanted {
+        if cfg!(debug_assertions) {
+            eprintln!("预览版（debug 构建）不写系统自启项：避免把调试路径塞进 Run 键");
+            return;
+        }
         let _ = manager.enable();
     } else if manager.is_enabled().unwrap_or(false) {
         let _ = manager.disable();
@@ -848,25 +850,31 @@ mod single_instance_tests {
 mod autostart_tests {
     const SRC: &str = include_str!("lib.rs");
 
-    /// 预览版绝不能写系统自启项。
+    /// 预览版绝不许「开」自启，但「关」要照做。
     ///
     /// 预览跑的是 `target\debug\pointhub.exe`，写进 Run 键之后开机拉起的是调试版、
     /// 而且不带 `--data-dir`（另一套空数据）。用户机器上真出现过
     /// `PointHub = ...\target\debug\pointhub.exe --autostart` 这种值。
+    /// 反过来，删掉自己写的值不会让系统多做任何事，所以关的时候不拦——
+    /// 否则在预览里关掉自启，机器上其实还在自启。
     #[test]
-    fn debug_build_never_touches_the_os_entry() {
+    fn debug_build_may_disable_but_never_enable() {
         let body = {
             let start = SRC.find("pub fn apply_autostart(").expect("apply_autostart 应存在");
             let end = SRC[start..].find("fn sync_autostart(").expect("后面应是 sync_autostart");
             &SRC[start..start + end]
         };
+        let wanted = body.find("if wanted {").expect("应区分开/关两条路径");
+        let guard = body
+            .find("cfg!(debug_assertions)")
+            .expect("必须区分预览版与正式版");
+        let enable = body.find("manager.enable()").expect("应有 enable");
+        let disable = body.find("manager.disable()").expect("应有 disable");
         assert!(
-            body.contains("cfg!(debug_assertions)"),
-            "必须区分预览版与正式版"
+            wanted < guard && guard < enable,
+            "debug 判断必须在「开」这条分支里、enable 之前"
         );
-        let guard = body.find("cfg!(debug_assertions)").unwrap();
-        let enable = body.find("manager.enable()").unwrap();
-        assert!(guard < enable, "debug 判断必须在写注册表之前");
+        assert!(disable > enable, "「关」不能被同一道 debug 闸门挡住");
     }
 
     /// 要开就无条件重写：只在「现在是关的」才写，会让指向旧路径的自启项永远修不回来。
@@ -882,7 +890,7 @@ mod autostart_tests {
             "不能再按 is_enabled() 短路，否则旧路径永远修不回来"
         );
         assert!(
-            body.contains("if wanted {\n        let _ = manager.enable();"),
+            body.contains("if wanted {") && body.contains("let _ = manager.enable();"),
             "wanted 为真时应直接 enable（幂等覆盖写）"
         );
     }

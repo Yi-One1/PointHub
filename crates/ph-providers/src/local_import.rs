@@ -153,7 +153,7 @@ fn workbuddy_v5_credential(path: &Path, allow_key_fetch: bool) -> Result<LocalCr
 fn workbuddy_legacy_credential(path: &Path) -> Result<LocalCredential> {
     let raw = std::fs::read_to_string(path).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => Error::NotFound(format!(
-            "没找到 WorkBuddy 客户端的登录态（{}）。请先登录 WorkBuddy 客户端，或改用手动令牌。",
+            "没找到 WorkBuddy 客户端的登录态（{}）。请先登录 WorkBuddy 客户端再试，或改用「浏览器授权」导入。",
             path.display()
         )),
         std::io::ErrorKind::PermissionDenied => {
@@ -164,7 +164,8 @@ fn workbuddy_legacy_credential(path: &Path) -> Result<LocalCredential> {
 
     let json: Value = serde_json::from_str(&raw).map_err(|_| {
         Error::Format(
-            "WorkBuddy 客户端登录态格式无法解析（客户端可能已升级），请改用手动令牌。".into(),
+            "WorkBuddy 客户端登录态格式无法解析（客户端可能已升级），请改用「浏览器授权」导入。"
+                .into(),
         )
     })?;
     let rt = json
@@ -180,7 +181,9 @@ fn workbuddy_legacy_credential(path: &Path) -> Result<LocalCredential> {
         })?;
 
     let payload = jwt_payload(rt).ok_or_else(|| {
-        Error::Format("WorkBuddy 客户端令牌格式不认识（不是 JWT），请改用手动令牌。".into())
+        Error::Format(
+            "WorkBuddy 客户端令牌格式不认识（不是 JWT），请改用「浏览器授权」导入。".into(),
+        )
     })?;
     let exp = payload.get("exp").and_then(Value::as_i64);
     if let Some(exp) = exp {
@@ -257,7 +260,7 @@ fn trae_credential(home: &Path) -> Result<LocalCredential> {
 
     Err(last_error.unwrap_or_else(|| {
         Error::NotFound(
-            "没找到 Trae CN 客户端的登录态。请先打开并登录 Trae CN，或改用手动令牌（需填设备 ID）。"
+            "没找到 Trae CN 客户端的登录态。请先打开并登录 Trae CN 再试，或改用「浏览器授权」导入。"
                 .into(),
         )
     }))
@@ -390,7 +393,7 @@ const QODER_LOCAL_STATE: &str = "Local State";
 fn qoder_credential(home: &Path) -> Result<LocalCredential> {
     let root = qoder_root(home).ok_or_else(|| {
         Error::NotFound(
-            "没找到 Qoder CN 客户端的登录态。请先打开并登录 Qoder CN，或改用手动令牌。".into(),
+            "没找到 Qoder CN 客户端的登录态。请先打开并登录 Qoder CN 再试，或改用「浏览器授权」导入。".into(),
         )
     })?;
 
@@ -880,13 +883,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// 导入失败的提示只能指向现存入口：本机导入（重试）或浏览器授权。
+    /// 「手动令牌」已按 D42 删除，任何提示再指向它都是死路。
+    fn assert_points_to_live_entry(msg: &str) {
+        assert!(msg.contains("浏览器授权"), "提示应指向现存入口：{msg}");
+        assert!(
+            !msg.contains("手动令牌"),
+            "「手动令牌」导入已删除（D42），提示不能再指向它：{msg}"
+        );
+    }
+
     #[test]
-    fn missing_file_points_to_manual_token() {
+    fn missing_legacy_file_points_to_browser_auth() {
         let home = temp_home("missing");
         // 直接测旧版路径的缺失提示；不要受本机真实 WorkBuddy 5.x 登录态影响。
         let legacy = home.join(".workbuddy").join("checkin-rt.json");
         let err = workbuddy_legacy_credential(&legacy).unwrap_err();
-        assert!(err.user_message().contains("手动令牌"));
+        assert_points_to_live_entry(&err.user_message());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn unparsable_legacy_file_points_to_browser_auth() {
+        let home = temp_home("unparsable");
+        std::fs::write(home.join(".workbuddy").join("checkin-rt.json"), "{not json").unwrap();
+        let err = import_in(Vendor::WorkBuddy, &home, false).unwrap_err();
+        assert_points_to_live_entry(&err.user_message());
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -896,6 +918,23 @@ mod tests {
         write_checkin(&home, "not-a-jwt");
         let err = import_in(Vendor::WorkBuddy, &home, false).unwrap_err();
         assert!(err.user_message().contains("JWT"));
+        assert_points_to_live_entry(&err.user_message());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn missing_trae_state_points_to_browser_auth() {
+        let home = temp_home("trae-missing");
+        let err = trae_credential(&home).unwrap_err();
+        assert_points_to_live_entry(&err.user_message());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn missing_qoder_state_points_to_browser_auth() {
+        let home = temp_home("qoder-missing");
+        let err = qoder_credential(&home).unwrap_err();
+        assert_points_to_live_entry(&err.user_message());
         let _ = std::fs::remove_dir_all(&home);
     }
 

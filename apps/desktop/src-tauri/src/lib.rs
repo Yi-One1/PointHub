@@ -48,6 +48,9 @@ pub struct AppState {
     pub sync_port: std::sync::atomic::AtomicU16,
     /// 运行中的局域网服务；未启动时为 None。
     pub lan: std::sync::Mutex<Option<Arc<lan::LanCtx>>>,
+    /// 启动补明细是否正在后台跑。`bootstrap` 会被界面反复调用（含事件触发的
+    /// 那次），没有这个闸门就会叠出一堆相同请求（D47）。
+    pub boot_refreshing: AtomicBool,
 }
 
 pub type SharedState = Arc<AppState>;
@@ -184,6 +187,7 @@ pub fn run() {
                 sync_enabled: AtomicBool::new(engine.settings().sync.enabled),
                 sync_port: std::sync::atomic::AtomicU16::new(engine.settings().sync.port),
                 lan: std::sync::Mutex::new(None),
+                boot_refreshing: AtomicBool::new(false),
                 client: match ph_client::Client::open(engine.data_dir()) {
                     Ok(c) => tokio::sync::Mutex::new(c),
                     Err(e) => {

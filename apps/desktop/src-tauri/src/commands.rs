@@ -490,30 +490,57 @@ const BOOTSTRAP_USAGE_TTL: i64 = 300;
 ///
 /// G4：总览「今日新增 / 今日消耗 / 本月领取」改用积分明细聚合，启动时必须先拉齐
 /// 今天的数据，否则看到的是昨晚的旧值。网络请求在锁外并发执行（D32）。
-async fn refresh_usage_on_bootstrap(state: &SharedState) {
+/// 启动时补一次本月官方明细，返回「真正写入了数据的账号数」。
+///
+/// 0 表示没有活要干（都在节流窗口内），调用方据此决定要不要再通知界面，
+/// 避免「补完 → 通知 → 界面重拉 → 又补一次」的空转。
+async fn refresh_usage_on_bootstrap(state: &SharedState) -> usize {
     let plans = {
         let engine = state.engine.lock().await;
         // 至少覆盖到本月 1 日，保证「本月领取」有完整的官方逐日数据。
         let days = chrono::Datelike::day(&chrono::Local::now().date_naive()) as i64;
         engine.plan_refresh_usage_all(days.max(1), BOOTSTRAP_USAGE_TTL)
     };
+    let mut applied = 0;
     for batch in plans.chunks(2) {
         let results = ph_engine::Engine::fetch_backfill_batch(batch).await;
         let mut engine = state.engine.lock().await;
         for result in results {
             engine.apply_backfill_account(result);
+            applied += 1;
         }
     }
+    applied
+}
+
+/// 启动补明细改成后台跑，不让界面等网络（D47）。
+///
+/// 同时只允许一个在跑：界面每次 `bootstrap` 都会调到这里，包括被
+/// `ph://changed` 触发的那次；没有闸门就会叠一堆相同的请求。
+fn kick_usage_refresh(app: AppHandle, state: SharedState) {
+    if state.boot_refreshing.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        let applied = refresh_usage_on_bootstrap(&state).await;
+        state.boot_refreshing.store(false, Ordering::SeqCst);
+        // 没有新数据就不通知：通知会让界面再 bootstrap 一次，形成空转。
+        if applied > 0 {
+            let _ = app.emit("ph://changed", ());
+            let _ = app.emit("ph://usage-refreshed", ());
+        }
+    });
 }
 
 #[tauri::command]
-pub async fn bootstrap(state: State<'_, SharedState>) -> Result<StateView, String> {
+pub async fn bootstrap(app: AppHandle, state: State<'_, SharedState>) -> Result<StateView, String> {
     let settings = {
         let engine = state.engine.lock().await;
         engine.settings().clone()
     };
     if settings.mode == AppMode::Local {
-        refresh_usage_on_bootstrap(state.inner()).await;
+        // 先把本地已有的数据还给界面，官方明细在后台补（D47）。
+        kick_usage_refresh(app, state.inner().clone());
     }
     let local = {
         let engine = state.engine.lock().await;
@@ -2343,5 +2370,60 @@ mod schedule_text_tests {
     fn ignores_leading_numbers() {
         // 「0~5 分钟」里的数字比时刻更早出现时，不能错拿它当时刻。
         assert_eq!(hhmm_from_text("0~5 分钟，每天 07:30"), "07:30");
+    }
+}
+
+#[cfg(test)]
+mod bootstrap_tests {
+    use super::*;
+    use crate::AppState;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+
+    const SRC: &str = include_str!("commands.rs");
+
+    /// 接线断言：`bootstrap` 里不能再出现「等明细跑完」的调用。
+    ///
+    /// 之前这里是 `refresh_usage_on_bootstrap(state.inner()).await`，界面必须等
+    /// 网络回来才拿到 `view`，启动就卡在「正在读取账号数据…」。这类回退靠单测
+    /// 抓不到（它不改变任何函数签名），只能盯调用点。
+    #[test]
+    fn bootstrap_never_waits_for_usage_network() {
+        let start = SRC
+            .find("pub async fn bootstrap(")
+            .expect("bootstrap 应存在");
+        let end = SRC[start..]
+            .find("pub async fn refresh_all(")
+            .expect("bootstrap 后面应是 refresh_all")
+            + start;
+        let body = &SRC[start..end];
+        assert!(
+            body.contains("kick_usage_refresh("),
+            "启动补明细必须丢到后台：{}",
+            body
+        );
+        assert!(
+            !body.contains("refresh_usage_on_bootstrap"),
+            "bootstrap 里不能再直接调用（更不能再 await）补明细"
+        );
+    }
+
+    /// 空转会放大成无限刷新：补完 → 通知 → 界面 bootstrap → 再补。
+    /// 所以「有活才通知」这条必须写在代码里。
+    #[test]
+    fn usage_refresh_only_announces_when_it_applied_something() {
+        let start = SRC
+            .find("fn kick_usage_refresh(")
+            .expect("kick_usage_refresh 应存在");
+        let end = SRC[start..]
+            .find("#[tauri::command]")
+            .expect("kick 后面应是 bootstrap")
+            + start;
+        let body = &SRC[start..end];
+        assert!(
+            body.contains("if applied > 0"),
+            "没有新数据时不能发 ph://changed，否则界面会再 bootstrap 一次"
+        );
+        assert!(body.contains("swap(true"), "必须用单飞闸门挡住并发补明细");
     }
 }

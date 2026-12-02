@@ -4467,6 +4467,31 @@ mod tests {
         )
     }
 
+    /// 启动补明细的「没活干」判据：没有账号、或账号缺网页登录态时，
+    /// `plan_refresh_usage_all` 必须返回空。界面据此决定不通知（否则
+    /// 补完 → 通知 → 重新 bootstrap → 再补，会变成空转）。
+    #[test]
+    fn usage_backfill_plans_nothing_when_there_is_no_work() {
+        let dir = tmpdir("boot-plan");
+        let mut e = Engine::open(Some(dir.clone())).unwrap();
+        assert!(
+            e.plan_refresh_usage_all(30, 300).is_empty(),
+            "没有账号时不该规划任何补拉"
+        );
+        let cred = Credential {
+            access_key: Some("ak".into()),
+            secret_key: Some("sk".into()),
+            security_token: Some("st".into()),
+            ..Default::default()
+        };
+        e.add_account(Vendor::HuaweiCodeArts, "华为", cred).unwrap();
+        assert!(
+            e.plan_refresh_usage_all(30, 300).is_empty(),
+            "没有网页登录态时不该规划补拉（华为官方明细只认 Cookie）"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn payload_never_carries_credentials() {
         let dir = tmpdir("nocred");

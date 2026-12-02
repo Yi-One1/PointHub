@@ -123,14 +123,22 @@ test("三项 KPI 来自后端积分明细聚合，不在前端自行累加", () 
   );
 });
 
-test("G4：bootstrap 先并发补拉官方明细，再构建视图", () => {
+test("G4/D47：bootstrap 只读本地数据，官方明细丢到后台补", () => {
   assert.match(COMMANDS, /const BOOTSTRAP_USAGE_TTL: i64 = 300;/);
   assert.match(COMMANDS, /engine\.plan_refresh_usage_all\(/);
   assert.match(COMMANDS, /Engine::fetch_backfill_batch\(batch\)/);
-  // 补拉必须发生在构建视图之前，KPI 才能拿到当天官方数据。
-  const refreshAt = COMMANDS.indexOf("refresh_usage_on_bootstrap(state.inner()).await");
-  const buildAt = COMMANDS.indexOf("let local = {", refreshAt);
-  assert.ok(refreshAt > 0 && buildAt > refreshAt, "bootstrap 应先补拉明细再构建视图");
+  const start = COMMANDS.indexOf("pub async fn bootstrap(");
+  const end = COMMANDS.indexOf("pub async fn refresh_all(", start);
+  const body = COMMANDS.slice(start, end);
+  // 启动路径里不能再等补拉：界面必须立刻拿到本地数据（D47）。
+  assert.ok(
+    !body.includes("refresh_usage_on_bootstrap"),
+    "bootstrap 里不能再直接 await 补拉明细",
+  );
+  assert.match(body, /kick_usage_refresh\(/, "补拉应丢到后台任务");
+  // 后台补完要通知，否则 KPI 永远停在旧值。
+  assert.match(COMMANDS, /app\.emit\("ph:\/\/changed", \(\)\)/);
+  assert.match(COMMANDS, /app\.emit\("ph:\/\/usage-refreshed", \(\)\)/);
 });
 
 test("最近活动：卡片只留 4 条，「更多」弹窗复用同一行", () => {

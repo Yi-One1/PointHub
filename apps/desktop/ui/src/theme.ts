@@ -16,6 +16,14 @@ export function useTheme(mode: ThemeMode | undefined) {
       document.documentElement.dataset.theme = dark ? "dark" : "light";
     };
     apply();
+    // 给下一帧用：`public/boot-theme.js` 在 React 挂载前读这个键，
+    // 否则深色主题会先闪一帧浅色底（CSP 不允许内联脚本，只能走外部文件）。
+    try {
+      if (m === "system") localStorage.removeItem("ph.theme");
+      else localStorage.setItem("ph.theme", m);
+    } catch {
+      /* 存不了就交给媒体查询兜底 */
+    }
     if (m === "system") {
       mq.addEventListener("change", apply);
       return () => mq.removeEventListener("change", apply);

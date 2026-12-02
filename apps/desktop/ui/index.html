@@ -12,6 +12,27 @@
     <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0b111c" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" media="(prefers-color-scheme: light)" />
     <link rel="icon" type="image/svg+xml" href="/favicon-dark.svg" media="(prefers-color-scheme: dark)" />
+    <!--
+      首帧底色：WebView 在 React 挂载前会先铺一层默认白底，深色主题下就是一道白闪。
+      先由 boot-theme.js 按用户设置定 data-theme，读不到时用媒体查询兜底。
+    -->
+    <style>
+      html {
+        background: #f5f6f8;
+      }
+      @media (prefers-color-scheme: dark) {
+        html {
+          background: #0b111c;
+        }
+      }
+      html[data-theme="light"] {
+        background: #f5f6f8;
+      }
+      html[data-theme="dark"] {
+        background: #0b111c;
+      }
+    </style>
+    <script src="/boot-theme.js"></script>
     <title>积分枢纽 PointHub</title>
   </head>
   <body>

@@ -112,8 +112,43 @@ function moveItem<T>(list: T[], idOf: (x: T) => string, fromId: string, overId: 
 
 type Tab = "overview" | "accounts" | "trends" | "usage";
 
+/** 上一屏的缓存键。只用于「首帧直接画出来」，拿到新数据后立即被覆盖。 */
+const LAST_VIEW_KEY = "ph.last-view";
+/** 缓存结构版本：StateView 改结构时必须 +1，否则升级后会拿旧结构去渲染。 */
+const VIEW_CACHE_VERSION = 1;
+
+/**
+ * 读取上一屏状态，用于首帧。
+ *
+ * 为什么要有它：`bootstrap` 虽然是本地读（D47），仍然是一次 IPC 往返，React
+ * 第一帧必然是 `view === null`，于是「正在读取账号数据…」会闪一下。用户看到的
+ * 就是「打开软件先闪一个加载页」。
+ *
+ * 只做结构校验 + 缓存版本校验：升级后字段可能变，宁可回到 boot 也不要画出半截界面。
+ * 缓存永远只是**过渡帧**，`bootstrap` 回来就被替换，不会当作最终数据源。
+ */
+function readCachedView(): StateView | null {
+  try {
+    const raw = localStorage.getItem(LAST_VIEW_KEY);
+    if (!raw) return null;
+    const cached = JSON.parse(raw) as { v?: number; view?: StateView };
+    if (cached?.v !== VIEW_CACHE_VERSION) return null;
+    const v = cached.view;
+    const ok =
+      !!v &&
+      typeof v.version === "string" &&
+      Array.isArray(v.accounts) &&
+      Array.isArray(v.platforms) &&
+      !!v.settings &&
+      !!v.aggregate;
+    return ok ? v : null;
+  } catch {
+    return null;
+  }
+}
+
 export default function App() {
-  const [view, setView] = useState<StateView | null>(null);
+  const [view, setView] = useState<StateView | null>(() => readCachedView());
   const [tab, setTab] = useState<Tab>("overview");
   // 进入统计页时的初始平台；null = 全部平台。三级作用域（平台 → 账号）由统计页
   // 自己维护，这里只负责「从哪进来就先看哪个平台」，并在它变化时同步回来。
@@ -139,13 +174,26 @@ export default function App() {
     setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 4200);
   }, []);
 
-  // 首屏：拉一次状态
+  // 首屏：拉一次状态。拿到就覆盖缓存帧。
   useEffect(() => {
     api
       .bootstrap()
       .then(setView)
       .catch((e) => notify(`初始化失败：${e}`, "warn"));
   }, [notify]);
+
+  // 每次视图变化都刷新首帧缓存。写入失败无所谓——它只是加速下一帧。
+  useEffect(() => {
+    if (!view) return;
+    try {
+      localStorage.setItem(
+        LAST_VIEW_KEY,
+        JSON.stringify({ v: VIEW_CACHE_VERSION, view }),
+      );
+    } catch {
+      /* 缓存只是加速首帧，写不进去不影响功能 */
+    }
+  }, [view]);
 
   /** 检查更新；silent=true 时失败不打扰（启动自动检查用）。 */
   const checkUpdate = useCallback(

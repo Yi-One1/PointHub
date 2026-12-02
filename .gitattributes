@@ -1,3 +1,13 @@
+# 默认：文本文件一律以 LF 检出。
+#
+# 不写这条时，检出行为由各人的 core.autocrlf 决定：GitHub 的 windows-latest
+# runner 是 true，源码会被转成 CRLF，而前端测试里有三处按 "\n" 断行
+# （账号页副标题、LocalImportSteps、onOpenCheckinSettings 的接线断言），
+# 于是本地（LF）全绿、CI 红——0.21.0 到 0.22.1 每次推送都是这三条。
+# 与其在每条断言里兼容两种换行，不如把仓库的换行符钉死。
+* text=auto eol=lf
+
+# 下面两条覆盖上面的默认值（gitattributes 后匹配的规则优先）。
 # .bat 必须是 CRLF：cmd.exe 不认纯 LF，会把一行拆成几条命令（实测会把
 # `echo ... >nul` 拆成 `echo` / `>nul` 两条，报「系统找不到指定的路径」）。
 # .ps1 保持 CRLF 也便于在记事本里看。

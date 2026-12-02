@@ -203,6 +203,8 @@ export interface UsagePage {
   /** 所选时间范围内的获得合计（正数，只含官方发放） */
   gained: number;
   note: string | null;
+  /** 是否存了网页登录态（旧版本登录的账号有时间缺省但 Cookie 仍在） */
+  has_web_cookie?: boolean;
   /** 网页登录时间（epoch 秒）；没有网页登录态时为 null */
   web_login_at?: number | null;
   /** 最近一次成功读到官方明细的时间（epoch 秒） */

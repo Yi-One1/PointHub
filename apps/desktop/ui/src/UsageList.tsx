@@ -10,7 +10,7 @@ import { api } from "./api";
 import { credits } from "./format";
 import { PointsIcon } from "./PointsIcon";
 import type { UsageItem, UsagePage } from "./types";
-import { webSessionHint } from "./webSession";
+import { loginRowText, webSessionHint } from "./webSession";
 
 export type UsagePreset = "today" | "7" | "30" | "custom";
 
@@ -402,6 +402,7 @@ export function UsageLoginHint({
   note,
   webLoginAt,
   webLastOkAt,
+  hasWebCookie,
   onReload,
 }: {
   accountId: string;
@@ -417,6 +418,8 @@ export function UsageLoginHint({
   /** 网页登录时间与最近一次成功读取时间（epoch 秒），用于「可能已过期」提示 */
   webLoginAt?: number | null;
   webLastOkAt?: number | null;
+  /** 存了网页 Cookie 但没有登录时间（旧版本登录） */
+  hasWebCookie?: boolean;
   onReload: () => void;
 }) {
   const [busy, setBusy] = useState(false);
@@ -452,10 +455,17 @@ export function UsageLoginHint({
     };
   }, [accountId]);
 
-  const session = webSessionHint(webLoginAt, webLastOkAt, Math.floor(Date.now() / 1000));
-  // 正常拿到数据时不再多挂一行说明；只有「需要用户注意」或「本来就没数据」时才提。
-  const showSession = session !== null && (session.tone === "warn" || !official);
-  if (!shouldShowUsageLogin(official, vendor, identityMismatch, dailyAggregate) && !showSession) {
+  const session = webSessionHint(
+    webLoginAt,
+    webLastOkAt,
+    Math.floor(Date.now() / 1000),
+    Boolean(hasWebCookie),
+  );
+  const needButton = shouldShowUsageLogin(official, vendor, identityMismatch, dailyAggregate);
+  const row = loginRowText({ note, session, needButton, dailyAggregate, busy, message });
+  // 有登录时间就必须摆出来：这是「现在这份数据是谁、什么时候读到的」的唯一交代。
+  // 只有既不需要按钮、又没话可说时，整行才不占位。
+  if (!needButton && !row) {
     return null;
   }
 
@@ -476,21 +486,13 @@ export function UsageLoginHint({
 
   return (
     <div className="usage-login">
-      <button className="btn" onClick={start} disabled={busy} title="打开官网登录">
-        {busy ? "等待网页登录…" : label}
-      </button>
-      {note ? (
-        <span className="usage-login-note">{note}</span>
-      ) : showSession ? (
-        <span className={session.tone === "warn" ? "usage-login-note" : "usage-login-msg"}>
-          {session.text}
-        </span>
-      ) : dailyAggregate ? (
-        <span className="usage-login-msg">
-          当前为官方每日合计；登录网页后可查看按对话明细
-        </span>
-      ) : (
-        message && <span className="usage-login-msg">{message}</span>
+      {needButton && (
+        <button className="btn" onClick={start} disabled={busy} title="打开官网登录">
+          {busy ? "等待网页登录…" : label}
+        </button>
+      )}
+      {row && (
+        <span className={row.warn ? "usage-login-note" : "usage-login-msg"}>{row.text}</span>
       )}
     </div>
   );

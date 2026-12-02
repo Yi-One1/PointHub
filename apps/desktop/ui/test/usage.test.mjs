@@ -18,6 +18,8 @@ const UI_DIR = path.resolve(HERE, "..");
 const ROOT = path.resolve(UI_DIR, "..", "..", "..");
 const read = (...p) => readFileSync(path.join(...p), "utf8");
 
+import { loginRowText } from "../src/webSession.ts";
+
 const APP = read(UI_DIR, "src", "App.tsx");
 const TYPES = read(UI_DIR, "src", "types.ts");
 const API = read(UI_DIR, "src", "api.ts");
@@ -348,7 +350,16 @@ test("G3 Qoder：导入即看每日合计，网页登录后按对话", () => {
   // 前端：Qoder 也显示登录入口，按钮文案区分「查看对话明细」
   assert.ok(USAGE_LIST.includes("supportsWebLogin"));
   assert.ok(USAGE_LIST.includes('vendor === "qoder-cn"'));
-  assert.ok(USAGE_LIST.includes("当前为官方每日合计；登录网页后可查看按对话明细"));
+  // 这句文案在 v2 搬进了 loginRowText：直接跑那条规则，比 grep 文案更硬。
+  assert.equal(
+    loginRowText({
+      session: null,
+      needButton: true,
+      dailyAggregate: true,
+      busy: false,
+    })?.text,
+    "当前为官方每日合计；登录网页后可查看按对话明细",
+  );
   assert.ok(USAGE_SCREEN.includes("daily_aggregate"));
   assert.ok(USAGE_MODAL.includes("daily_aggregate"));
   // 网页登录窗口支持 Qoder 并保存 CSRF

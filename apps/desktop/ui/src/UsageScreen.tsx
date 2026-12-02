@@ -237,6 +237,7 @@ export function UsageScreen({
               dailyAggregate={data?.daily_aggregate ?? false}
               note={showLogin ? data?.note : null}
               webLoginAt={data?.web_login_at ?? null}
+              hasWebCookie={data?.has_web_cookie ?? false}
               webLastOkAt={data?.web_last_ok_at ?? null}
               onReload={reload}
             />

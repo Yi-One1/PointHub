@@ -1726,6 +1726,9 @@ impl Engine {
         let end = (start + plan.page_size as usize).min(total);
         // 网页会话的两个时间点：什么时候登录的、最近一次成功读到官方明细是什么时候。
         // 前者在凭据里，后者在每日汇总缓存里（不额外写盘）。
+        // `has_web_cookie` 与 `web_login_at` 分开：旧版本只存了 Cookie 没存时间，
+        // 这种情况要如实告诉用户「时间没记下来」，不能当成没登录过。
+        let has_web_cookie = plan.stored.cookie.is_some();
         let web_login_at = plan.stored.web_login_at;
         let web_last_ok_at = self
             .store
@@ -1744,6 +1747,7 @@ impl Engine {
             note,
             // 本次用每日汇总补过获得：说明行缓存不完整，让界面后台再拉一次。
             stale: stale || filled_gains,
+            has_web_cookie,
             web_login_at,
             web_last_ok_at,
         })
@@ -1977,6 +1981,7 @@ impl Engine {
             gained,
             note,
             stale: stale || filled_gains,
+            has_web_cookie: stored.cookie.is_some(),
             web_login_at: stored.web_login_at,
             web_last_ok_at,
         })
@@ -5796,6 +5801,61 @@ mod tests {
         let stored = e.vault.get(&acc.id).unwrap().clone();
         let at = stored.web_login_at.expect("登录时间必须落盘");
         assert!(at >= before && at <= chrono::Local::now().timestamp());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn usage_page_reports_whether_a_web_session_exists() {
+        // 界面要区分两件事：「没登录过」和「登录过但旧版本没记时间」。
+        // 后者 Cookie 还在、明细也读得到，必须照实说明，不能装作没有登录态
+        // （v1 只在异常时才显示，正常拉到数据反而一行都没有——D49 返工）。
+        let dir = tmpdir("web-cookie-flag");
+        let mut e = Engine::open(Some(dir.clone())).unwrap();
+        let mut cred = Credential::from_refresh_token("tok-web-cookie-flag");
+        cred.cookie = Some("session=abc".into());
+        let acc = e
+            .add_account(Vendor::TraeCn, "Trae", cred.clone())
+            .unwrap();
+        let day = chrono::Local::now().date_naive();
+        let now = chrono::Local::now().timestamp();
+
+        let plan = |stored: Credential| UsageDetailPlan {
+            account: acc.clone(),
+            stored,
+            from: day,
+            to: day,
+            key: format!("{}|{}|{}", acc.id, day, day),
+            page: 1,
+            page_size: 10,
+            official: true,
+            cached: Some((now, Vec::new(), false)),
+            previous: None,
+            need_web_identity: false,
+            now,
+        };
+        let fetched = || UsageDetailFetched {
+            cred: Credential::from_refresh_token("tok-web-cookie-flag"),
+            identity: None,
+            rows: None,
+            error: None,
+            note: None,
+            auth_failed: false,
+            grants_ready: false,
+            grants_ok: false,
+        };
+
+        // 旧凭据：只有 Cookie，没有登录时间
+        let page = e.apply_usage_detail(plan(cred.clone()), fetched()).unwrap();
+        assert!(page.has_web_cookie, "存了 Cookie 就要告诉界面");
+        assert_eq!(page.web_login_at, None, "不知道登录时间时不能编一个");
+
+        // 重新登录一次：时间落进凭据，页面原样带出去
+        e.set_web_cookie(&acc.id, "session=def".into(), None, None, None)
+            .unwrap();
+        let stored = e.vault.get(&acc.id).unwrap().clone();
+        let page = e.apply_usage_detail(plan(stored), fetched()).unwrap();
+        assert!(page.has_web_cookie);
+        assert!(page.web_login_at.is_some(), "重新登录后必须带上登录时间");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

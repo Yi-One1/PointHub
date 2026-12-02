@@ -1005,6 +1005,7 @@ fn parse_usage_page(body: &Value, page: u32, page_size: u32) -> Result<UsagePage
         note: None,
         stale: false,
         // 网页会话时间点由引擎合并时填（这里只是中间结果）。
+        has_web_cookie: false,
         web_login_at: None,
         web_last_ok_at: None,
     })

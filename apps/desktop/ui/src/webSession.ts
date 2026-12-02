@@ -29,21 +29,47 @@ export function sessionStamp(ts: number): string {
 }
 
 /**
- * 生成一句话说明；没有网页登录态（`loginAt` 为空）时返回 null，交给其它提示。
+ * 生成一句话说明；没有网页登录态（`loginAt` 为空且 `hasCookie` 为假）时返回 null，
+ * 交给其它提示。
  *
- * 两个时间都是 epoch **秒**。
+ * 三个时间参数里，前两个是 epoch **秒**。
+ *
+ * `hasCookie` 只在一种情况下有用：0.22.1 之前登录过的账号存了 Cookie、没存登录
+ * 时间。那时不能当作「没登录」——会话可能还有效、官方明细也读得到——只能如实说明
+ * 「时间没记下来」，否则用户会以为提示坏了。
  */
 export function webSessionHint(
   loginAt: number | null | undefined,
   lastOkAt: number | null | undefined,
   now: number,
+  hasCookie = false,
 ): WebSessionHint | null {
-  if (!loginAt) return null;
   // 两个时间都是「秒」，阈值也必须按秒算（写成毫秒会永远不触发）。
   const staleSecs = WEB_SESSION_STALE_HOURS * 3600;
-  const login = sessionStamp(loginAt);
   // 早于本次登录的成功读取属于上一次会话，不能拿来证明这次还有效。
-  const ok = lastOkAt && lastOkAt >= loginAt ? lastOkAt : null;
+  const ok = lastOkAt && (!loginAt || lastOkAt >= loginAt) ? lastOkAt : null;
+
+  if (!loginAt) {
+    if (!hasCookie) return null;
+    if (!ok) {
+      return {
+        tone: "warn",
+        text: "网页登录时间未记录（旧版本登录），之后还没有成功读到官方明细，登录态可能已过期",
+      };
+    }
+    if (now - ok > staleSecs) {
+      return {
+        tone: "warn",
+        text: `网页登录时间未记录（旧版本登录），最近一次成功读取是 ${sessionStamp(ok)}（超过 ${WEB_SESSION_STALE_HOURS} 小时），可能已过期`,
+      };
+    }
+    return {
+      tone: "ok",
+      text: `网页登录时间未记录（旧版本登录）· 最近读取 ${sessionStamp(ok)}`,
+    };
+  }
+
+  const login = sessionStamp(loginAt);
   if (!ok) {
     return {
       tone: "warn",
@@ -57,4 +83,46 @@ export function webSessionHint(
     };
   }
   return { tone: "ok", text: `网页登录于 ${login} · 最近读取 ${sessionStamp(ok)}` };
+}
+
+/** 明细页登录行要显示什么。抽成纯函数只为一件事：这一行的取舍能被直接断言。 */
+export interface LoginRowInput {
+  /** 失败原因（身份不一致、接口报错），优先级最高 */
+  note?: string | null;
+  session: WebSessionHint | null;
+  /** 这一行是否有「网页登录 / 重新登录」按钮 */
+  needButton: boolean;
+  /** 只有官方每日合计，没有按对话明细 */
+  dailyAggregate: boolean;
+  /** 登录窗口正在等待用户操作 */
+  busy: boolean;
+  /** 登录过程中的即时消息（打开窗口、成功、失败） */
+  message?: string | null;
+}
+
+export interface LoginRowText {
+  text: string;
+  /** true 用警示色，false 用灰色说明色 */
+  warn: boolean;
+}
+
+/**
+ * 一行只留一条信息，取舍顺序：
+ * 失败原因 > 登录进行中 > 过期提醒 > 每日合计说明 > 登录时间 > 结果消息。
+ *
+ * 「登录时间」排在每日合计之后，是因为 Qoder 这类账号更需要先解释「为什么看不到
+ * 对话明细」。但**只要没有更高优先级的信息，登录时间就必须显示**——这是 v1 的 bug：
+ * 当时只在「没数据」或「可能过期」时才显示，正常拿到数据反而什么都不说。
+ */
+export function loginRowText(input: LoginRowInput): LoginRowText | null {
+  const { note, session, needButton, dailyAggregate, busy, message } = input;
+  if (note) return { text: note, warn: true };
+  if (busy && message) return { text: message, warn: false };
+  if (session?.tone === "warn") return { text: session.text, warn: true };
+  if (dailyAggregate && needButton) {
+    return { text: "当前为官方每日合计；登录网页后可查看按对话明细", warn: false };
+  }
+  if (session) return { text: session.text, warn: false };
+  if (message) return { text: message, warn: false };
+  return null;
 }

@@ -4,7 +4,7 @@
 > `docs/SPEC.md`、`DECISIONS.md`。最后更新：2026-12-02，当前已发布版本 **v0.21.1**
 > （本轮 0.22.0 待收尾出包）。
 > 测试基线（报数必须带命令，判据是「0 failed / 0 skipped」）：
-> `cargo test --workspace` **250**（另 2 条 perf 探针 `#[ignore]`）/
+> `cargo test --workspace` **251**（另 2 条 perf 探针 `#[ignore]`）/
 > `apps/desktop/src-tauri` **25** / `apps/desktop/ui` `npm test` **233**；
 > `tsc --noEmit`、`vite build` 通过。
 
@@ -35,10 +35,12 @@
 - **G3**：华为签到继续按活动状态判定；官方明细改走网页门户 BFF：
   使用明细走 `GET /portal/promptcenter/v1/ops/credit/admin/usage`，
   获取明细由 `credit/overview` + `credit/campaign/{id}` 组合。未网页登录时
-  `usage_ready=false`，仍退回本机签到记录。真实账号实测返回消耗 1 条、发放 2 条；
-  新增 3 项解析测试，全量基线 250。
-- 明细能力变化：华为 `usage=true`，前端沿用现有「登录网页读取官方明细」入口；
-  网页 `userId` 与 IAM `principal_id` 不同源，暂不做登错号强比对。
+  `usage_ready=false`，仍退回本机签到记录。真实账号实测返回消耗 1 条、发放 2 条。
+- **G3 验收修复**：网页登录后通过 `/portal/rest/me` 读取 `userId` / `name`，与导入账号
+  `platform_uid` 强比对；旧登录态在首次加载明细时自动补全身份并提示登错号。
+  实测预览环境里 Yi-One 账号保存的是 Yi-One2 的 Cookie，修复后会显示不一致并提供
+  「重新登录」。新增 1 项身份解析测试，全量基线 251。
+- 明细能力变化：华为 `usage=true`，前端沿用现有「登录网页读取官方明细」入口。
 
 ### 0.21.1（2026-12-01，PATCH）
 

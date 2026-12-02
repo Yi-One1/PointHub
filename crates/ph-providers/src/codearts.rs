@@ -1069,6 +1069,51 @@ const PORTAL_USAGE_URL: &str =
 const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 
+/// 网页登录账号的身份（门户口径）。
+pub struct WebUser {
+    pub name: Option<String>,
+    pub uid: Option<String>,
+}
+
+/// 读取门户 `/rest/me`，返回网页账号昵称与唯一 id。
+///
+/// 门户的 `userId` 与本机导入时保存的 `platform_uid` 是同一套 id，
+/// 可用于判断网页登录的是不是当前导入的账号。
+pub async fn web_user_info(cookie: &str) -> Result<Option<WebUser>> {
+    let cookie = cookie.trim();
+    if cookie.is_empty() {
+        return Ok(None);
+    }
+    let client = http::build_client(Some(BROWSER_UA))?;
+    let resp = client
+        .get(format!("{PORTAL_BASE}/rest/me"))
+        .header("Cookie", cookie)
+        .header("User-Agent", BROWSER_UA)
+        .header("x-requested-with", "XMLHttpRequest")
+        .header("language", "zh-cn")
+        .header("x-language", "zh-cn")
+        .send()
+        .await
+        .map_err(map_reqwest)?;
+    if !resp.status().is_success() {
+        return Ok(None);
+    }
+    let value: Value = resp
+        .json()
+        .await
+        .map_err(|e| Error::Upstream(format!("解析华为云码道网页身份失败：{e}")))?;
+    Ok(parse_web_user(&value))
+}
+
+fn parse_web_user(value: &Value) -> Option<WebUser> {
+    let uid = http::pick_str(value, &["userId", "id"])?;
+    let name = http::pick_str(value, &["name", "userName"]);
+    Some(WebUser {
+        name,
+        uid: Some(uid),
+    })
+}
+
 /// 网页会话是否有效：门户页面未登录会返回 804 字节的跳转脚本，登录后才是 SPA。
 pub async fn web_session_ok(cookie: &str) -> bool {
     let Ok(client) = http::build_client(Some(BROWSER_UA)) else {
@@ -1416,5 +1461,22 @@ mod tests {
         // 不带时区的文本按本机时区解释，回显应保持原来的墙上时间。
         let local = parse_portal_time("2026-12-02T07:51:08.365").unwrap();
         assert_eq!(format_portal_time(local), "2026-12-02 07:51:08");
+    }
+
+    #[test]
+    fn parse_web_user_reads_portal_identity() {
+        let value = json!({
+            "id": "01a233eac17b7e3c83aa380ac7a536ca",
+            "userId": "01a233eac17b7e3c83aa380ac7a536ca",
+            "name": "Yi-One2",
+            "userName": "Yi-One2"
+        });
+        let user = parse_web_user(&value).unwrap();
+        assert_eq!(
+            user.uid.as_deref(),
+            Some("01a233eac17b7e3c83aa380ac7a536ca")
+        );
+        assert_eq!(user.name.as_deref(), Some("Yi-One2"));
+        assert!(parse_web_user(&json!({ "roles": [] })).is_none());
     }
 }

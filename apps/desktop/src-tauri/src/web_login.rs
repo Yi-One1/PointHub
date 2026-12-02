@@ -232,6 +232,12 @@ fn start(app: AppHandle, account: Account, config: WebLoginConfig) -> Result<(),
                     Ok(Some(u)) => (u.name, u.uid),
                     _ => (None, None),
                 },
+                Vendor::HuaweiCodeArts => {
+                    match ph_providers::codearts::web_user_info(&cookie).await {
+                        Ok(Some(u)) => (u.name, u.uid),
+                        _ => (None, None),
+                    }
+                }
                 _ => (None, None),
             };
             let shown_name = web_name.clone();

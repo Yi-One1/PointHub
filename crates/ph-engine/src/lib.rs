@@ -311,7 +311,8 @@ fn uid_tail(uid: &str) -> String {
 }
 
 fn web_identity_note(cred: &Credential, nickname: Option<&str>) -> Option<String> {
-    // 唯一依据：网页 GetUserInfo 的 UserID 与导入账号的 platform_uid。
+    // 唯一依据：网页身份接口的 UserID 与导入账号的 platform_uid
+    // （Trae / Qoder 用 GetUserInfo，华为云码道用门户 `/rest/me`）。
     // 昵称只用于让人看懂提示，不参与判断。
     let web = cred.web_uid.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
     let imported = cred
@@ -1407,8 +1408,10 @@ impl Engine {
             self.usage_rows.get(&key).cloned()
         };
         let previous = self.usage_rows.get(&key).cloned();
-        let need_web_identity = matches!(account.vendor, Vendor::TraeCn | Vendor::QoderCn)
-            && (stored.web_name.is_none() || stored.web_uid.is_none())
+        let need_web_identity = matches!(
+            account.vendor,
+            Vendor::TraeCn | Vendor::QoderCn | Vendor::HuaweiCodeArts
+        ) && (stored.web_name.is_none() || stored.web_uid.is_none())
             && stored
                 .cookie
                 .as_deref()
@@ -1466,6 +1469,11 @@ impl Engine {
                                 .flatten()
                                 .map(|u| (u.name, u.uid))
                         }
+                        Vendor::HuaweiCodeArts => ph_providers::codearts::web_user_info(cookie)
+                            .await
+                            .ok()
+                            .flatten()
+                            .map(|u| (u.name, u.uid)),
                         _ => None,
                     };
                     if let Some((name, uid)) = user {
@@ -1635,7 +1643,10 @@ impl Engine {
                 }
             }
             let mut identity_mismatch = false;
-            if matches!(plan.account.vendor, Vendor::TraeCn | Vendor::QoderCn) {
+            if matches!(
+                plan.account.vendor,
+                Vendor::TraeCn | Vendor::QoderCn | Vendor::HuaweiCodeArts
+            ) {
                 if let Some(msg) = web_identity_note(&current, plan.account.nickname.as_deref()) {
                     identity_mismatch = true;
                     note = Some(match note {
@@ -1660,9 +1671,10 @@ impl Engine {
         } else {
             note = Some("该平台官方明细尚未接入".into());
         }
-        let identity_mismatch =
-            matches!(plan.account.vendor, Vendor::TraeCn | Vendor::QoderCn)
-                && web_identity_note(&plan.stored, plan.account.nickname.as_deref()).is_some();
+        let identity_mismatch = matches!(
+            plan.account.vendor,
+            Vendor::TraeCn | Vendor::QoderCn | Vendor::HuaweiCodeArts
+        ) && web_identity_note(&plan.stored, plan.account.nickname.as_deref()).is_some();
         self.usage_page_from_rows(
             plan,
             official_rows,
@@ -1760,8 +1772,10 @@ impl Engine {
             .ok_or_else(|| Error::Auth("该账号还没有导入凭据".into()))?;
         // 旧版本保存的网页登录态没有 web_name；这里补一次，用户不必为了
         // 触发身份识别而重新登录。成功后写回凭据仓，避免每次明细都查。
-        if matches!(account.vendor, Vendor::TraeCn | Vendor::QoderCn)
-            && (stored.web_name.is_none() || stored.web_uid.is_none())
+        if matches!(
+            account.vendor,
+            Vendor::TraeCn | Vendor::QoderCn | Vendor::HuaweiCodeArts
+        ) && (stored.web_name.is_none() || stored.web_uid.is_none())
         {
             if let Some(cookie) = stored
                 .cookie
@@ -1782,6 +1796,11 @@ impl Engine {
                             .flatten()
                             .map(|u| (u.name, u.uid))
                     }
+                    Vendor::HuaweiCodeArts => ph_providers::codearts::web_user_info(cookie)
+                        .await
+                        .ok()
+                        .flatten()
+                        .map(|u| (u.name, u.uid)),
                     _ => None,
                 };
                 if let Some((name, uid)) = user {
@@ -1886,7 +1905,7 @@ impl Engine {
                 self.vault.flush()?;
             }
         } else if cap.usage {
-            // 平台支持官方明细，但这份凭据还缺网页登录态（目前是 Trae / Qoder）。
+            // 平台支持官方明细，但这份凭据还缺网页登录态（Trae / Qoder / 华为云码道）。
             // 界面会据此显示「登录网页读取官方明细」入口。
             note = Some("官方明细需要先登录网页".into());
         } else {
@@ -1896,7 +1915,10 @@ impl Engine {
         // 网页登录态可能属于另一个账号：登错号时接口返回的是别人的数据。
         // 这里把身份不一致直接写进提示，用户能立刻换号。
         let mut identity_mismatch = false;
-        if matches!(account.vendor, Vendor::TraeCn | Vendor::QoderCn) {
+        if matches!(
+            account.vendor,
+            Vendor::TraeCn | Vendor::QoderCn | Vendor::HuaweiCodeArts
+        ) {
             if let Some(msg) = web_identity_note(&stored, account.nickname.as_deref()) {
                 identity_mismatch = true;
                 note = Some(match note {
@@ -1992,7 +2014,7 @@ impl Engine {
         }
     }
 
-    /// 保存网页登录态（Trae / Qoder 的官方明细用得到）。
+    /// 保存网页登录态（Trae / Qoder / 华为云码道的官方明细用得到）。
     ///
     /// Cookie 只写进加密凭据仓，不落日志；同时清掉该账号的明细行缓存，
     /// 让下一次打开明细立刻改用官方数据，而不是继续显示降级结果。

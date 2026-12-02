@@ -143,6 +143,7 @@ VendorSnapshot     一次采样
 | 身份 | `GET https://sts.cn-north-4.myhuaweicloud.com/v5/caller-identity` | 同上 |
 | 浏览器授权 | `https://codearts.huaweicloud.com/portal/authorize` + 本地回调 | PKCE + DPoP |
 | 换令牌 / 续期 | `POST https://sts.cn-north-4.myhuaweicloud.com/v1/oauth2/tokens` | `DPoP`（ES256 JWT，私钥在登录态里） |
+| 网页身份 | `GET https://codearts.huaweicloud.com/portal/rest/me` | 网页 Cookie |
 | 使用明细 | `GET https://codearts.huaweicloud.com/portal/promptcenter/v1/ops/credit/admin/usage?startDate=&endDate=&type=msg&page=&size=` | 网页 Cookie |
 | 获取明细（活动分组） | `GET .../portal/promptcenter/v1/ops/credit/overview` | 网页 Cookie |
 | 获取明细（发放记录） | `GET .../portal/promptcenter/v1/ops/credit/campaign/{campaignId}?pageNum=&pageSize=` | 网页 Cookie |
@@ -157,8 +158,10 @@ VendorSnapshot     一次采样
 `lastTime` 是不带时区的本地时间（按本机时区解析）；消耗取 `creditCost`（正数，
 转成负数入账）。获取明细先 `overview` 拿活动分组（`claimCount > 0` 才有发放），
 再逐组取 `benefits`（`claimedAt` 为 UTC），按时间范围过滤后作为 `grant` 行。
-门户 `userId` 与 IAM `principal_id` 不是同一套 id，不能用于登错号比对；
-目前只校验网页会话有效。
+门户 `/rest/me` 的 `userId` 与导入时保存的 `platform_uid`（以及 STS
+`caller-identity` 的 `principal_id`）是同一套 id：网页登录成功时立即比对，
+旧版本保存的登录态也会在首次加载明细时补全并比对；不一致时明细页红字提示
+「网页账号与导入账号不一致」，并保留「重新登录」入口。
 
 ---
 
@@ -223,7 +226,7 @@ VendorSnapshot     一次采样
 
 ## 六、验收状态（截至 v0.21.1）
 
-- [x] 当前基线：`cargo test --workspace` 250 项（另 2 条 perf 探针 `#[ignore]`）、
+- [x] 当前基线：`cargo test --workspace` 251 项（另 2 条 perf 探针 `#[ignore]`）、
       桌面端 25 项、前端 233 项全绿；`tsc --noEmit` 与 `vite build` 通过（2026-12-02 复跑确认）
 - [x] 前端 `tsc --noEmit` 零错误，`vite build` 成功
 - [x] 桌面端启动、数据目录可创建、CLI 全链路闭环

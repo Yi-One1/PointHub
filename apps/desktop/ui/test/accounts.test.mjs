@@ -163,6 +163,13 @@ test("G2 前端所有平台 / 账号列表都从 StateView 的顺序渲染", () 
   );
 });
 
+test("安卓端不提供华为云码道的新增账号入口", () => {
+  // 手机没有 CodeArts 登录态，也没有网页登录；先电脑导入，再走「连接电脑」。
+  assert.match(APP, /const phoneHuaweiUnsupported = isPhone && vendor === "huawei-codedao"/);
+  assert.ok(APP.includes("手机端暂不支持添加华为云码道账号"));
+  assert.ok(APP.includes("disabled={opening || phoneHuaweiUnsupported}"));
+});
+
 test("G3 排序用手柄 + Pointer Events，不再用 HTML5 drag", () => {
   // HTML5 drag 在 WebView2 里不可靠，改成 pointerdown / move / up 手工实现。
   assert.ok(!/\bdraggable\b/.test(APP), "不再给元素加 draggable");

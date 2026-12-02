@@ -1130,6 +1130,8 @@ function AccountsPage({
 
   const cap = view.platforms.find((p) => p.vendor === vendor);
   const localStatus = local.find((l) => l.vendor === vendor);
+  // 手机端没有 CodeArts 登录态，也不支持网页登录；先在电脑导入，再「连接电脑」使用。
+  const phoneHuaweiUnsupported = isPhone && vendor === "huawei-codedao";
 
   // 本机导入只在电脑上探测；手机上没有客户端，也不该多一次 IPC。
   useEffect(() => {
@@ -1462,6 +1464,11 @@ function AccountsPage({
                   </button>
                 )}
               </div>
+              {phoneHuaweiUnsupported && (
+                <p className="hint warn">
+                  手机端暂不支持添加华为云码道账号：请先在电脑端导入，再用「连接电脑」查看余额和代签。
+                </p>
+              )}
             </div>
 
             {mode === "browser" ? (
@@ -1479,7 +1486,11 @@ function AccountsPage({
                     用于确认令牌确实可用。
                   </li>
                 </ol>
-                <button className="btn primary block" onClick={startBrowserLogin} disabled={opening}>
+                <button
+                  className="btn primary block"
+                  onClick={startBrowserLogin}
+                  disabled={opening || phoneHuaweiUnsupported}
+                >
                   {opening ? "正在打开…" : `用浏览器授权 ${cap?.display ?? "平台"}`}
                 </button>
                 {authUrl && (

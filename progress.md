@@ -5,7 +5,7 @@
 > （本轮 0.22.0 待收尾出包）。
 > 测试基线（报数必须带命令，判据是「0 failed / 0 skipped」）：
 > `cargo test --workspace` **251**（另 2 条 perf 探针 `#[ignore]`）/
-> `apps/desktop/src-tauri` **25** / `apps/desktop/ui` `npm test` **233**；
+> `apps/desktop/src-tauri` **25** / `apps/desktop/ui` `npm test` **234**；
 > `tsc --noEmit`、`vite build` 通过。
 
 仓库：<https://github.com/Yi-One1/PointHub>（`main`）
@@ -15,8 +15,8 @@
 
 - 本轮分组进行中：G1 删除手动令牌 + 统一本机导入提示（已验收，ced7eb5）；
   G2 新增「华为云码道」平台（已验收问题修复：POST 签名 Content-Type 重复导致 401，
-  领取 +50 实测通过）；G3 华为签到 / 明细已实现并实测（明细需网页登录），
-  待验收；收尾时统一升版本、更新 CHANGELOG 与出包。
+  领取 +50 实测通过）；G3 华为签到 / 明细已验收（明细需网页登录，账号一致性已补）；
+  G4 安卓兼容验证与文档同步进行中；收尾时统一升版本、更新 CHANGELOG 与出包。
 - 0.21.1 已出包（Windows 便携 + 安装版，产物在 `dist/`），`main` 已推送，
   tag `v0.21.1` 指向发布提交。
 - 统计页 S1 数据口径 / S2 切换器交互 / S3 筛选与文案、统计页收尾 G1–G3 已在 0.21.0 收口。
@@ -41,6 +41,15 @@
   实测预览环境里 Yi-One 账号保存的是 Yi-One2 的 Cookie，修复后会显示不一致并提供
   「重新登录」。新增 1 项身份解析测试，全量基线 251。
 - 明细能力变化：华为 `usage=true`，前端沿用现有「登录网页读取官方明细」入口。
+- **G4**：安卓兼容验证与文档同步。安卓与桌面共用平台列表 / 图标 / 引擎，华为图标
+  会打进 APK；「连接电脑」可看华为余额、请求电脑代签；远程模式不显示积分明细页，
+  手机本机模式不能添加华为账号、也不支持网页登录。手机端导入面板对华为显示明确提示
+  并禁用「浏览器授权」，不再点了才报错。边界已写入 `README.md`、`docs/ANDROID.md`、
+  `docs/SPEC.md` 与 `DECISIONS.md` D44。
+- **G4 构建验证**：`scripts\build-android.bat release --target aarch64` 成功，
+  产物 `versionName 0.21.1 / versionCode 21001 / targetSdk 36`，约 9.1 MB；
+  该包是验证包，已移出 `dist/`，不当作 0.21.1 正式发布物。当前无安卓设备连接，
+  真机安装与运行仍留在「未完成待办」。
 
 ### 0.21.1（2026-12-01，PATCH）
 
@@ -138,7 +147,8 @@
 - [ ] **Windows 静默自替换**：需接 Tauri updater 签名链，暂不做（D08）；仍由安装向导确认。
 - [ ] **`snapshot_all` 仍在锁内**：手动刷新余额采样仍持锁；若后续仍感卡顿可再拆。
 - [ ] **历史套餐期无 remain 数据时按全额近似**：接口只返回最近一期剩余 / 已用。
-- [ ] **安卓 0.21.1 未出包**：本次只发 Windows；下次按 `docs/ANDROID.md` 补 APK。
+- [ ] **安卓 0.22.0 待收尾出包**：G4 已用 0.21.1 代码做 release 构建验证，
+  产物不作为正式发布包；收尾升版本后按 `docs/ANDROID.md` 重打。
 - [ ] **真机与双机验证欠账**：安卓包真机安装与运行、跨设备 `sync_merge` 双机实测、
       局域网端到端（均只有单测或模拟验证）。
 
@@ -157,8 +167,8 @@
 | 预览启动 | 双击 `1. 一键启动预览.bat`（默认已安装数据副本；`-Refresh` 重克隆） |
 | Windows 打包 | `scripts\build-windows.ps1`；`-Installer` 同时出安装包 |
 | 版本同步 | `powershell -File scripts\sync-version.ps1` |
-| 前端测试 | `cd apps\desktop\ui; npm test`（233 项） |
-| Rust 测试 | `cargo test --workspace`（246 项，另 2 条 perf 探针需 `--ignored`） |
+| 前端测试 | `cd apps\desktop\ui; npm test`（234 项） |
+| Rust 测试 | `cargo test --workspace`（251 项，另 2 条 perf 探针需 `--ignored`） |
 | 桌面端测试 | `cd apps\desktop\src-tauri; cargo test`（25 项） |
 | 前端构建 | `cd apps\desktop\ui; npm run build` |
 | 发布自检 | `powershell -File scripts\verify-release.ps1`（加 `-Remote` 比对 Release 资产哈希） |

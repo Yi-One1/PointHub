@@ -7,7 +7,7 @@
 
 #[cfg_attr(mobile, allow(unused_imports))]
 use crate::{close_ball, open_ball, SharedState};
-use ph_core::{AppMode, Credential, Settings, Vendor};
+use ph_core::{AppMode, Settings, Vendor};
 use ph_engine::Aggregate;
 use ph_providers::{provider_for, TravelAction};
 use serde::{Deserialize, Serialize};

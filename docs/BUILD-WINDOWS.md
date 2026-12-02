@@ -1,7 +1,9 @@
 # Windows 构建避坑
 
-项目放在含中文的路径下（`E:\AI工作空间\积分枢纽PointHub`），Windows 工具链里有一批组件
-不吃非 ASCII 路径。安卓侧的五个坑见 [ANDROID.md](ANDROID.md)，本文记录桌面端与 Cargo 侧的坑。
+项目现在放在 `E:\Projects\PointHub`（纯 ASCII 路径），但早期放在含中文的
+`E:\AI工作空间\积分枢纽PointHub` 下，下面这些坑都是那时踩出来的。**换机器或换目录时
+仍可能复现**，所以按「随时可能含中文」记录：Windows 工具链里有一批组件不吃非 ASCII 路径。
+安卓侧的五个坑见 [ANDROID.md](ANDROID.md)，本文记录桌面端与 Cargo 侧的坑。
 
 ## 增量编译卡死（现象最像「程序挂了」，其实不是）
 

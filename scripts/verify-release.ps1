@@ -79,14 +79,25 @@ foreach ($a in $artifacts) {
 
 # --- 3. optional: remote assets match the local bytes -----------------------
 if ($Remote) {
-    $assets = gh release view ("v" + $Version) --json assets 2>$null | ConvertFrom-Json
-    if (-not $assets) {
+    # Read gh output as UTF-8: PS 5.1 decodes child-process stdout with the ANSI
+    # code page, so a Chinese asset label turned into mojibake and broke JSON
+    # parsing (hit on 0.22.1). Encoding is the only fix needed.
+    $prevEnc = [Console]::OutputEncoding
+    [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+    try {
+        $release = gh release view ("v" + $Version) --json assets 2>$null | ConvertFrom-Json
+    } finally {
+        [Console]::OutputEncoding = $prevEnc
+    }
+    $remoteAssets = @()
+    if ($release) { $remoteAssets = @($release.assets) }
+    if (-not $remoteAssets) {
         Add-Check "remote release v$Version" $false "release not found or gh not available"
     } else {
         # Only the ASCII-name copies are uploaded; the Chinese-name files are
         # local delivery copies with identical bytes.
         foreach ($a in ($artifacts | Where-Object { $_.Name -match '^[A-Za-z0-9._-]+$' })) {
-            $remoteAsset = $assets.assets | Where-Object { $_.name -eq $a.Name }
+            $remoteAsset = $remoteAssets | Where-Object { $_.name -eq $a.Name }
             if (-not $remoteAsset) {
                 Add-Check ("remote has " + $a.Name) $false "asset missing on the release"
                 continue

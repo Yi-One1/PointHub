@@ -1200,14 +1200,18 @@ fn parse_portal_body(status: u16, text: &str) -> Result<Value> {
     }
     let parsed: Option<Value> = serde_json::from_str(text.trim()).ok();
     let Some(value) = parsed else {
+        // 会话被网关丢掉时门户有两种表现：吐 HTML 登录页，或者直接回 200 + 空体。
+        // 后者 2026-12-04 实测过一次（两个账号里一个正常、一个空响应），
+        // 归到 Upstream 只会让界面停留在「无法识别的内容」，用户不知道该重登。
         let looks_like_page = text.trim_start().starts_with('<')
             || text.contains("authui/login")
             || text.contains("<html");
-        if status < 400 && looks_like_page {
+        if status < 400 && (looks_like_page || text.trim().is_empty()) {
             return Err(portal_login_expired());
         }
         return Err(Error::Upstream(format!(
-            "华为云码道网页接口返回了无法识别的内容（HTTP {status}），可能是登录态失效或平台改版"
+            "华为云码道网页接口返回了无法识别的内容（HTTP {status}）：{}",
+            body_snippet(text)
         )));
     };
     if status >= 400 {
@@ -1221,6 +1225,27 @@ fn parse_portal_body(status: u16, text: &str) -> Result<Value> {
 
 fn portal_login_expired() -> Error {
     Error::Auth("华为云码道网页登录态已失效，请重新点「网页登录」读取官方明细".into())
+}
+
+/// 把无法识别的响应体截一小段进错误信息。
+///
+/// 没有它，用户和日志只能看到「HTTP 200 + 无法识别」，既分不清是登录页跳转、
+/// 网关拦截还是平台改版，也没法判断该不该让用户重登。只取前 80 字并压缩空白，
+/// 足够看出是哪一类页面，又不会把整页 HTML 灌进日志。
+fn body_snippet(text: &str) -> String {
+    let flat: String = text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut out: String = flat.chars().take(80).collect();
+    if flat.chars().count() > 80 {
+        out.push('…');
+    }
+    if out.is_empty() {
+        "(空响应)".into()
+    } else {
+        out
+    }
 }
 
 /// 使用明细的响应必须带分页结构；空对象不能当成「这个范围没有记录」。
@@ -1606,6 +1631,38 @@ mod tests {
             matches!(err, Error::Auth(_)),
             "HTML 登录页必须判成登录态失效，而不是 0 条记录：{err:?}"
         );
+    }
+
+    #[test]
+    fn empty_200_body_counts_as_login_expired() {
+        // 2026-12-04 实测：会话被网关丢掉时，门户对「使用明细」直接回 200 + 空体
+        // （同机另一个账号正常）。旧逻辑把它归到 Upstream，界面只显示
+        // 「无法识别的内容」，用户不知道该重新登录。
+        for empty in ["", "   ", "\n\n"] {
+            let err = parse_portal_body(200, empty).unwrap_err();
+            assert!(
+                matches!(err, Error::Auth(_)),
+                "200 + 空响应必须判成登录态失效：{err:?}"
+            );
+        }
+        // 有内容但认不出来仍是 Upstream，并且带上片段，方便区分「改版」与「掉登录」
+        let err = parse_portal_body(200, "upstream says no").unwrap_err();
+        assert!(matches!(err, Error::Upstream(_)), "{err:?}");
+        assert!(
+            err.user_message().contains("upstream says no"),
+            "错误信息要带响应片段：{}",
+            err.user_message()
+        );
+    }
+
+    #[test]
+    fn body_snippet_is_short_and_flattened() {
+        let long = format!("{}\n\t  {}", "a".repeat(200), "b".repeat(50));
+        let s = body_snippet(&long);
+        assert!(s.chars().count() <= 81, "{s}");
+        assert!(!s.contains('\n'), "换行必须压平");
+        assert!(s.ends_with('…'), "截断要有省略号");
+        assert_eq!(body_snippet("  \n "), "(空响应)");
     }
 
     #[test]

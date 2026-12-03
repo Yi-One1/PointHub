@@ -370,6 +370,8 @@ impl QoderCnProvider {
             official: true,
             identity_mismatch: false,
             daily_aggregate: false,
+            // provider 侧不判定登录态，失效由引擎根据错误类型置位。
+            web_auth_failed: false,
             spent: 0.0,
             gained: 0.0,
             note: None,
@@ -421,6 +423,7 @@ impl QoderCnProvider {
             official: true,
             identity_mismatch: false,
             daily_aggregate: true,
+            web_auth_failed: false,
             spent: 0.0,
             gained: 0.0,
             note: None,

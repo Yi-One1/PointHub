@@ -203,6 +203,28 @@ struct ScopeWalk {
     days: Vec<(chrono::NaiveDate, CreditPoint)>,
 }
 
+/// 一个待保活的网页登录态（账号 + 平台 + Cookie 副本）。
+///
+/// `Debug` 手写成只打账号与平台：Cookie 是凭据，不能进日志或断言输出。
+///
+/// 会话保活只需要「拿 Cookie 发一次请求」，不需要凭据仓的写权限，
+/// 所以用独立的小结构，而不是把整个 Credential 递出去。
+pub struct WebCookieRef {
+    pub account_id: String,
+    pub label: String,
+    pub vendor: Vendor,
+    pub cookie: String,
+}
+
+impl std::fmt::Debug for WebCookieRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebCookieRef")
+            .field("account_id", &self.account_id)
+            .field("vendor", &self.vendor)
+            .finish_non_exhaustive()
+    }
+}
+
 /// 明细读取的持锁准备结果。
 ///
 /// 只读账号、凭据与缓存，不发网络请求；命令层拿到后立刻释放引擎锁，
@@ -1579,6 +1601,7 @@ impl Engine {
         let mut official_rows: Vec<UsageItem> = Vec::new();
         let mut daily_aggregate = false;
         let mut stale = false;
+        let mut web_auth_failed = false;
 
         if plan.official {
             if let Some((fetched_at, rows, daily)) = plan.cached.clone() {
@@ -1587,11 +1610,21 @@ impl Engine {
                 daily_aggregate = daily;
                 stale = plan.now - fetched_at >= USAGE_ROWS_TTL;
             } else if fetched.auth_failed {
+                web_auth_failed = true;
                 note = fetched.note.clone();
                 if let Some(msg) = note.clone() {
                     self.note_error(&account_id, &msg);
                 }
             } else if let Some(e) = fetched.error.as_ref() {
+                // 明细失败以前只进 note：出问题时翻日志什么也看不到，只能靠猜。
+                // 记一行到当日日志，带上账号与区间，下次「没有数据」能直接对账。
+                self.store.log(&format!(
+                    "明细读取失败 {} {}~{}：{}",
+                    plan.account.label,
+                    plan.from,
+                    plan.to,
+                    e.user_message()
+                ));
                 if let Some((fetched_at, rows, daily)) = plan.previous.clone() {
                     // 刷新失败不该把已有内容变成空白，退回上次结果并说明。
                     official_ok = true;
@@ -1601,6 +1634,7 @@ impl Engine {
                     note = Some(format!("刷新失败，显示上次读取的结果：{}", e.user_message()));
                 } else {
                     if matches!(e, Error::Auth(_)) {
+                        web_auth_failed = true;
                         self.note_error(&account_id, &e.user_message());
                     }
                     note = Some(format!("官方明细读取失败：{}", e.user_message()));
@@ -1663,6 +1697,7 @@ impl Engine {
                 stale,
                 note,
                 identity_mismatch,
+                web_auth_failed,
             );
         }
 
@@ -1683,6 +1718,7 @@ impl Engine {
             stale,
             note,
             identity_mismatch,
+            web_auth_failed,
         )
     }
 
@@ -1696,6 +1732,7 @@ impl Engine {
         stale: bool,
         note: Option<String>,
         identity_mismatch: bool,
+        web_auth_failed: bool,
     ) -> Result<UsagePage> {
         // 旧版本缓存里可能混过本机签到行；官方唯一之后统一剔掉。
         official_rows.retain(|i| i.source == "official");
@@ -1750,6 +1787,7 @@ impl Engine {
             has_web_cookie,
             web_login_at,
             web_last_ok_at,
+            web_auth_failed,
         })
     }
 
@@ -1971,6 +2009,8 @@ impl Engine {
             .ok()
             .and_then(|c| c.fetched_at.get(account_id).copied());
         Ok(UsagePage {
+            // 这条旧的一次性路径不做「登录态失效」分类，交给 apply_usage_detail。
+            web_auth_failed: false,
             items: all[start..end].to_vec(),
             total,
             has_more: end < total,
@@ -2034,6 +2074,30 @@ impl Engine {
             self.store
                 .log(&format!("明细行缓存写入失败：{}", e.user_message()));
         }
+    }
+
+    /// 取一份「带网页登录态」的账号清单，供外部做会话保活探测。
+    ///
+    /// 只读内存、不碰网络（D32）：调用方拿到 Cookie 后在锁外自行发请求。
+    /// 返回的是副本，调用方过期了也不影响仓库里的凭据。
+    pub fn web_session_cookies(&self) -> Vec<WebCookieRef> {
+        self.accounts
+            .iter()
+            .filter_map(|a| {
+                let cred = self.vault.get(&a.id)?;
+                let cookie = cred
+                    .cookie
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())?;
+                Some(WebCookieRef {
+                    account_id: a.id.clone(),
+                    label: a.label.clone(),
+                    vendor: a.vendor,
+                    cookie: cookie.to_string(),
+                })
+            })
+            .collect()
     }
 
     /// 保存网页登录态（Trae / Qoder / 华为云码道的官方明细用得到）。
@@ -5856,6 +5920,105 @@ mod tests {
         let page = e.apply_usage_detail(plan(stored), fetched()).unwrap();
         assert!(page.has_web_cookie);
         assert!(page.web_login_at.is_some(), "重新登录后必须带上登录时间");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn auth_failure_is_flagged_for_the_relogin_hint() {
+        // 2026-12-04：门户对失效会话回 200 + 空体，我们判成 Auth 之后，
+        // 界面需要知道「这次重登有用」，否则按钮仍是「网页登录」，用户点开一看
+        // 还是空。这里锁住字段一路传到 UsagePage。
+        let dir = tmpdir("web-auth-flag");
+        let mut e = Engine::open(Some(dir.clone())).unwrap();
+        let mut cred = Credential::from_refresh_token("tok-web-auth-flag");
+        cred.cookie = Some("session=abc".into());
+        let acc = e
+            .add_account(Vendor::HuaweiCodeArts, "华为", cred.clone())
+            .unwrap();
+        let day = chrono::Local::now().date_naive();
+        let now = chrono::Local::now().timestamp();
+        let plan = UsageDetailPlan {
+            account: acc.clone(),
+            stored: cred.clone(),
+            from: day,
+            to: day,
+            key: format!("{}|{}|{}", acc.id, day, day),
+            page: 1,
+            page_size: 10,
+            official: true,
+            cached: None,
+            previous: None,
+            need_web_identity: false,
+            now,
+        };
+
+        let auth = UsageDetailFetched {
+            cred: cred.clone(),
+            identity: None,
+            rows: None,
+            error: Some(Error::Auth("网页登录态已失效".into())),
+            note: None,
+            auth_failed: false,
+            grants_ready: false,
+            grants_ok: false,
+        };
+        let page = e.apply_usage_detail(plan, auth).unwrap();
+        assert!(page.web_auth_failed, "登录态失效必须单独标出来");
+        assert_eq!(page.total, 0);
+
+        // 网络/接口错误不是登录态问题，不能让人白重登一次
+        let plan = UsageDetailPlan {
+            account: acc.clone(),
+            stored: cred.clone(),
+            from: day,
+            to: day,
+            key: format!("{}|{}|{}", acc.id, day, day),
+            page: 1,
+            page_size: 10,
+            official: true,
+            cached: None,
+            previous: None,
+            need_web_identity: false,
+            now,
+        };
+        let network = UsageDetailFetched {
+            cred,
+            identity: None,
+            rows: None,
+            error: Some(Error::Network("请求超时".into())),
+            note: None,
+            auth_failed: false,
+            grants_ready: false,
+            grants_ok: false,
+        };
+        let page = e.apply_usage_detail(plan, network).unwrap();
+        assert!(!page.web_auth_failed, "网络错误不该提示重新登录");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn web_session_cookies_only_lists_accounts_with_cookies() {
+        // 保活任务只该拿到真的有 Cookie 的账号，且不带任何其它凭据。
+        let dir = tmpdir("web-keepalive-list");
+        let mut e = Engine::open(Some(dir.clone())).unwrap();
+        let mut with = Credential::from_refresh_token("tok-keepalive-a");
+        with.cookie = Some("session=a".into());
+        let has = e.add_account(Vendor::HuaweiCodeArts, "有Cookie", with).unwrap();
+        e.add_account(
+            Vendor::HuaweiCodeArts,
+            "没Cookie",
+            Credential::from_refresh_token("tok-keepalive-b"),
+        )
+        .unwrap();
+        let mut blank = Credential::from_refresh_token("tok-keepalive-c");
+        blank.cookie = Some("   ".into());
+        e.add_account(Vendor::QoderCn, "空白Cookie", blank).unwrap();
+
+        let list = e.web_session_cookies();
+        assert_eq!(list.len(), 1, "空白 Cookie 不算登录态：{list:?}");
+        assert_eq!(list[0].account_id, has.id);
+        assert_eq!(list[0].cookie, "session=a");
+        assert_eq!(list[0].vendor, Vendor::HuaweiCodeArts);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

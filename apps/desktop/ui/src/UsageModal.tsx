@@ -105,6 +105,7 @@ export function UsageModal({
           webLoginAt={data?.web_login_at ?? null}
           hasWebCookie={data?.has_web_cookie ?? false}
           webLastOkAt={data?.web_last_ok_at ?? null}
+          webAuthFailed={data?.web_auth_failed ?? false}
           onReload={reload}
         />
         {!showLogin && data?.note && (

@@ -251,6 +251,7 @@ pub fn run() {
                 sync_autostart(app.handle());
                 spawn_scheduler(app.handle().clone());
                 spawn_auto_refresh(app.handle().clone());
+                spawn_web_keepalive(app.handle().clone());
 
                 // 局域网服务：手机和电脑同一个 Wi-Fi 时，手机浏览器就能看账本。
                 if app.state::<SharedState>().sync_enabled.load(Ordering::Relaxed) {
@@ -770,6 +771,103 @@ fn spawn_auto_refresh(app: tauri::AppHandle) {
             last = Instant::now();
         }
     });
+}
+
+/// 网页登录态的保活探测间隔。
+///
+/// 华为云码道的门户会话是「一段时间没人动就失效」，实测两个账号分别撑了
+/// 5~16 小时（2026-12-04）。20 分钟一次的轻量请求（就是打开一次门户页面）
+/// 让它保持活跃，同时把这个失效点提前暴露到日志里，而不是等用户发现明细空了。
+const WEB_KEEPALIVE_SECS: u64 = 20 * 60;
+
+/// 定期用已存的 Cookie 访问一次门户，尽量把网页会话续住。
+///
+/// 只处理华为云码道：Trae / Qoder 的明细靠令牌或 CSRF，会话失效的表现不同，
+/// 等真的遇到再各自处理，避免一次改三个平台却只验过一个（D32：网络不持锁）。
+#[cfg(desktop)]
+fn spawn_web_keepalive(app: tauri::AppHandle) {
+    use std::collections::HashSet;
+    use std::time::Duration;
+
+    tauri::async_runtime::spawn(async move {
+        // 启动后先等一会儿：开机自启时正忙着补明细，不要抢网络。
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let mut reported: HashSet<String> = HashSet::new();
+        loop {
+            let targets: Vec<ph_engine::WebCookieRef> = {
+                let state = app.state::<SharedState>();
+                let engine = state.engine.lock().await;
+                engine
+                    .web_session_cookies()
+                    .into_iter()
+                    .filter(|t| t.vendor == ph_core::Vendor::HuaweiCodeArts)
+                    .collect()
+            };
+            for t in targets {
+                if ph_providers::codearts::web_session_ok(&t.cookie).await {
+                    reported.remove(&t.account_id);
+                    continue;
+                }
+                // 失效只记一次：每 20 分钟刷一条同样的日志会淹掉别的东西。
+                if reported.insert(t.account_id.clone()) {
+                    crate::login::logln(
+                        &app,
+                        &format!(
+                            "网页登录态已失效：华为云码道 / {}（明细需要重新登录网页）",
+                            t.label
+                        ),
+                    );
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(WEB_KEEPALIVE_SECS)).await;
+        }
+    });
+}
+
+#[cfg(test)]
+mod keepalive_tests {
+    const SRC: &str = include_str!("lib.rs");
+
+    fn body() -> &'static str {
+        let start = SRC.find("fn spawn_web_keepalive(").expect("保活任务应存在");
+        let end = SRC[start..].find("mod auto_refresh_tests").expect("后面应是测试模块");
+        &SRC[start..start + end]
+    }
+
+    /// 网络请求必须在锁外：拿完 Cookie 就放锁（D32）。
+    #[test]
+    fn keepalive_does_not_hold_the_engine_lock_while_probing() {
+        let b = body();
+        let lock_at = b.find("engine.lock().await").expect("要读设置/凭据");
+        let probe_at = b.find("web_session_ok").expect("要探测会话");
+        assert!(lock_at < probe_at, "必须先放锁再发请求");
+    }
+
+    /// 只处理华为：Trae / Qoder 的会话形态不同，一次改三个平台只会有一个能验。
+    #[test]
+    fn keepalive_is_scoped_to_huawei() {
+        assert!(
+            body().contains("Vendor::HuaweiCodeArts"),
+            "保活目前只覆盖华为云码道"
+        );
+    }
+
+    /// 失效只记一次：每 20 分钟刷同一条日志会淹掉别的东西。
+    #[test]
+    fn keepalive_reports_expiry_once() {
+        let b = body();
+        assert!(b.contains("reported.insert("), "要用集合去重");
+        assert!(b.contains("reported.remove("), "恢复后要允许下次再报");
+        assert!(SRC.contains("const WEB_KEEPALIVE_SECS: u64 = 20 * 60;"));
+    }
+
+    #[test]
+    fn keepalive_is_started_at_setup() {
+        assert!(
+            SRC.contains("spawn_web_keepalive(app.handle().clone());"),
+            "setup 里要启动保活任务"
+        );
+    }
 }
 
 #[cfg(all(test, desktop))]

@@ -403,6 +403,7 @@ export function UsageLoginHint({
   webLoginAt,
   webLastOkAt,
   hasWebCookie,
+  webAuthFailed,
   onReload,
 }: {
   accountId: string;
@@ -420,6 +421,8 @@ export function UsageLoginHint({
   webLastOkAt?: number | null;
   /** 存了网页 Cookie 但没有登录时间（旧版本登录） */
   hasWebCookie?: boolean;
+  /** 本次失败是登录态失效：只有这种情况「重新登录」才有用 */
+  webAuthFailed?: boolean;
   onReload: () => void;
 }) {
   const [busy, setBusy] = useState(false);
@@ -469,8 +472,10 @@ export function UsageLoginHint({
     return null;
   }
 
-  // 登错号、或登录态可能已过期时，提示语要明确是「重新登录」。
-  const label = identityMismatch || session?.tone === "warn" ? "重新登录" : "网页登录";
+  // 三种情况重登才有用：登错号、会话可能过期、后端明确说登录态失效。
+  // 其它失败（网络抖动、平台 5xx）重登一遍还是错，按钮保持「网页登录」。
+  const needRelogin = identityMismatch || session?.tone === "warn" || Boolean(webAuthFailed);
+  const label = needRelogin ? "重新登录" : "网页登录";
 
   const start = async () => {
     setBusy(true);

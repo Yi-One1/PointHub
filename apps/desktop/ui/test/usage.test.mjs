@@ -277,8 +277,14 @@ test("G2 网页登录：软件内开窗、只存 Cookie、成功后通知明细�
   assert.ok(!WEB_LOGIN.includes("cookie={cookie}"), "Cookie 不能写日志");
   assert.ok(API.includes('invoke<void>("web_login"'));
   assert.ok(
-    USAGE_LIST.includes('const label = identityMismatch || session?.tone === "warn" ? "重新登录" : "网页登录"'),
-    "登错号或登录态可能过期时，按钮文案应为「重新登录」",
+    USAGE_LIST.includes(
+      'const needRelogin = identityMismatch || session?.tone === "warn" || Boolean(webAuthFailed);',
+    ),
+    "登错号 / 可能过期 / 后端说登录态失效时，按钮文案应为「重新登录」",
+  );
+  assert.ok(
+    USAGE_LIST.includes('const label = needRelogin ? "重新登录" : "网页登录";'),
+    "其它失败（网络、5xx）不该让人白重登一次",
   );
   assert.ok(USAGE_LIST.includes('"ph://web-login"'));
   assert.ok(USAGE_SCREEN.includes("<UsageLoginHint"));

@@ -213,6 +213,8 @@ export interface UsagePage {
   web_login_at?: number | null;
   /** 最近一次成功读到官方明细的时间（epoch 秒） */
   web_last_ok_at?: number | null;
+  /** 这次失败是「登录态失效」——只有这种情况重登有用 */
+  web_auth_failed?: boolean;
 }
 
 /** 月度汇总（趋势页「本年度」里的一格；固定 12 条，没有任何数据的月 days 为 0） */

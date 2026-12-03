@@ -391,9 +391,13 @@ phctl plan                                    # 每个账号下次执行时间
       「自启开 / 启动静默 / 托盘双击」；修正开机自启写入（预览版不许写系统项、
       正式版幂等重写路径）；CI 换行符与 action 版本修正后首次全绿
       （Windows 便携 + 安装包；不出 APK）
+- [x] **v0.24.0**：华为门户返回「200 + 空响应体」时判为网页登录态失效，明细页直接给
+      「重新登录」而不是「无法识别」；新增网页会话保活（每 20 分钟轻量访问一次门户，
+      失效只在日志记一次）；明细读取失败补进当日日志
+      （Windows 便携 + 安装包；不出 APK）
 - 历史版本（v0.16–v0.22.0）的逐版说明见 `CHANGELOG.md`
 
-最新发布：<https://github.com/Yi-One1/PointHub/releases/tag/v0.23.0>
+最新发布：<https://github.com/Yi-One1/PointHub/releases/tag/v0.24.0>
 
 当前状态与新对话接手说明见 `progress.md`；需求逐条对照见 `docs/SPEC.md`，
 重大取舍见 `DECISIONS.md`。

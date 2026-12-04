@@ -2911,6 +2911,22 @@ impl Engine {
                 account.label
             )));
         }
+        // 平台明确不支持代签（例如豆包工作必须由官方客户端点「立即签到」）：
+        // 直接给出中性结论，不写 last_checkin_at，也不留失败记录。
+        if !provider_for(account.vendor).capabilities().checkin {
+            return Ok(CheckinOutcome {
+                account_id: account.id.clone(),
+                vendor: account.vendor,
+                status: CheckinStatus::NotEligible,
+                credit: None,
+                streak_days: None,
+                message: format!(
+                    "{} 的签到需在官方客户端完成，本程序不代签",
+                    account.vendor.display()
+                ),
+                at: chrono::Local::now().timestamp(),
+            });
+        }
         // 官方快照已经确认今天签过：不要再发一次请求。Trae 等平台的旧令牌
         // 会让重复请求返回 1001，白把「今日已签」覆盖成「上次失败」。
         if let Some(snap) = self.checked_in_today_snapshot(account_id) {
@@ -3077,6 +3093,7 @@ impl Engine {
             .accounts
             .iter()
             .filter(|a| a.enabled && a.checkin_enabled && self.is_local_executor(a))
+            .filter(|a| ph_providers::provider_for(a.vendor).capabilities().checkin)
             .map(|a| a.id.clone())
             .collect();
         let mut out = Vec::new();

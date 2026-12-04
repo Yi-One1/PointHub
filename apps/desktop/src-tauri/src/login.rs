@@ -22,6 +22,7 @@ pub fn login_url(vendor: Vendor) -> &'static str {
         Vendor::TraeCn => "https://www.trae.cn",
         Vendor::QoderCn => "https://www.qoder.com",
         Vendor::HuaweiCodeArts => "https://codearts.huaweicloud.com",
+        Vendor::DoubaoWork => "https://www.doubao.com",
     }
 }
 
@@ -56,6 +57,7 @@ fn api_hosts(vendor: Vendor) -> &'static [&'static str] {
         Vendor::TraeCn => &["www.trae.cn", "trae.cn"],
         Vendor::QoderCn => &["qoder.com", "www.qoder.com"],
         Vendor::HuaweiCodeArts => &["codearts.huaweicloud.com"],
+        Vendor::DoubaoWork => &["www.doubao.com", "doubao.com"],
     }
 }
 

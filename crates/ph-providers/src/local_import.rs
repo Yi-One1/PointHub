@@ -13,6 +13,7 @@
 //! | Trae CN | `%APPDATA%\Trae CN\User\globalStorage\storage.json` | `iCubeAuthInfo://icube.cloudide`（AES-128-CBC 或明文 JSON） |
 //! | Qoder CN | `%APPDATA%\com.qodercn.app*\auth.v1.dat` | `v10` + AES-256-GCM，密钥在 `Local State`（DPAPI 保护） |
 //! | 华为云码道 | `%APPDATA%\codearts\secretStorage\*.enc` | `v10` + AES-256-GCM，密钥在 `Local State`（DPAPI 保护）；内容是 `session` + `loginContext` |
+//! | 豆包工作 | `%LOCALAPPDATA%\DoubaoWork\User Data\Default\Network\Cookies` | 整份 Cookie 库（`v10` + AES-256-GCM，密钥在 `Local State`）；客户端运行时被独占，导入前要退出客户端 |
 //!
 //! Trae / Qoder 取到的是**短期 access token**（有效期数天到一个月），过期后
 //! 客户端会自己续期，用户重新点一次「本机导入」即可，不需要手抄令牌。
@@ -105,6 +106,7 @@ fn read_credential(vendor: Vendor, home: &Path, allow_key_fetch: bool) -> Result
         Vendor::TraeCn => trae_credential(home),
         Vendor::QoderCn => qoder_credential(home),
         Vendor::HuaweiCodeArts => codearts_credential(home),
+        Vendor::DoubaoWork => doubao_credential(home),
     }
 }
 
@@ -743,6 +745,164 @@ fn pick_uid(root: &Value, keys: &[&str]) -> Option<String> {
         }
     }
     None
+}
+
+// ---------------------------------------------------------------- 豆包工作
+
+const DOUBAO_WORK_DIR: &str = "DoubaoWork";
+const DOUBAO_USER_DATA: &str = "User Data";
+
+/// 豆包工作（DoubaoWork）的登录态是整份 Chromium Cookie 库。
+///
+/// 客户端运行时 SQLite 被独占（Windows 共享冲突），所以必须先退出客户端。
+/// 这一点在错误信息里说清楚，别让人以为是「没装客户端」。
+fn doubao_credential(home: &Path) -> Result<LocalCredential> {
+    #[cfg(not(windows))]
+    {
+        let _ = home;
+        return Err(Error::Unsupported("本机导入仅支持 Windows".into()));
+    }
+    #[cfg(windows)]
+    {
+        let root = home
+            .join("AppData")
+            .join("Local")
+            .join(DOUBAO_WORK_DIR)
+            .join(DOUBAO_USER_DATA);
+        if !root.is_dir() {
+            return Err(Error::NotFound(
+                "没找到豆包工作客户端的数据目录。请先安装并登录豆包工作客户端。".into(),
+            ));
+        }
+        let cookies_path = root.join("Default").join("Network").join("Cookies");
+        if !cookies_path.is_file() {
+            return Err(Error::NotFound(
+                "没找到豆包工作的 Cookie 数据库。请打开客户端并确认已登录。".into(),
+            ));
+        }
+        let key = read_safe_storage_key(&root, "豆包工作")?;
+
+        let temp =
+            std::env::temp_dir().join(format!("pointhub-doubao-cookies-{}.db", std::process::id()));
+        let copied = std::fs::copy(&cookies_path, &temp);
+        let rows = match copied {
+            Ok(_) => {
+                let rows = crate::cookie_db::read_cookies(&temp);
+                let _ = std::fs::remove_file(&temp);
+                rows?
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&temp);
+                // 32/33 = ERROR_SHARING_VIOLATION / ERROR_LOCK_VIOLATION
+                if matches!(e.raw_os_error(), Some(32) | Some(33) | Some(5))
+                    || e.kind() == std::io::ErrorKind::PermissionDenied
+                {
+                    return Err(Error::Invalid(
+                        "豆包工作正在运行，Cookie 数据库被独占。请先在托盘退出客户端再导入，或改用「网页登录」。"
+                            .into(),
+                    ));
+                }
+                return Err(Error::Io(format!("读取豆包工作 Cookie 失败：{e}")));
+            }
+        };
+
+        let mut parts: Vec<String> = Vec::new();
+        let mut has_session = false;
+        let mut has_user = false;
+        for row in rows {
+            if !row.host.to_ascii_lowercase().contains("doubao.com") || row.name.is_empty() {
+                continue;
+            }
+            let value = if !row.plain.trim().is_empty() {
+                row.plain.trim().to_string()
+            } else {
+                decode_chromium_cookie(&key, &row.encrypted).unwrap_or_default()
+            };
+            if value.is_empty() {
+                continue;
+            }
+            match row.name.as_str() {
+                "sessionid" | "sessionid_ss" => has_session = true,
+                "uid_tt" | "uid_tt_ss" | "sid_tt" => has_user = true,
+                _ => {}
+            }
+            parts.push(format!("{}={value}", row.name));
+        }
+        if parts.is_empty() || !has_session || !has_user {
+            return Err(Error::Auth(
+                "豆包工作客户端当前未登录（Cookie 里没有会话）。请打开客户端登录后再试。".into(),
+            ));
+        }
+
+        let (uid, nickname) = doubao_state_identity(&root);
+        let detail = match nickname.as_deref() {
+            Some(name) => format!("已找到豆包工作客户端登录态（{name}）"),
+            None => "已找到豆包工作客户端登录态".to_string(),
+        };
+        Ok(LocalCredential {
+            credential: Credential {
+                cookie: Some(parts.join("; ")),
+                user_agent: Some(crate::doubao::UA.to_string()),
+                platform_uid: uid,
+                nickname: nickname.clone(),
+                ..Default::default()
+            },
+            detail,
+            nickname,
+        })
+    }
+}
+
+/// Chromium 129+ 的 Cookie 明文前会带 32 字节 `SHA256(host)`；带前缀时剥掉。
+///
+/// 判断依据是前 32 字节里出现的控制字符——真正的 Cookie 值不会是二进制。
+fn decode_chromium_cookie(key: &[u8], raw: &[u8]) -> Option<String> {
+    if raw.len() < 3 + 12 + 16 || &raw[..3] != b"v10" {
+        return None;
+    }
+    let nonce = &raw[3..15];
+    let plain = client_crypto::aes256_gcm_decrypt(key, nonce, &raw[15..]).ok()?;
+    let body = if plain.len() > 32 && plain[..32].iter().any(|b| *b < 0x20 || *b > 0x7e) {
+        &plain[32..]
+    } else {
+        &plain[..]
+    };
+    Some(String::from_utf8_lossy(body).into_owned())
+}
+
+/// 从 `Local State` 里取平台 uid 与昵称（不联网，纯本地）。
+fn doubao_state_identity(root: &Path) -> (Option<String>, Option<String>) {
+    let Ok(raw) = std::fs::read(root.join("Local State")) else {
+        return (None, None);
+    };
+    let Ok(state) = serde_json::from_slice::<Value>(&raw) else {
+        return (None, None);
+    };
+    let Some(blob) = state
+        .pointer("/saman/local_storage_app_for_web/enterprise")
+        .and_then(Value::as_str)
+    else {
+        return (None, None);
+    };
+    let Ok(inner) = serde_json::from_str::<Value>(blob) else {
+        return (None, None);
+    };
+    // `x-tt-multi-sids` 形如 `<uid>%<sid>`，前段就是平台 user_id（实测与
+    // `/passport/account/info/v2/` 的 user_id_str 完全一致）。
+    let uid = inner
+        .get("x-tt-multi-sids")
+        .and_then(Value::as_str)
+        .and_then(|s| s.split('%').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let nickname = inner
+        .pointer("/samantha-web-multi-user-profile-store/multiUserProfiles/0/nickname")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    (uid, nickname)
 }
 
 fn home_dir() -> Option<PathBuf> {

@@ -10,6 +10,8 @@
 
 pub mod client_crypto;
 pub mod codearts;
+pub mod cookie_db;
+pub mod doubao;
 pub mod http;
 pub mod identity;
 pub mod local_import;
@@ -161,6 +163,7 @@ pub fn provider_for(vendor: Vendor) -> Box<dyn Provider> {
         Vendor::TraeCn => Box::new(trae::TraeCnProvider::new()),
         Vendor::QoderCn => Box::new(qoder::QoderCnProvider::new()),
         Vendor::HuaweiCodeArts => Box::new(codearts::HuaweiCodeArtsProvider::new()),
+        Vendor::DoubaoWork => Box::new(doubao::DoubaoWorkProvider::new()),
     }
 }
 

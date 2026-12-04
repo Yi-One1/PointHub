@@ -588,7 +588,8 @@ mod tests {
                 Vendor::QoderCn,
                 Vendor::TraeCn,
                 Vendor::WorkBuddy,
-                Vendor::HuaweiCodeArts
+                Vendor::HuaweiCodeArts,
+                Vendor::DoubaoWork
             ],
             "用户排过的在前，未列出的补在末尾"
         );
@@ -601,7 +602,8 @@ mod tests {
                 Vendor::TraeCn,
                 Vendor::WorkBuddy,
                 Vendor::QoderCn,
-                Vendor::HuaweiCodeArts
+                Vendor::HuaweiCodeArts,
+                Vendor::DoubaoWork
             ]
         );
     }

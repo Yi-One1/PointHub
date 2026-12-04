@@ -14,6 +14,7 @@ import pointsInk from "./assets/points/points-ink.png";
 import pointsJade from "./assets/points/points-jade.png";
 import pointsRuby from "./assets/points/points-ruby.png";
 import vendorHuaweiCodeArts from "./assets/vendors/huawei-codedao.svg";
+import vendorDoubaoWork from "./assets/vendors/doubao-work.svg";
 import vendorQoder from "./assets/vendors/qoder.png";
 import vendorTrae from "./assets/vendors/trae.png";
 import vendorWorkBuddy from "./assets/vendors/workbuddy.png";
@@ -41,6 +42,7 @@ export const VENDOR_ICON: Record<string, string> = {
   "trae-cn": vendorTrae,
   "qoder-cn": vendorQoder,
   "huawei-codedao": vendorHuaweiCodeArts,
+  "doubao-work": vendorDoubaoWork,
 };
 
 /** 平台显示名：活动流水里用来区分不同平台的同名账号。 */
@@ -49,4 +51,5 @@ export const VENDOR_NAME: Record<string, string> = {
   "trae-cn": "Trae",
   "qoder-cn": "Qoder",
   "huawei-codedao": "华为云码道",
+  "doubao-work": "豆包工作",
 };

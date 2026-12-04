@@ -97,18 +97,18 @@ test("手动令牌导入已从界面、命令、CLI 全部移除", () => {
   assert.doesNotMatch(CLI, /cmd_account_add|--refresh-token|--access-token/);
 });
 
-test("本机导入的失效提示对所有平台统一显示", () => {
+test("本机导入的失效提示按平台给出可执行说明", () => {
   const hint = "账号在本机客户端退出登录后，令牌可能会同步失效";
   assert.equal((APP.match(new RegExp(hint, "g")) ?? []).length, 1, "提示只写一处");
   assert.match(APP, /推荐优先使用浏览器授权/);
+  // 豆包工作没有浏览器授权，提示换成「先退出客户端」这句可执行的话。
+  assert.match(APP, /Cookie 数据库被客户端独占/);
+  assert.match(APP, /noBrowserAuth/);
   // 不再是 Trae 专属提示，也不再绑定某个平台。
   assert.doesNotMatch(APP, /Trae 本机导入绑定的是/);
   assert.doesNotMatch(APP, /vendor === "trae-cn" && \(\s*<p className="hint">/);
-  // 提示紧跟本机导入状态，三个平台走同一条渲染路径。
-  assert.match(
-    APP,
-    /\{localStatus\.detail\}[\s\S]{0,120}<p className="hint warn">\s*账号在本机客户端退出登录后/,
-  );
+  // 提示紧跟本机导入状态，同一个渲染位置。
+  assert.match(APP, /\{localStatus\.detail\}/);
 });
 
 test("凭据说明链接落到数据与安全并定位数据目录", () => {

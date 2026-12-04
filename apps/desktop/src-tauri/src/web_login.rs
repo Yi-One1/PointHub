@@ -64,6 +64,12 @@ fn config_for(vendor: Vendor) -> Option<WebLoginConfig> {
             domain_marker: "huaweicloud.com",
             name: "华为云码道",
         }),
+        Vendor::DoubaoWork => Some(WebLoginConfig {
+            // 豆包工作的签到状态与额度都在网页端；登录后会话长期有效（客户端同源）。
+            login_url: ph_providers::doubao::LOGIN_URL,
+            domain_marker: "doubao.com",
+            name: "豆包工作",
+        }),
         _ => None,
     }
 }
@@ -177,6 +183,9 @@ fn start(app: AppHandle, account: Account, config: WebLoginConfig) -> Result<(),
                 // Trae 只看 sessionid 不够：登录页刚打开时会有匿名会话，
                 // 必须等 `uid_tt` 下发才算真正登录。
                 Vendor::TraeCn => trae_cookie_header(&cookies),
+                // 豆包与 Trae 同属字节账号体系：只有匿名的 ttwid 不算登录，
+                // 必须同时拿到 sessionid 与 uid_tt/sid_tt。
+                Vendor::DoubaoWork => doubao_cookie_header(&cookies),
                 _ => cookie_header(&cookies, config.domain_marker),
             };
             let Some(cookie) = cookie else {
@@ -205,6 +214,13 @@ fn start(app: AppHandle, account: Account, config: WebLoginConfig) -> Result<(),
                 // 华为云码道：门户未登录会返回 804 字节跳转页，有内容才算登录成功。
                 Vendor::HuaweiCodeArts => {
                     ph_providers::codearts::web_session_ok(&cookie).await
+                }
+                // 豆包工作没有明细页可探，直接问账号信息：拿得到 uid 才算登录。
+                Vendor::DoubaoWork => {
+                    matches!(
+                        ph_providers::doubao::web_user_info(&cookie).await,
+                        Ok(Some(u)) if u.uid.is_some()
+                    )
                 }
                 _ => !matches!(
                     provider_for(vendor)
@@ -238,6 +254,10 @@ fn start(app: AppHandle, account: Account, config: WebLoginConfig) -> Result<(),
                         _ => (None, None),
                     }
                 }
+                Vendor::DoubaoWork => match ph_providers::doubao::web_user_info(&cookie).await {
+                    Ok(Some(u)) => (u.name, u.uid),
+                    _ => (None, None),
+                },
                 _ => (None, None),
             };
             let shown_name = web_name.clone();
@@ -379,6 +399,36 @@ fn trae_cookie_header(cookies: &[tauri::webview::Cookie<'static>]) -> Option<Str
     for c in cookies {
         if let Some(domain) = c.domain() {
             if !domain.to_ascii_lowercase().contains("trae.cn") {
+                continue;
+            }
+        }
+        let name = c.name();
+        if name.is_empty() {
+            continue;
+        }
+        if name == "sessionid" || name == "sessionid_ss" {
+            has_session = true;
+        }
+        if name == "uid_tt" || name == "uid_tt_ss" || name == "sid_tt" {
+            has_user = true;
+        }
+        parts.push(format!("{name}={}", c.value()));
+    }
+    if has_session && has_user && !parts.is_empty() {
+        Some(parts.join("; "))
+    } else {
+        None
+    }
+}
+
+#[cfg(desktop)]
+fn doubao_cookie_header(cookies: &[tauri::webview::Cookie<'static>]) -> Option<String> {
+    let mut has_session = false;
+    let mut has_user = false;
+    let mut parts = Vec::new();
+    for c in cookies {
+        if let Some(domain) = c.domain() {
+            if !domain.to_ascii_lowercase().contains("doubao.com") {
                 continue;
             }
         }

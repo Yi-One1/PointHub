@@ -4,8 +4,8 @@ use std::fmt;
 
 /// 支持的 AI Agent 平台。
 ///
-/// 序列化用稳定的短 id（`workbuddy` / `trae-cn` / `qoder-cn` / `huawei-codedao`），
-/// 落盘后不要改名，否则历史数据无法反序列化。
+/// 序列化用稳定的短 id（`workbuddy` / `trae-cn` / `qoder-cn` / `huawei-codedao` /
+/// `doubao-work`），落盘后不要改名，否则历史数据无法反序列化。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Vendor {
     #[serde(rename = "workbuddy")]
@@ -16,14 +16,18 @@ pub enum Vendor {
     QoderCn,
     #[serde(rename = "huawei-codedao")]
     HuaweiCodeArts,
+    /// 豆包工作桌面端（doubao.com 账号体系，与个人版「豆包」同一套账号）。
+    #[serde(rename = "doubao-work")]
+    DoubaoWork,
 }
 
 impl Vendor {
-    pub const ALL: [Vendor; 4] = [
+    pub const ALL: [Vendor; 5] = [
         Vendor::WorkBuddy,
         Vendor::TraeCn,
         Vendor::QoderCn,
         Vendor::HuaweiCodeArts,
+        Vendor::DoubaoWork,
     ];
 
     /// 落盘 id，稳定不可变。
@@ -33,6 +37,7 @@ impl Vendor {
             Vendor::TraeCn => "trae-cn",
             Vendor::QoderCn => "qoder-cn",
             Vendor::HuaweiCodeArts => "huawei-codedao",
+            Vendor::DoubaoWork => "doubao-work",
         }
     }
 
@@ -43,6 +48,7 @@ impl Vendor {
             Vendor::TraeCn => "Trae CN",
             Vendor::QoderCn => "Qoder CN",
             Vendor::HuaweiCodeArts => "华为云码道",
+            Vendor::DoubaoWork => "豆包工作",
         }
     }
 
@@ -50,7 +56,8 @@ impl Vendor {
     ///
     /// 依据：WorkBuddy 与 Trae 的每日额度在 00:00 重置；
     /// Qoder 的每日 100 Credits 于每天 10:00 刷新；
-    /// 华为云码道的「每日签到领 50 积分」按自然日 00:00 重置。
+    /// 华为云码道的「每日签到领 50 积分」按自然日 00:00 重置；
+    /// 豆包工作的「每日签到」同样按自然日重置（2026-12-05 实测 last_checkin_date）。
     /// 默认值故意留 10 分钟余量，避免踩在刷新瞬间。
     pub fn default_checkin_time(self) -> (u8, u8) {
         match self {
@@ -58,6 +65,7 @@ impl Vendor {
             Vendor::TraeCn => (0, 10),
             Vendor::QoderCn => (10, 10),
             Vendor::HuaweiCodeArts => (0, 10),
+            Vendor::DoubaoWork => (0, 10),
         }
     }
 
@@ -75,6 +83,7 @@ impl Vendor {
             "huawei-codedao" | "huawei-codearts" | "codearts" | "codedao" => {
                 Some(Vendor::HuaweiCodeArts)
             }
+            "doubao-work" | "doubaowork" | "doubao" | "dbwork" => Some(Vendor::DoubaoWork),
             _ => None,
         }
     }
@@ -691,7 +700,12 @@ pub struct ActivityEvent {
 }
 
 impl ActivityEvent {
-    pub fn checkin(account: &Account, at: i64, text: impl Into<String>, delta: Option<i64>) -> Self {
+    pub fn checkin(
+        account: &Account,
+        at: i64,
+        text: impl Into<String>,
+        delta: Option<i64>,
+    ) -> Self {
         Self {
             at,
             account_id: account.id.clone(),
@@ -915,6 +929,11 @@ mod tests {
         assert_eq!(Vendor::HuaweiCodeArts.id(), "huawei-codedao");
         assert_eq!(Vendor::HuaweiCodeArts.display(), "华为云码道");
         assert_eq!(Vendor::parse("CodeArts"), Some(Vendor::HuaweiCodeArts));
+        assert_eq!(Vendor::DoubaoWork.id(), "doubao-work");
+        assert_eq!(Vendor::DoubaoWork.display(), "豆包工作");
+        assert_eq!(Vendor::DoubaoWork.default_checkin_time(), (0, 10));
+        assert_eq!(Vendor::parse("DoubaoWork"), Some(Vendor::DoubaoWork));
+        assert!(!Vendor::DoubaoWork.has_travel());
     }
 
     /// 新平台的凭据字段不能把老数据读坏：没有 AK/SK 的旧凭据照常可用。

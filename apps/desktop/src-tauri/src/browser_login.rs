@@ -71,6 +71,11 @@ pub fn start(app: AppHandle, vendor: Vendor) -> Result<(), String> {
         Vendor::QoderCn => start_qoder(app),
         Vendor::TraeCn => start_trae(app),
         Vendor::HuaweiCodeArts => start_codearts(app),
+        // 豆包工作没有官方 OAuth 授权页：只能网页登录或读本机客户端会话。
+        Vendor::DoubaoWork => Err(
+            "豆包工作不支持浏览器授权：请用「网页登录」登录 doubao.com，或先退出客户端再用「本机导入」"
+                .into(),
+        ),
     }
 }
 

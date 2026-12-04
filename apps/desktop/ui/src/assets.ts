@@ -14,7 +14,7 @@ import pointsInk from "./assets/points/points-ink.png";
 import pointsJade from "./assets/points/points-jade.png";
 import pointsRuby from "./assets/points/points-ruby.png";
 import vendorHuaweiCodeArts from "./assets/vendors/huawei-codedao.svg";
-import vendorDoubaoWork from "./assets/vendors/doubao-work.svg";
+import vendorDoubaoWork from "./assets/vendors/doubao-work.png";
 import vendorQoder from "./assets/vendors/qoder.png";
 import vendorTrae from "./assets/vendors/trae.png";
 import vendorWorkBuddy from "./assets/vendors/workbuddy.png";

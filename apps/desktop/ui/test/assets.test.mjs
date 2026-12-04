@@ -55,13 +55,15 @@ test("品牌 SVG：完整图标与标记都存在且带 viewBox", () => {
   }
 });
 
-test("平台图标：三平台都是 128×128 透明 PNG", () => {
-  for (const name of ["workbuddy.png", "trae.png", "qoder.png"]) {
+test("平台图标：正方形 RGBA PNG，边长不小于 128", () => {
+  // 早期三个平台统一出 128×128；豆包工作用用户提供的 1600×1600 源图缩到 256，
+  // 所以这里不再写死 128，只守住「正方形、RGBA、够清晰」三条。
+  for (const name of ["workbuddy.png", "trae.png", "qoder.png", "doubao-work.png"]) {
     const file = path.join(ASSETS, "vendors", name);
     assert.ok(existsSync(file), `缺少平台图标 ${name}`);
     const png = readPng(file);
-    assert.equal(png.width, 128, `${name} 宽度应为 128`);
-    assert.equal(png.height, 128, `${name} 高度应为 128`);
+    assert.equal(png.width, png.height, `${name} 应为正方形`);
+    assert.ok(png.width >= 128, `${name} 边长应不小于 128，实际 ${png.width}`);
     assert.equal(png.colorType, 6, `${name} 应为 RGBA（colorType=6）`);
   }
 });
@@ -91,7 +93,9 @@ test("平台图标已裁掉多余留白（四周透明边不超过 2%）", (t) =
         "print('ok' if not bad else '\\n'.join(bad))",
         "sys.exit(1 if bad else 0)",
       ].join("\n"),
-      ...["workbuddy.png", "trae.png", "qoder.png"].map((n) => path.join(ASSETS, "vendors", n)),
+      ...["workbuddy.png", "trae.png", "qoder.png", "doubao-work.png"].map((n) =>
+        path.join(ASSETS, "vendors", n),
+      ),
     ],
     { encoding: "utf8" }
   );

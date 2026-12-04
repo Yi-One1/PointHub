@@ -108,7 +108,7 @@ pub async fn web_login(
 
     #[cfg(desktop)]
     {
-        start(app, account, config)
+        start(app, LoginTarget::Existing(account), config)
     }
     #[cfg(mobile)]
     {
@@ -117,13 +117,58 @@ pub async fn web_login(
     }
 }
 
+/// 没有 OAuth 授权页的平台（豆包工作）用：登录成功后直接建账号。
+///
+/// 与 `web_login` 的区别只有落库方式——窗口、轮询、身份校验都是同一套代码，
+/// 避免两条登录路径慢慢长歪。
+#[tauri::command]
+pub async fn web_login_new(
+    app: AppHandle,
+    state: State<'_, SharedState>,
+    vendor: String,
+) -> Result<(), String> {
+    crate::commands::remote_guard(state.inner()).await?;
+    let v = Vendor::parse(&vendor).ok_or_else(|| format!("不认识的平台：{vendor}"))?;
+    let config = config_for(v)
+        .ok_or_else(|| format!("{} 不支持网页登录", v.display()))?;
+
+    #[cfg(desktop)]
+    {
+        start(app, LoginTarget::New(v), config)
+    }
+    #[cfg(mobile)]
+    {
+        let _ = (app, v, config);
+        Err("手机端暂不支持网页登录，请在电脑上操作".into())
+    }
+}
+
+/// 网页登录的目标：给已有账号补会话，还是登录后直接建一个新账号。
+///
+/// 后者用于没有 OAuth 授权页的平台（豆包工作）：它给不出可换令牌的授权码，
+/// 只能在本应用的登录窗口里登一次，把网页会话落库。
 #[cfg(desktop)]
-fn start(app: AppHandle, account: Account, config: WebLoginConfig) -> Result<(), String> {
+enum LoginTarget {
+    Existing(Account),
+    New(Vendor),
+}
+
+#[cfg(desktop)]
+fn start(app: AppHandle, target: LoginTarget, config: WebLoginConfig) -> Result<(), String> {
     use tauri::{WebviewUrl, WebviewWindowBuilder};
 
-    let account_id = account.id.clone();
-    let label = account.label.clone();
-    let vendor = account.vendor;
+    let vendor = match &target {
+        LoginTarget::Existing(a) => a.vendor,
+        LoginTarget::New(v) => *v,
+    };
+    let account_id = match &target {
+        LoginTarget::Existing(a) => a.id.clone(),
+        LoginTarget::New(_) => String::new(),
+    };
+    let title_suffix = match &target {
+        LoginTarget::Existing(a) => format!(" · {}", a.label),
+        LoginTarget::New(_) => String::new(),
+    };
 
     // 上一次没关的窗口先关掉，保证 Cookie 来自这一次登录。
     if let Some(old) = app.get_webview_window(WINDOW) {
@@ -134,7 +179,7 @@ fn start(app: AppHandle, account: Account, config: WebLoginConfig) -> Result<(),
         .parse()
         .map_err(|e| format!("登录地址不合法：{e}"))?;
     let window = WebviewWindowBuilder::new(&app, WINDOW, WebviewUrl::External(url.clone()))
-        .title(format!("登录 {} · {label}", config.name))
+        .title(format!("登录 {}{title_suffix}", config.name))
         .inner_size(1120.0, 780.0)
         .min_inner_size(860.0, 600.0)
         .center()
@@ -210,6 +255,12 @@ fn start(app: AppHandle, account: Account, config: WebLoginConfig) -> Result<(),
             };
             let today = chrono::Local::now().date_naive();
             let from = today - chrono::Duration::days(6);
+            // 验证接口需要一个 Account：新账号模式还没建号，用同平台的临时壳就够了
+            // （明细接口只认 vendor 与 id，不读账号名）。
+            let probe = match &target {
+                LoginTarget::Existing(a) => a.clone(),
+                LoginTarget::New(v) => Account::new(*v, "probe", "probe"),
+            };
             let valid = match vendor {
                 // 华为云码道：门户未登录会返回 804 字节跳转页，有内容才算登录成功。
                 Vendor::HuaweiCodeArts => {
@@ -224,7 +275,7 @@ fn start(app: AppHandle, account: Account, config: WebLoginConfig) -> Result<(),
                 }
                 _ => !matches!(
                     provider_for(vendor)
-                        .usage_page(&account, &candidate, from, today, 1, 10)
+                        .usage_page(&probe, &candidate, from, today, 1, 10)
                         .await,
                     Err(Error::Auth(_))
                 ),
@@ -262,36 +313,70 @@ fn start(app: AppHandle, account: Account, config: WebLoginConfig) -> Result<(),
             };
             let shown_name = web_name.clone();
 
-            let saved = {
+            // 两种目标走不同的落库方式：已有账号补会话，或直接建一个新账号。
+            enum Saved {
+                Updated(Option<bool>),
+                Created { id: String, label: String, existed: bool },
+            }
+            let saved: Result<Saved, ph_core::Error> = {
                 let state = handle.state::<SharedState>();
                 let mut engine = state.engine.lock().await;
-                engine.set_web_cookie(&account_id, cookie, web_name, web_uid, csrf)
+                match &target {
+                    LoginTarget::Existing(_) => engine
+                        .set_web_cookie(&account_id, cookie, web_name, web_uid, csrf)
+                        .map(Saved::Updated),
+                    LoginTarget::New(v) => engine
+                        .create_web_account(*v, None, cookie, web_name, web_uid, csrf)
+                        .map(|(acc, existed)| Saved::Created {
+                            id: acc.id,
+                            label: acc.label,
+                            existed,
+                        }),
+                }
             };
             match saved {
-                Ok(matches) => {
+                Ok(saved) => {
                     crate::login::logln(
                         &handle,
                         &format!("已保存 {} 网页登录态", config.name),
                     );
                     // 只记名字与有效期，不记值：下次「能撑多久」就有据可查。
                     log_cookie_lifetimes(&handle, &cookies, config.domain_marker);
-                    let message = match matches {
-                        Some(true) => match shown_name {
-                            Some(name) => format!("网页登录成功，网页账号「{name}」与导入账号一致"),
-                            None => "网页登录成功，网页账号与导入账号一致".into(),
-                        },
-                        Some(false) => match shown_name {
-                            Some(name) => format!(
-                                "网页登录成功，但网页账号「{name}」与导入账号不一致，请确认是否登错号"
-                            ),
-                            None => {
-                                "网页登录成功，但网页账号与导入账号不一致，请确认是否登错号"
-                                    .into()
-                            }
-                        },
-                        None => "网页登录成功，已开始读取官方明细".into(),
+                    let (target_id, message) = match saved {
+                        Saved::Updated(matches) => {
+                            let message = match matches {
+                                Some(true) => match shown_name {
+                                    Some(name) => {
+                                        format!("网页登录成功，网页账号「{name}」与导入账号一致")
+                                    }
+                                    None => "网页登录成功，网页账号与导入账号一致".into(),
+                                },
+                                Some(false) => match shown_name {
+                                    Some(name) => format!(
+                                        "网页登录成功，但网页账号「{name}」与导入账号不一致，请确认是否登错号"
+                                    ),
+                                    None => {
+                                        "网页登录成功，但网页账号与导入账号不一致，请确认是否登错号"
+                                            .into()
+                                    }
+                                },
+                                None => "网页登录成功，已开始读取官方明细".into(),
+                            };
+                            (account_id.clone(), message)
+                        }
+                        // 新账号：直接把新 id 交给界面，前端据此刷新并高亮。
+                        Saved::Created { id, label, existed } => {
+                            let message = if existed {
+                                format!("已更新账号「{label}」的网页登录态")
+                            } else {
+                                format!("已添加账号「{label}」")
+                            };
+                            (id, message)
+                        }
                     };
-                    announce(&handle, &account_id, true, &message);
+                    announce(&handle, &target_id, true, &message);
+                    // 新建账号时主界面还不知道多了这一条：让它重拉一次状态。
+                    let _ = handle.emit("ph://changed", ());
                 }
                 Err(e) => {
                     crate::login::logln(

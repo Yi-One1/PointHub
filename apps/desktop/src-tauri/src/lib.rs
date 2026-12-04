@@ -142,6 +142,7 @@ pub fn run() {
             commands::credit_scope_both,
             commands::usage_detail,
             web_login::web_login,
+            web_login::web_login_new,
             commands::set_account_enabled,
             commands::save_settings,
             commands::set_platform_order,

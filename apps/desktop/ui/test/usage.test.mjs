@@ -265,8 +265,14 @@ test("G2 网页登录：软件内开窗、只存 Cookie、成功后通知明细�
   assert.ok(WEB_LOGIN.includes("sessionid"));
   assert.ok(WEB_LOGIN.includes("web_user_info(&cookie)"));
   assert.ok(
-    WEB_LOGIN.includes("engine.set_web_cookie(&account_id, cookie, web_name, web_uid, csrf)"),
+    WEB_LOGIN.includes(".set_web_cookie(&account_id, cookie, web_name, web_uid, csrf)"),
   );
+  // 没有 OAuth 授权页的平台（豆包工作）：同一个窗口，登录成功后直接建账号。
+  assert.ok(LIB.includes("web_login::web_login_new"));
+  assert.ok(
+    WEB_LOGIN.includes(".create_web_account(*v, None, cookie, web_name, web_uid, csrf)"),
+  );
+  assert.ok(API.includes('invoke<void>("web_login_new"'));
   // 每次打开先清掉旧网页登录态，保证登错号后能换号
   assert.ok(WEB_LOGIN.includes("clear_all_browsing_data"));
   // 只看到 sessionid 不能算登录完成：登录页的匿名会话也会带 sessionid
@@ -507,4 +513,11 @@ test("明细页平台与账号选择始终同源", () => {
     USAGE_SCREEN.includes("if (a && a.vendor !== platformId) setPlatformId(a.vendor);"),
     "账号换了平台也要同步平台框",
   );
+});
+
+test("豆包工作的网页登录入口与其它平台同处：明细页，不在账号行", () => {
+  // 入口只放在明细区域是本项目的既有约定（见 UsageLoginHint 注释）。
+  // 豆包此前在账号行单独放了一个 ↻ 按钮，这正是「和其它平台不一致」的来源。
+  assert.ok(USAGE_LIST.includes('vendor === "doubao-work"'), "豆包要能显示网页登录入口");
+  assert.ok(!APP.includes("登录网页"), "账号行不再单独放「登录网页」按钮");
 });

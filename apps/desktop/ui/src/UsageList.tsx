@@ -40,7 +40,9 @@ export function supportsWebLogin(vendor: string): boolean {
     isTraeVendor(vendor) ||
     vendor === "qoder-cn" ||
     vendor === "qoder" ||
-    vendor === "huawei-codedao"
+    vendor === "huawei-codedao" ||
+    // 豆包工作没有 OAuth：网页会话是它唯一的登录态，重登入口和其它平台放在同一处。
+    vendor === "doubao-work"
   );
 }
 

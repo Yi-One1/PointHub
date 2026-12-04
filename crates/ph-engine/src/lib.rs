@@ -2162,6 +2162,38 @@ impl Engine {
         Ok(matches)
     }
 
+    /// 用一次网页登录直接建账号（平台没有 OAuth 授权页时用）。
+    ///
+    /// 豆包工作这类平台只能在应用内打开网页登录：登录成功拿到的是一份网页会话，
+    /// 不是可以换令牌的授权码。这里把会话连同平台 uid 一起落库，并交给
+    /// `upsert_account` 按 uid 去重——重复登录同一个号只会更新凭据，不会多一条。
+    pub fn create_web_account(
+        &mut self,
+        vendor: Vendor,
+        label: Option<String>,
+        cookie: String,
+        web_name: Option<String>,
+        web_uid: Option<String>,
+        web_csrf: Option<String>,
+    ) -> Result<(Account, bool)> {
+        let cred = Credential {
+            cookie: Some(cookie),
+            web_name: web_name.clone(),
+            web_uid: web_uid.clone(),
+            platform_uid: web_uid,
+            web_csrf,
+            web_login_at: Some(chrono::Local::now().timestamp()),
+            ..Default::default()
+        };
+        // 有昵称就用昵称当默认名字，和本机导入保持一致。
+        let label = label
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| web_name.filter(|s| !s.trim().is_empty()))
+            .unwrap_or_else(|| format!("{} 账号", vendor.display()));
+        let (account, existed, _merged) = self.upsert_account(vendor, label, cred)?;
+        Ok((account, existed))
+    }
+
     /// 取回区间内全部官方明细行（自动翻页）；同时告诉调用方是否只是每日合计。
     ///
     /// 首页按平台允许的最大页大小请求，拿到 `total` 后把剩余页按每批 4 个并发：
@@ -5886,6 +5918,47 @@ mod tests {
         let stored = e.vault.get(&acc.id).unwrap().clone();
         let at = stored.web_login_at.expect("登录时间必须落盘");
         assert!(at >= before && at <= chrono::Local::now().timestamp());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn web_login_new_creates_one_account_per_platform_uid() {
+        // 没有 OAuth 的平台（豆包工作）靠网页登录建号：同一个号重复登录
+        // 必须只更新凭据，不能每次都多一条。
+        let dir = tmpdir("web-new-account");
+        let mut e = Engine::open(Some(dir.clone())).unwrap();
+
+        let (first, existed) = e
+            .create_web_account(
+                Vendor::DoubaoWork,
+                None,
+                "sessionid=first".into(),
+                Some("豆包用户".into()),
+                Some("uid-1001".into()),
+                None,
+            )
+            .unwrap();
+        assert!(!existed, "第一次登录要新建账号");
+        assert_eq!(first.label, "豆包用户", "默认名字取网页昵称");
+
+        let (again, existed) = e
+            .create_web_account(
+                Vendor::DoubaoWork,
+                None,
+                "sessionid=second".into(),
+                Some("豆包用户".into()),
+                Some("uid-1001".into()),
+                None,
+            )
+            .unwrap();
+        assert!(existed, "同一 uid 再登录只更新凭据");
+        assert_eq!(again.id, first.id);
+        assert_eq!(e.accounts().len(), 1, "不能留下两条同 uid 的记录");
+        assert_eq!(
+            e.vault.get(&first.id).and_then(|c| c.cookie.clone()),
+            Some("sessionid=second".into()),
+            "凭据应换成最新的会话"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

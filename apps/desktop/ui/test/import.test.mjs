@@ -101,9 +101,12 @@ test("本机导入的失效提示按平台给出可执行说明", () => {
   const hint = "账号在本机客户端退出登录后，令牌可能会同步失效";
   assert.equal((APP.match(new RegExp(hint, "g")) ?? []).length, 1, "提示只写一处");
   assert.match(APP, /推荐优先使用浏览器授权/);
-  // 豆包工作没有浏览器授权，提示换成「先退出客户端」这句可执行的话。
+  // 豆包工作的 Cookie 库被客户端独占，提示换成「先退出客户端」这句可执行的话。
   assert.match(APP, /Cookie 数据库被客户端独占/);
-  assert.match(APP, /noBrowserAuth/);
+  assert.match(APP, /webLoginInApp/);
+  // 浏览器授权入口对所有平台都在：不再按平台把「浏览器授权」藏起来。
+  assert.doesNotMatch(APP, /noBrowserAuth/);
+  assert.match(APP, /<button[\s\S]{0,300}浏览器授权（推荐）/);
   // 不再是 Trae 专属提示，也不再绑定某个平台。
   assert.doesNotMatch(APP, /Trae 本机导入绑定的是/);
   assert.doesNotMatch(APP, /vendor === "trae-cn" && \(\s*<p className="hint">/);

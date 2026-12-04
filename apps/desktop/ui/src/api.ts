@@ -63,6 +63,11 @@ export const api = {
     }),
   /** 打开软件内网页登录窗口，成功后把 Cookie 保存到该账号并发 ph://web-login 事件 */
   webLogin: (accountId: string) => invoke<void>("web_login", { accountId }),
+  /**
+   * 没有 OAuth 授权页的平台用：打开同一个登录窗口，登录成功后直接建账号。
+   * 豆包工作走这条，入口位置与其它平台的「浏览器授权」一致。
+   */
+  webLoginNew: (vendor: string) => invoke<void>("web_login_new", { vendor }),
   /** 改账号名；改过之后重复导入不再用平台昵称覆盖 */
   renameAccount: (id: string, label: string) =>
     invoke<string>("rename_account", { id, label }),

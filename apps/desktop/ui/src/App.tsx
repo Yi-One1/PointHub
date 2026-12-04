@@ -642,16 +642,6 @@ function Overview({
   // 月度统计/年度统计在左侧「统计」页（`onOpenTrends`）。
   const [modalScope, setModalScope] = useState<{ vendor: string | null; display: string } | null>(null);
 
-  // 豆包工作的网页会话不能续期：过期后在这里重登一次（该平台没有明细页可挂按钮）。
-  const reloginWeb = async (a: AccountView) => {
-    try {
-      await api.webLogin(a.id);
-      notify(`已打开「${a.label}」的网页登录窗口，登录成功后会自动保存`);
-    } catch (e) {
-      notify(String(e), "warn");
-    }
-  };
-
   // 总览页拖拽排序：按住手柄拖动，松手后提交顺序。
   const ovDrag = useReorderDrag(async (d) => {
     if (d.kind === "platform") {
@@ -943,16 +933,6 @@ function Overview({
                           派猫猫
                         </button>
                       )}
-                      {a.vendor === "doubao-work" && (
-                        <button
-                          className="go"
-                          onClick={() => void reloginWeb(a)}
-                          disabled={working || busy !== null}
-                          title="网页登录态过期时，用它重新登录一次"
-                        >
-                          登录网页
-                        </button>
-                      )}
                       <button
                         className={`go ${a.can_checkin ? "solid" : ""}`}
                         onClick={() => onCheckinOne(a)}
@@ -960,18 +940,10 @@ function Overview({
                         title={
                           a.can_checkin
                             ? a.schedule_text
-                            : a.vendor === "doubao-work"
-                              ? "请在豆包工作客户端点「立即签到」"
-                              : "该平台签到端点待实测"
+                            : "该平台的签到需要在官方客户端完成，本程序不代签"
                         }
                       >
-                        {working
-                          ? "处理中"
-                          : a.can_checkin
-                            ? "签到"
-                            : a.vendor === "doubao-work"
-                              ? "客户端签到"
-                              : "待实测"}
+                        {working ? "处理中" : a.can_checkin ? "签到" : "客户端签到"}
                       </button>
                       <button
                         className={`switch mini ${a.enabled ? "on" : ""}`}
@@ -1149,20 +1121,22 @@ function statusOf(a: AccountView): { kind: string; text: string; hint: string } 
       hint: a.snapshot_note?.trim() || "平台没有给该账号签到任务，已暂停自动签到",
     };
   }
-  // 豆包工作的领取接口被官方风控挡着（710010702），只能在客户端点「立即签到」。
-  // 签到状态照样能读，所以给「待签到」并直说该怎么做，不写成「未接入」。
-  if (!a.can_checkin && a.vendor === "doubao-work") {
+  // 本程序不能代签、但平台给了签到状态（豆包工作只能在官方客户端点「立即签到」）：
+  // 给「待签到/已签到」并直说该怎么做，不写成「未接入」。
+  if (!a.can_checkin) {
     if (a.checked_in_today === true) {
       return { kind: "ok", text: "已签到", hint: "今天已领到" };
     }
-    return {
-      kind: "todo",
-      text: "待签到",
-      hint: a.snapshot_note?.trim() || "请在豆包工作客户端点「立即签到」",
-    };
+    if (a.checked_in_today === false) {
+      return {
+        kind: "todo",
+        text: "待签到",
+        hint: a.snapshot_note?.trim() || "需要在官方客户端完成签到",
+      };
+    }
+    // 连状态都读不到：这才是「未接入」，别让人一直等一个不会发生的动作。
+    return { kind: "idle", text: "未接入", hint: "该平台签到端点待实测" };
   }
-  // 能力不支持时不给「待签到」——那会让人一直等一个不会发生的动作。
-  if (!a.can_checkin) return { kind: "idle", text: "未接入", hint: "该平台签到端点待实测" };
   if (a.checked_in_today === true) return { kind: "ok", text: "已签到", hint: "今天已领到" };
   if (a.checked_in_today === false) return { kind: "todo", text: "待签到", hint: "今天还没领" };
   // 今天采样成功、但平台没有给出「今天是否已签」（常见于领取窗口还没开）：
@@ -1231,9 +1205,10 @@ function AccountsPage({
   const localStatus = local.find((l) => l.vendor === vendor);
   // 手机端没有 CodeArts 登录态，也不支持网页登录；先在电脑导入，再「连接电脑」使用。
   const phoneHuaweiUnsupported = isPhone && vendor === "huawei-codedao";
-  // 豆包工作没有官方 OAuth 授权页：只能读本机客户端会话或网页登录。
-  const noBrowserAuth = vendor === "doubao-work";
-  const effectiveMode = noBrowserAuth ? "local" : mode;
+  // 豆包工作没有官方 OAuth 授权页：授权在**本应用的登录窗口**里完成，
+  // 登录成功后直接建账号。入口位置与其它平台的「浏览器授权」完全一致，
+  // 只有「在哪登录」和「拿什么落库」不同——这是平台本身的差异，不是界面分叉。
+  const webLoginInApp = vendor === "doubao-work";
 
   // 本机导入只在电脑上探测；手机上没有客户端，也不该多一次 IPC。
   useEffect(() => {
@@ -1274,14 +1249,19 @@ function AccountsPage({
     }
   };
 
-  // 豆包工作的网页会话不能续期，过期后只能重登一次；入口放在账号行里，
-  // 因为该平台没有官方明细页可以挂「登录网页」按钮。
-  const reloginWeb = async (a: AccountView) => {
+  // 没有 OAuth 授权页的平台：同一个入口，改成在应用内登录窗口里完成，登录后直接建账号。
+  const startWebLoginNew = async () => {
+    setOpening(true);
+    setAuthUrl("");
     try {
-      await api.webLogin(a.id);
-      notify(`已打开「${a.label}」的网页登录窗口，登录成功后会自动保存`);
+      await api.webLoginNew(vendor);
+      notify(
+        `已打开 ${cap?.display ?? vendor} 登录窗口，登录完成后会自动添加账号`,
+      );
     } catch (e) {
       notify(String(e), "warn");
+    } finally {
+      setOpening(false);
     }
   };
 
@@ -1513,27 +1493,15 @@ function AccountsPage({
                           </>
                         )}
                       </div>
-                      {a.vendor === "doubao-work" ? (
-                        <button
-                          className="icon-btn"
-                          title="重新登录网页（会话过期时用）"
-                          aria-label={`重新登录 ${a.label} 的网页账号`}
-                          onClick={() => void reloginWeb(a)}
-                          disabled={busy !== null}
-                        >
-                          ↻
-                        </button>
-                      ) : (
-                        <button
-                          className="icon-btn"
-                          title="积分明细"
-                          aria-label={`查看 ${a.label} 的积分明细`}
-                          onClick={() => onOpenUsage(a.id)}
-                          disabled={!a.has_credential}
-                        >
-                          <IconList />
-                        </button>
-                      )}
+                      <button
+                        className="icon-btn"
+                        title="积分明细"
+                        aria-label={`查看 ${a.label} 的积分明细`}
+                        onClick={() => onOpenUsage(a.id)}
+                        disabled={!a.has_credential}
+                      >
+                        <IconList />
+                      </button>
                       <button className="icon-btn" title="删除" onClick={() => setTarget(a)} disabled={busy !== null}>
                         <IconTrash />
                       </button>
@@ -1571,7 +1539,7 @@ function AccountsPage({
               </div>
               {cap && !cap.checkin && (
                 <p className="hint warn">
-                  {vendor === "doubao-work"
+                  {webLoginInApp
                     ? "豆包工作的签到必须在官方客户端点「立即签到」：导入后只读取额度与签到状态，不代签。"
                     : `${cap.display} 当前版本只做展示，签到端点待实测。导入后不会自动签到。`}
                 </p>
@@ -1581,17 +1549,15 @@ function AccountsPage({
             <div className="field">
               <label>导入方式</label>
               <div className="seg">
-                {!noBrowserAuth && (
-                  <button
-                    className={`seg-item ${mode === "browser" ? "active" : ""}`}
-                    onClick={() => setMode("browser")}
-                  >
-                    浏览器授权（推荐）
-                  </button>
-                )}
+                <button
+                  className={`seg-item ${mode === "browser" ? "active" : ""}`}
+                  onClick={() => setMode("browser")}
+                >
+                  浏览器授权（推荐）
+                </button>
                 {!isPhone && (
                   <button
-                    className={`seg-item ${effectiveMode === "local" ? "active" : ""}`}
+                    className={`seg-item ${mode === "local" ? "active" : ""}`}
                     onClick={() => setMode("local")}
                   >
                     本机导入
@@ -1605,27 +1571,46 @@ function AccountsPage({
               )}
             </div>
 
-            {effectiveMode === "browser" ? (
+            {mode === "browser" ? (
               <>
-                <ol className="steps">
-                  <li>
-                    <strong>打开授权页</strong>：点击下方按钮，系统默认浏览器会新开一个标签页
-                    （不会新开窗口）。
-                  </li>
-                  <li>
-                    <strong>完成授权</strong>：在该页面登录，并点击「授权」；看到成功提示后即可关闭标签页。
-                  </li>
-                  <li>
-                    <strong>确认结果</strong>：返回本应用，导入会自动完成并显示账户余额，
-                    用于确认令牌确实可用。
-                  </li>
-                </ol>
+                {webLoginInApp ? (
+                  <ol className="steps">
+                    <li>
+                      <strong>打开登录窗口</strong>：点击下方按钮，会在本应用内打开一个登录窗口
+                      （不占用你的浏览器）。
+                    </li>
+                    <li>
+                      <strong>完成登录</strong>：在窗口里登录豆包账号，看到已登录的对话页即可。
+                    </li>
+                    <li>
+                      <strong>确认结果</strong>：窗口会自动关闭，账号自动添加并读出余额与签到状态。
+                    </li>
+                  </ol>
+                ) : (
+                  <ol className="steps">
+                    <li>
+                      <strong>打开授权页</strong>：点击下方按钮，系统默认浏览器会新开一个标签页
+                      （不会新开窗口）。
+                    </li>
+                    <li>
+                      <strong>完成授权</strong>：在该页面登录，并点击「授权」；看到成功提示后即可关闭标签页。
+                    </li>
+                    <li>
+                      <strong>确认结果</strong>：返回本应用，导入会自动完成并显示账户余额，
+                      用于确认令牌确实可用。
+                    </li>
+                  </ol>
+                )}
                 <button
                   className="btn primary block"
-                  onClick={startBrowserLogin}
+                  onClick={webLoginInApp ? startWebLoginNew : startBrowserLogin}
                   disabled={opening || phoneHuaweiUnsupported}
                 >
-                  {opening ? "正在打开…" : `用浏览器授权 ${cap?.display ?? "平台"}`}
+                  {opening
+                    ? "正在打开…"
+                    : webLoginInApp
+                      ? `登录 ${cap?.display ?? "平台"} 网页`
+                      : `用浏览器授权 ${cap?.display ?? "平台"}`}
                 </button>
                 {authUrl && (
                   <p className="hint">
@@ -1635,8 +1620,9 @@ function AccountsPage({
                   </p>
                 )}
                 <p className="hint">
-                  走的是平台官方授权：软件只拿到一个由你本人确认过的令牌（含续期令牌），加密存在本机；
-                  不读取你浏览器的任何数据，也不用另开一个专用浏览器。
+                  {webLoginInApp
+                    ? "登录成功后只保存这一次的网页会话（加密存在本机），不读取你浏览器的任何数据；会话过期后在明细页点「网页登录」重登一次。"
+                    : "走的是平台官方授权：软件只拿到一个由你本人确认过的令牌（含续期令牌），加密存在本机；不读取你浏览器的任何数据，也不用另开一个专用浏览器。"}
                 </p>
               </>
             ) : (
@@ -1651,7 +1637,7 @@ function AccountsPage({
                       {localStatus.detail}
                     </p>
                     <p className="hint warn">
-                      {noBrowserAuth
+                      {webLoginInApp
                         ? "豆包工作的 Cookie 数据库被客户端独占：导入前请先在托盘退出「豆包工作」，导入后再打开即可。"
                         : "账号在本机客户端退出登录后，令牌可能会同步失效；多个账号要长期同时使用，推荐优先使用浏览器授权。"}
                     </p>

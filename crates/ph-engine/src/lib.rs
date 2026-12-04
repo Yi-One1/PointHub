@@ -4034,6 +4034,10 @@ impl Engine {
             .iter()
             // 不是本机执行的账号签不了，选中只会制造「失败」与通知噪音。
             .filter(|a| a.enabled && a.checkin_enabled && self.is_local_executor(a))
+            // 平台不支持代签的账号（豆包工作只能在官方客户端点）同样不能进调度：
+            // 它永远不会写 last_checkin_at，会一直被判定为「今天还没签」，
+            // 每 45 秒空转一次并向用户弹一条「签到完成」。
+            .filter(|a| ph_providers::provider_for(a.vendor).capabilities().checkin)
             .filter(|a| latest.get(&a.id).and_then(|s| s.checkin_available) != Some(false))
             .filter(|a| a.schedule.due_today(now, &a.id))
             .filter(|a| {
@@ -7355,6 +7359,30 @@ mod tests {
             "非本机执行的账号不该被调度，否则每轮都失败"
         );
         assert!(e.checkin_alerts(late_today()).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn due_accounts_skip_vendor_without_checkin_capability() {
+        let dir = tmpdir("due-no-checkin");
+        {
+            let mut e = Engine::open(Some(dir.clone())).unwrap();
+            e.add_account(
+                Vendor::DoubaoWork,
+                "豆包",
+                Credential {
+                    cookie: Some("sessionid=test-cookie".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+        let e = Engine::open(Some(dir.clone())).unwrap();
+        assert!(
+            e.due_accounts(late_today()).is_empty(),
+            "不能代签的平台不该进自动调度：它永远不会写 last_checkin_at，\
+             每轮都会空转并向用户弹一条「签到完成」"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

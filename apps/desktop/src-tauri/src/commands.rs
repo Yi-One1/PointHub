@@ -1156,11 +1156,14 @@ pub async fn run_checkin_inner(
                 || v.message.contains("派猫猫：已补领")
         })
         .count();
-    let should_notify = if failed > 0 {
-        settings.notify_on_failure && notify_failure
-    } else {
-        settings.notify_on_checkin
-    };
+    let should_notify = checkin_notice_wanted(
+        claimed,
+        travel_acted,
+        failed,
+        notify_failure,
+        settings.notify_on_checkin,
+        settings.notify_on_failure,
+    );
     if should_notify {
         use tauri_plugin_notification::NotificationExt;
         let body = format!(
@@ -1185,6 +1188,25 @@ pub async fn run_checkin_inner(
     }
 
     Ok(views)
+}
+
+/// 这一轮签到要不要弹系统通知。
+///
+/// 只有「真的发生了事」才打扰用户：新领到积分、派/领了猫猫、或者有失败。
+/// 全部already（今天早就签完）不弹——常驻调度会在一天里反复跑，
+/// 每轮都弹一条「新领 0 个」就是刷屏，用户看到的就是「一启动就弹签到完成」。
+fn checkin_notice_wanted(
+    claimed: usize,
+    travel_acted: usize,
+    failed: usize,
+    notify_failure: bool,
+    notify_on_checkin: bool,
+    notify_on_failure: bool,
+) -> bool {
+    if failed > 0 {
+        return notify_on_failure && notify_failure;
+    }
+    notify_on_checkin && (claimed > 0 || travel_acted > 0)
 }
 
 // ------------------------------------------------------------------ 派猫猫
@@ -2422,5 +2444,48 @@ mod bootstrap_tests {
             "没有新数据时不能发 ph://changed，否则界面会再 bootstrap 一次"
         );
         assert!(body.contains("swap(true"), "必须用单飞闸门挡住并发补明细");
+    }
+}
+
+#[cfg(test)]
+mod checkin_notice_tests {
+    use super::checkin_notice_wanted;
+
+    /// 用户遇到的就是这一条：豆包工作每天都被调度选中、每次都「无活动」，
+    /// 于是每 45 秒弹一次「新领 0 个 · 已签 0 个」。
+    #[test]
+    fn stays_quiet_when_nothing_happened() {
+        assert!(
+            !checkin_notice_wanted(0, 0, 0, false, true, true),
+            "没有新领、没有派猫猫、没有失败时不该弹通知"
+        );
+    }
+
+    #[test]
+    fn speaks_up_when_credit_arrives() {
+        assert!(checkin_notice_wanted(1, 0, 0, false, true, true));
+    }
+
+    #[test]
+    fn speaks_up_when_travel_acted() {
+        assert!(checkin_notice_wanted(0, 1, 0, false, true, true));
+    }
+
+    #[test]
+    fn honours_checkin_switch() {
+        assert!(!checkin_notice_wanted(2, 1, 0, false, false, true));
+    }
+
+    #[test]
+    fn failure_notice_needs_both_switch_and_flag() {
+        assert!(
+            !checkin_notice_wanted(0, 0, 1, false, true, true),
+            "同一账号当天已提醒过失败时不再弹"
+        );
+        assert!(checkin_notice_wanted(0, 0, 1, true, true, true));
+        assert!(
+            !checkin_notice_wanted(0, 0, 1, true, true, false),
+            "关掉失败通知后即使有新失败也不弹"
+        );
     }
 }

@@ -110,13 +110,13 @@ fn run_once(data_dir: &str) -> String {
             }
         }
 
-        let attempted = claimed + already + failed;
-        let notify = attempted > 0
-            && if failed > 0 {
-                settings.notify_on_failure
-            } else {
-                settings.notify_on_checkin
-            };
+        // 与桌面端同一条口径：没有新领、没有派猫猫、没有失败就不通知。
+        // 全部「今天已签」时反复弹「新领 0 个」只会让用户关掉通知。
+        let notify = if failed > 0 {
+            settings.notify_on_failure
+        } else {
+            settings.notify_on_checkin && (claimed > 0 || travel > 0)
+        };
         let mut body = format!("新领 {claimed} 个 · 已签 {already} 个");
         if travel > 0 {
             body.push_str(&format!(" · 派猫猫 {travel} 个"));

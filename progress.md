@@ -148,7 +148,7 @@
 |---|---|
 | Windows 正式包 | `dist/积分枢纽PointHub_v0.25.0.exe`（便携）+ `_Setup.exe`（安装版）；Release 资产用 ASCII 名（同字节） |
 | 数据目录 | 发行版 `<exe 所在目录>\data`；预览默认复制已安装数据到 `dist\preview-clone\data`（D20） |
-| 用户真机安装 | `D:\APP\积分枢纽PointHub\PointHub`，数据在 `D:\...\PointHub\data`——**不要动** |
+| 用户真机安装 | `D:\10_Apps\Installed\积分枢纽PointHub\PointHub`，数据在同目录 `data`——**不要动** |
 | 局域网地址 | `http://<PC 内网 IP>:47821`，配对码见设置页 |
 | 预览启动 | 双击 `1. 一键启动预览.bat`（默认已安装数据副本；`-Refresh` 重克隆，用来验新默认值） |
 | Windows 打包 | `scripts\build-windows.ps1 -Installer`；`-SkipTests` 可跳过重复测试 |

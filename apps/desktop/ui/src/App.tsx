@@ -1091,7 +1091,7 @@ function importSourceText(source: AccountView["source"]): string {
     case "local":
       return "本机导入";
     case "browser":
-      return "浏览器授权";
+      return "网页登录";
     default:
       return "";
   }
@@ -1206,7 +1206,7 @@ function AccountsPage({
   // 手机端没有 CodeArts 登录态，也不支持网页登录；先在电脑导入，再「连接电脑」使用。
   const phoneHuaweiUnsupported = isPhone && vendor === "huawei-codedao";
   // 豆包工作没有官方 OAuth 授权页：授权在**本应用的登录窗口**里完成，
-  // 登录成功后直接建账号。入口位置与其它平台的「浏览器授权」完全一致，
+  // 登录成功后直接建账号。入口位置与其它平台的「网页登录」完全一致，
   // 只有「在哪登录」和「拿什么落库」不同——这是平台本身的差异，不是界面分叉。
   const webLoginInApp = vendor === "doubao-work";
 
@@ -1553,7 +1553,7 @@ function AccountsPage({
                   className={`seg-item ${mode === "browser" ? "active" : ""}`}
                   onClick={() => setMode("browser")}
                 >
-                  浏览器授权（推荐）
+                  网页登录（推荐）
                 </button>
                 {!isPhone && (
                   <button
@@ -1606,11 +1606,7 @@ function AccountsPage({
                   onClick={webLoginInApp ? startWebLoginNew : startBrowserLogin}
                   disabled={opening || phoneHuaweiUnsupported}
                 >
-                  {opening
-                    ? "正在打开…"
-                    : webLoginInApp
-                      ? `登录 ${cap?.display ?? "平台"} 网页`
-                      : `用浏览器授权 ${cap?.display ?? "平台"}`}
+                  {opening ? "正在打开…" : "登录并添加账号"}
                 </button>
                 {authUrl && (
                   <p className="hint">
@@ -1639,7 +1635,7 @@ function AccountsPage({
                     <p className="hint warn">
                       {webLoginInApp
                         ? "豆包工作的 Cookie 数据库被客户端独占：导入前请先在托盘退出「豆包工作」，导入后再打开即可。"
-                        : "账号在本机客户端退出登录后，令牌可能会同步失效；多个账号要长期同时使用，推荐优先使用浏览器授权。"}
+                        : "账号在本机客户端退出登录后，令牌可能会同步失效；多个账号要长期同时使用，推荐优先使用网页登录。"}
                     </p>
                     {(localStatus.available || localStatus.needs_key) && (
                       <>

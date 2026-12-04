@@ -65,7 +65,7 @@ export const api = {
   webLogin: (accountId: string) => invoke<void>("web_login", { accountId }),
   /**
    * 没有 OAuth 授权页的平台用：打开同一个登录窗口，登录成功后直接建账号。
-   * 豆包工作走这条，入口位置与其它平台的「浏览器授权」一致。
+   * 豆包工作走这条，入口位置与其它平台的「网页登录」一致。
    */
   webLoginNew: (vendor: string) => invoke<void>("web_login_new", { vendor }),
   /** 改账号名；改过之后重复导入不再用平台昵称覆盖 */

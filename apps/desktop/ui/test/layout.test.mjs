@@ -48,7 +48,7 @@ test("平台选择器等宽换行，不再靠固定 3 格滑轨", () => {
   assert.match(rule(".seg-label"), /text-overflow:\s*ellipsis;/);
 });
 
-test("浏览器授权步骤写成正式的三步", () => {
+test("网页登录步骤写成正式的三步", () => {
   assert.ok(APP.includes("<strong>打开授权页</strong>"));
   assert.ok(APP.includes("<strong>完成授权</strong>"));
   assert.ok(APP.includes("<strong>确认结果</strong>"));

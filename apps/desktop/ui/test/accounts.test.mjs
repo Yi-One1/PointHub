@@ -95,7 +95,7 @@ test("账号页副标题显示来源、状态与采样时间，签到时间退�
 
 test("导入来源有中文文案", () => {
   assert.ok(APP.includes('return "本机导入";'));
-  assert.ok(APP.includes('return "浏览器授权";'));
+  assert.ok(APP.includes('return "网页登录";'));
   assert.ok(!APP.includes("手动令牌"), "手动令牌导入已删除，不应再有来源文案");
 });
 

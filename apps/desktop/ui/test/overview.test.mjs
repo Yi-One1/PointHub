@@ -267,6 +267,6 @@ test("本机导入面板统一提示退出/换号会让令牌失效", () => {
     APP.includes("账号在本机客户端退出登录后，令牌可能会同步失效"),
     "所有平台都要有失效提醒",
   );
-  assert.ok(APP.includes("推荐优先使用浏览器授权"), "提醒要推荐浏览器授权");
+  assert.ok(APP.includes("推荐优先使用网页登录"), "提醒要推荐网页登录");
   assert.ok(!APP.includes('vendor === "trae-cn"'), "提示不再只绑定 Trae");
 });

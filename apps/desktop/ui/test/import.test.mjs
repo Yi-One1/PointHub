@@ -100,13 +100,13 @@ test("手动令牌导入已从界面、命令、CLI 全部移除", () => {
 test("本机导入的失效提示按平台给出可执行说明", () => {
   const hint = "账号在本机客户端退出登录后，令牌可能会同步失效";
   assert.equal((APP.match(new RegExp(hint, "g")) ?? []).length, 1, "提示只写一处");
-  assert.match(APP, /推荐优先使用浏览器授权/);
+  assert.match(APP, /推荐优先使用网页登录/);
   // 豆包工作的 Cookie 库被客户端独占，提示换成「先退出客户端」这句可执行的话。
   assert.match(APP, /Cookie 数据库被客户端独占/);
   assert.match(APP, /webLoginInApp/);
   // 浏览器授权入口对所有平台都在：不再按平台把「浏览器授权」藏起来。
   assert.doesNotMatch(APP, /noBrowserAuth/);
-  assert.match(APP, /<button[\s\S]{0,300}浏览器授权（推荐）/);
+  assert.match(APP, /<button[\s\S]{0,300}网页登录（推荐）/);
   // 不再是 Trae 专属提示，也不再绑定某个平台。
   assert.doesNotMatch(APP, /Trae 本机导入绑定的是/);
   assert.doesNotMatch(APP, /vendor === "trae-cn" && \(\s*<p className="hint">/);
@@ -120,4 +120,14 @@ test("凭据说明链接落到数据与安全并定位数据目录", () => {
   assert.match(SCREEN, /initialAnchor\?: "data-location"/);
   assert.match(SCREEN, /id="settings-data-location"/);
   assert.match(SCREEN, /scrollIntoView/);
+});
+
+test("导入入口的文案对五个平台一致：网页登录 + 登录并添加账号", () => {
+  // 「浏览器授权」这个名字承诺了浏览器，但豆包工作没有 OAuth，打开的是应用内窗口。
+  // 统一成中性说法后，五个平台在界面上完全一致，窗口位置只写在步骤里。
+  assert.ok(APP.includes("网页登录（推荐）"));
+  assert.ok(APP.includes("登录并添加账号"));
+  assert.doesNotMatch(APP, /浏览器授权/, "界面不应再出现「浏览器授权」");
+  // 按钮文案不能按平台分叉：分叉就说明又有平台被特殊对待了。
+  assert.doesNotMatch(APP, /webLoginInApp\s*\?\s*`登录/);
 });

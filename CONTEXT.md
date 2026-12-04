@@ -76,23 +76,25 @@ _Avoid_: 账号覆盖、去重删除、凭据迁移
 
 **本机导入（Local Import）**:
 从本机已登录的 Agent 客户端存储读出登录态并转成账号凭据。
-_Avoid_: 浏览器授权、Cookie 导入
-
-**浏览器授权（Browser Authorization）**:
-在浏览器打开平台官方授权页，由平台把**可续期**凭据交回程序。
-_Avoid_: 本机导入、OAuth 登录、浏览器数据读取
+_Avoid_: 网页登录、Cookie 导入
 
 **网页登录（Web Login）**:
-在软件内开一个窗口登录平台官网，把**网页会话 Cookie** 存进该账号，用于读取只有
-网页端才有的官方明细。会话不能续期，过期只能重新登录。
-_Avoid_: 浏览器授权、扫码登录、Cookie 导入
+导入方式的总称：登录平台官方页面并取得凭据。两种落地形态——有 OAuth 的平台在
+**系统浏览器**里授权、拿可续期令牌；没有 OAuth 的平台（豆包工作）在**应用内窗口**
+登录网页、拿网页会话。界面统一叫这个名字，只有「窗口开在哪」按事实写在步骤里。
+_Avoid_: 浏览器授权（0.25.0 前的旧称）、扫码登录、Cookie 导入
+
+**浏览器授权（Browser Authorization）**:
+0.25.0 前的旧称，指网页登录里走系统浏览器 OAuth 的那条路径。文档历史条目保留，
+**界面文案不再使用**。
+_Avoid_: 用作界面或新增文档的提法
 
 **平台用户 id（Platform UID）**:
 平台侧稳定不变的账号标识，用于去重与跨导入方式合并。
 _Avoid_: 账号 id、别名、令牌片段
 
 **平台（Vendor）**:
-一个 AI Agent 产品，当前为 workbuddy、trae-cn、qoder-cn、huawei-codedao 四者。
+一个 AI Agent 产品，当前为 workbuddy、trae-cn、qoder-cn、huawei-codedao、doubao-work 五者。
 _Avoid_: 供应商、厂商、Agent
 
 ## 术语详解
@@ -214,26 +216,35 @@ Windows 端与 Android 端通过**局域网直连**交换账号与历史，不�
 
 从本机已登录的 Agent 客户端存储中读出登录态，转成账号凭据。
 仅 Windows 端可用，因为客户端只装在 PC 上。
-它与「浏览器授权」并列，是仅有的两种导入方式之一。
+它与「网页登录」并列，是仅有的两种导入方式之一。
 在客户端里退出登录或切换账号会让旧账号的令牌同步失效，多个账号要长期同时使用，
-推荐优先使用浏览器授权。
+推荐优先使用网页登录。
 
-### 浏览器授权（Browser Authorization）
+### 网页登录（Web Login）
 
-在本机默认浏览器里打开平台官方授权页，登录并确认后，由平台把**可续期**的凭据交回程序。
-不读取浏览器数据。WorkBuddy / Trae CN / Qoder CN / 华为云码道 均支持，与「本机导入」
-并列为两种导入方式。
+导入方式的总称。有官方 OAuth 的四个平台在**系统默认浏览器**里打开授权页，登录并确认后
+由平台把**可续期**的凭据交回程序；豆包工作没有 OAuth 授权页，同一个按钮改为在
+**应用内登录窗口**里登录网页，保存网页会话 Cookie。两种形态都不读取浏览器数据。
+
+豆包工作的网页会话不能续期，过期只能在明细页点「网页登录」重登一次；四个 OAuth 平台
+拿到的是长效令牌，可自动续期。
+
+### 浏览器授权（Browser Authorization，旧称）
+
+0.25.0 前对「系统浏览器里授权并拿回长效凭据」这条路径的叫法。它现在只是网页登录的
+一种形态，界面与新增文档一律写 **网页登录**。
 
 ### 平台用户 id（Platform UID）
 
 平台侧稳定不变的账号标识，用于去重与跨导入方式合并。来源优先级：
-凭据里已有的 `platform_uid` → 浏览器授权直接下发的 `user_id` → 令牌可解析时取 JWT
+凭据里已有的 `platform_uid` → 网页登录直接下发的 `user_id` → 令牌可解析时取 JWT
 （Trae 是 `data.id`，WorkBuddy 是 `sub`）→ 问接口（Qoder `userinfo`、
 华为云码道 `caller-identity`）。
 
 ### 平台（Vendor）
 
-一个 AI Agent 产品。当前四个：`workbuddy`、`trae-cn`、`qoder-cn`、`huawei-codedao`。
+一个 AI Agent 产品。当前五个：`workbuddy`、`trae-cn`、`qoder-cn`、`huawei-codedao`、
+`doubao-work`。
 落盘用的是这四个短 id，**不可改名**，否则历史数据无法反序列化。
 
 ## Relationships

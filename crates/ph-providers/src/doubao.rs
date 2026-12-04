@@ -23,9 +23,12 @@
 use crate::http;
 use async_trait::async_trait;
 use ph_core::{
-    Account, CheckinOutcome, CheckinStatus, Credential, Error, Result, Vendor, VendorSnapshot,
+    Account, CheckinOutcome, CheckinStatus, Credential, Error, Result, UsageItem, UsagePage,
+    Vendor, VendorSnapshot,
 };
 use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 
 const BASE: &str = "https://www.doubao.com";
 const REFERER: &str = "https://www.doubao.com/pc/agent-explore";
@@ -46,6 +49,160 @@ const CODE_SDK_REQUIRED: i64 = 710010702;
 
 /// 活动组缺失时的兜底场景（与 2026-12-05 实测返回一致）。
 const DEFAULT_SCENE: &str = "pc_incentive_task_mvp_v3";
+
+/// 额度明细页的 Referer。明细接口按页面来源校验。
+const USAGE_REFERER: &str = "https://www.doubao.com/member/quota-usage-detail";
+
+/// 额度来源分类：3 = 免费额度，7 = 活动赠送额度。
+///
+/// 只有 7 会在 `quota_source.display_text` 里给出这一笔扣了多少；
+/// 3 的 display_text 是「免费」，没有数量。
+const CATEGORY_ACTIVITY: i64 = 7;
+
+/// 每笔活动赠送额度的有效期（官方规则：发放日起 30 天）。
+///
+/// 接口只给到期时间、不给发放时间，用这个常量反推：
+/// 与 2026-12-05 的实测签到记录逐日对得上（11-29 / 12-01 / 12-03 / 12-04 / 12-05）。
+const GRANT_TTL_MS: i64 = 30 * 24 * 3600 * 1000;
+
+/// 明细缓存：同一账号同一区间 60 秒内只拉一次。
+///
+/// 引擎翻页时会对同一个区间并发请求好几页，没有缓存就会把上游打三遍。
+fn usage_cache() -> &'static Mutex<HashMap<String, (i64, Vec<UsageItem>)>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, (i64, Vec<UsageItem>)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 解析接口里的金额：可能是数字，也可能是 `"200"` / `"1,000"` 这类字符串。
+fn amount(v: Option<&Value>) -> Option<f64> {
+    let v = v?;
+    if let Some(f) = v.as_f64() {
+        return Some(f);
+    }
+    let s = v.as_str()?.trim().replace(',', "");
+    s.parse::<f64>().ok()
+}
+
+/// 明细时间是否落在查询区间内。没有时间的行保留（宁可多显示，不要静默丢）。
+fn in_usage_range(
+    at: Option<i64>,
+    from: chrono::NaiveDate,
+    to: chrono::NaiveDate,
+) -> bool {
+    let Some(at) = at else {
+        return true;
+    };
+    match ph_core::schedule::local_from_epoch(at) {
+        Some(dt) => {
+            let d = dt.date();
+            d >= from && d <= to
+        }
+        None => true,
+    }
+}
+
+/// 把 `usage/timeline` 的 `data` 解析成消耗行。
+///
+/// 只有 `quota_source.display_text` 是数字时才算一笔消耗：免费额度那一类
+/// 这一列写的是「免费」，把它当成 0 会让明细里塞满假行。
+fn parse_timeline(data: &Value) -> Vec<UsageItem> {
+    let mut out = Vec::new();
+    for entry in data
+        .get("entries")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+    {
+        let usage = entry.get("usage").cloned().unwrap_or(Value::Null);
+        let Some(amt) = amount(usage.pointer("/quota_source/display_text")) else {
+            continue;
+        };
+        if amt <= 0.0 {
+            continue;
+        }
+        let at = usage
+            .get("occurred_at_ms")
+            .and_then(Value::as_i64)
+            .map(|ms| ms / 1000);
+        let item_id = usage
+            .get("item_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let title = usage
+            .get("display_name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("豆包对话")
+            .to_string();
+        let model = usage
+            .get("model_display_name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        out.push(UsageItem {
+            id: format!("db-{item_id}"),
+            at,
+            time_text: None,
+            delta: -amt,
+            kind: "usage".into(),
+            title,
+            detail: (!model.is_empty()).then_some(model),
+            source: "official".into(),
+        });
+    }
+    out
+}
+
+/// 把 `quota_balance/detail` 的 `data` 解析成发放行。
+///
+/// 接口只给到期时间，发放时间 = 到期时间 − 30 天（官方规则）。
+/// 推算结果会在 `detail` 里写明，不让用户以为这是官方给的精确时刻。
+fn parse_packs(data: &Value) -> Vec<UsageItem> {
+    let mut out = Vec::new();
+    for group in data
+        .get("groups")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+    {
+        for item in group
+            .get("items")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+        {
+            let Some(total) = amount(item.get("total_amount")) else {
+                continue;
+            };
+            if total <= 0.0 {
+                continue;
+            }
+            let end_ms = item.get("end_time").and_then(Value::as_i64);
+            let at = end_ms.map(|ms| (ms - GRANT_TTL_MS) / 1000);
+            let name = item
+                .get("display_name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("活动赠送额度")
+                .to_string();
+            let expire = end_ms
+                .map(|ms| ms / 1000)
+                .and_then(ph_core::schedule::local_from_epoch)
+                .map(|d| d.format("%Y-%m-%d").to_string());
+            out.push(UsageItem {
+                id: format!("dbp-{}", end_ms.unwrap_or_default()),
+                at,
+                time_text: None,
+                delta: total,
+                kind: "grant".into(),
+                title: name,
+                detail: expire.map(|d| format!("有效期至 {d}（发放日按 30 天有效期推算）")),
+                source: "official".into(),
+            });
+        }
+    }
+    out
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct WebUser {
@@ -83,6 +240,22 @@ impl DoubaoWorkProvider {
         body: Option<Value>,
         cred: &Credential,
     ) -> Result<Value> {
+        self.send_with_referer(method, path, body, cred, REFERER)
+            .await
+    }
+
+    /// 同上，但可以换 Referer。
+    ///
+    /// 额度明细的几个接口挂在 `/member/` 页面下，网关照 Referer 判来源；
+    /// 用默认的 `/pc/agent-explore` 会被当成跨页调用。
+    async fn send_with_referer(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<Value>,
+        cred: &Credential,
+        referer: &str,
+    ) -> Result<Value> {
         let cookie = cred
             .cookie
             .as_deref()
@@ -94,7 +267,7 @@ impl DoubaoWorkProvider {
         let url = format!("{BASE}{path}?{DESKTOP_QUERY}");
         let mut req = Self::client(cred)?
             .request(method, &url)
-            .header(reqwest::header::REFERER, REFERER)
+            .header(reqwest::header::REFERER, referer)
             .header(reqwest::header::COOKIE, cookie)
             .header("agw-js-conv", "str")
             .header(reqwest::header::ACCEPT, "application/json");
@@ -168,6 +341,93 @@ impl DoubaoWorkProvider {
         )
         .await
     }
+
+    /// 逐笔消耗（活动赠送额度）。
+    ///
+    /// 官方页面「额度消耗明细」的数据源。只有 `category=7` 时
+    /// `quota_source.display_text` 才是这一笔扣了多少；`category=3`（免费额度）
+    /// 那一列显示「免费」，没有数值。
+    ///
+    /// 这个接口**不校验 a_bogus 签名**（2026-12-05 实测：去掉签名参数照样 `code=0`），
+    /// 所以可以纯 HTTP 调用，不需要在软件里跑官方 JS。
+    async fn usage_spends(&self, cred: &Credential) -> Result<Vec<UsageItem>> {
+        let mut out = Vec::new();
+        let mut cursor: Option<String> = None;
+        // 20 页 × 20 条 = 400 条，足够覆盖官方 30 天窗口里的全部记录。
+        for _ in 0..20 {
+            let mut body = json!({ "page_size": 20, "category": CATEGORY_ACTIVITY });
+            if let Some(c) = cursor.as_deref() {
+                body["cursor"] = json!(c);
+            }
+            let v = self
+                .send_with_referer(
+                    reqwest::Method::POST,
+                    "/alice/commerce/usage/timeline/",
+                    Some(body),
+                    cred,
+                    USAGE_REFERER,
+                )
+                .await?;
+            let data = v.get("data").cloned().unwrap_or(Value::Null);
+            out.extend(parse_timeline(&data));
+            let has_more = data
+                .get("has_more")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            cursor = data
+                .get("next_cursor")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            if !has_more || cursor.is_none() {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    /// 官方发放的额度包（每个包 = 一次活动发放）。
+    ///
+    /// 接口只给「总量 / 已用 / 到期时间」，没有发放时间。按官方规则
+    /// （发放日起 30 天有效）用到期时间反推，界面会在说明里标注这是推算值。
+    async fn usage_grants_packs(&self, cred: &Credential) -> Result<Vec<UsageItem>> {
+        let v = self
+            .send_with_referer(
+                reqwest::Method::POST,
+                "/alice/commerce/sale/subscription/quota_balance/detail/",
+                Some(json!({})),
+                cred,
+                USAGE_REFERER,
+            )
+            .await?;
+        let data = v.get("data").cloned().unwrap_or(Value::Null);
+        Ok(parse_packs(&data))
+    }
+
+    /// 同一账号同一区间 60 秒内只拉一次：引擎翻页会对同一区间并发请求好几页。
+    async fn usage_rows_cached(
+        &self,
+        account: &Account,
+        cred: &Credential,
+        from: chrono::NaiveDate,
+        to: chrono::NaiveDate,
+    ) -> Result<Vec<UsageItem>> {
+        let key = format!("{}|{}|{}", account.id, from, to);
+        let now = chrono::Local::now().timestamp();
+        if let Ok(cache) = usage_cache().lock() {
+            if let Some((at, rows)) = cache.get(&key) {
+                if now - at < 60 {
+                    return Ok(rows.clone());
+                }
+            }
+        }
+        let mut rows = self.usage_spends(cred).await?;
+        rows.retain(|r| in_usage_range(r.at, from, to));
+        rows.sort_by(|a, b| b.at.unwrap_or(0).cmp(&a.at.unwrap_or(0)));
+        if let Ok(mut cache) = usage_cache().lock() {
+            cache.insert(key, (now, rows.clone()));
+        }
+        Ok(rows)
+    }
 }
 
 #[async_trait]
@@ -183,8 +443,8 @@ impl crate::Provider for DoubaoWorkProvider {
             travel: false,
             balance: true,
             token_refresh: false,
-            // 官方只给额度汇总，没有按条的消耗明细。
-            usage: false,
+            // 官方「额度消耗明细」页的数据源：按对话的逐笔消耗 + 额度包发放。
+            usage: true,
             verified: true,
         }
     }
@@ -245,6 +505,56 @@ impl crate::Provider for DoubaoWorkProvider {
             }
         }
         Ok(snap)
+    }
+
+    /// 官方明细：逐笔消耗（本函数）+ 额度包发放（`usage_grants`）。
+    ///
+    /// 两边分开返回是引擎的约定：`usage_page` 只有消耗，发放由 `usage_grants`
+    /// 补进来，避免同一条记录被加两遍。
+    async fn usage_page(
+        &self,
+        account: &Account,
+        cred: &Credential,
+        from: chrono::NaiveDate,
+        to: chrono::NaiveDate,
+        page: u32,
+        page_size: u32,
+    ) -> Result<UsagePage> {
+        let rows = self.usage_rows_cached(account, cred, from, to).await?;
+        let total = rows.len();
+        let size = page_size.max(1) as usize;
+        let start = ((page.max(1) as usize - 1) * size).min(total);
+        let end = (start + size).min(total);
+        Ok(UsagePage {
+            items: rows[start..end].to_vec(),
+            total,
+            has_more: end < total,
+            official: true,
+            daily_aggregate: false,
+            spent: rows
+                .iter()
+                .filter(|i| i.delta < 0.0)
+                .map(|i| -i.delta)
+                .sum(),
+            gained: rows.iter().filter(|i| i.delta > 0.0).map(|i| i.delta).sum(),
+            note: Some(
+                "豆包官方只保留最近 30 天的额度记录；发放时间按额度包到期日（30 天有效期）推算"
+                    .into(),
+            ),
+            ..Default::default()
+        })
+    }
+
+    async fn usage_grants(
+        &self,
+        _account: &Account,
+        cred: &Credential,
+        from: chrono::NaiveDate,
+        to: chrono::NaiveDate,
+    ) -> Result<Vec<UsageItem>> {
+        let mut rows = self.usage_grants_packs(cred).await?;
+        rows.retain(|r| in_usage_range(r.at, from, to));
+        Ok(rows)
     }
 
     async fn checkin(&self, account: &Account, _cred: &Credential) -> Result<CheckinOutcome> {
@@ -457,5 +767,63 @@ mod tests {
             Err(Error::Upstream(msg)) => assert!(msg.contains("710010702")),
             other => panic!("应判为上游拒绝：{other:?}"),
         }
+    }
+
+    #[test]
+    fn timeline_counts_only_numeric_consumption() {
+        // 活动赠送额度的 display_text 是这一笔扣了多少；
+        // 免费额度的同一列写的是「免费」，不能当成 0 元消耗塞进明细。
+        let data = json!({
+            "entries": [
+                { "entry_type": 1, "usage": {
+                    "display_name": "什么是 env？",
+                    "item_id": "D1#{1}#{Q:2}",
+                    "model_display_name": "豆包大模型",
+                    "occurred_at_ms": 1_796_404_925_165_i64,
+                    "quota_source": { "display_name": "活动赠送额度", "display_text": "0.79" }
+                }},
+                { "entry_type": 1, "usage": {
+                    "display_name": "免费对话",
+                    "item_id": "D1#{1}#{Q:3}",
+                    "occurred_at_ms": 1_796_402_000_000_i64,
+                    "quota_source": { "display_name": "-", "display_text": "免费" }
+                }}
+            ]
+        });
+        let rows = parse_timeline(&data);
+        assert_eq!(rows.len(), 1, "「免费」那一行不是可计量的消耗");
+        assert_eq!(rows[0].delta, -0.79);
+        assert_eq!(rows[0].at, Some(1_796_404_925));
+        assert_eq!(rows[0].kind, "usage");
+        assert_eq!(rows[0].source, "official");
+        assert_eq!(rows[0].detail.as_deref(), Some("豆包大模型"));
+    }
+
+    #[test]
+    fn packs_turn_expiry_back_into_grant_time() {
+        // 接口只给到期时间：发放时间必须是「到期 − 30 天」，并在说明里讲清楚。
+        let end_ms: i64 = 1_798_720_349_877;
+        let data = json!({
+            "groups": [{ "items": [
+                { "display_name": "活动赠送额度", "total_amount": "200", "used_amount": "7", "end_time": end_ms },
+                { "display_name": "活动赠送额度", "total_amount": "1,000", "used_amount": "0", "end_time": end_ms }
+            ]}]
+        });
+        let rows = parse_packs(&data);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].delta, 200.0);
+        assert_eq!(rows[1].delta, 1000.0, "1,000 这种带逗号的字符串要能解析");
+        assert_eq!(rows[0].at, Some((end_ms - GRANT_TTL_MS) / 1000));
+        assert!(rows[0].detail.as_deref().unwrap().contains("推算"));
+        assert_eq!(rows[0].kind, "grant");
+    }
+
+    #[test]
+    fn range_filter_keeps_rows_without_time() {
+        let from = chrono::NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        let to = chrono::NaiveDate::from_ymd_opt(2026, 12, 5).unwrap();
+        assert!(in_usage_range(None, from, to), "没有时间的行不能静默丢掉");
+        assert!(in_usage_range(Some(1_796_404_925), from, to));
+        assert!(!in_usage_range(Some(1_700_000_000), from, to));
     }
 }

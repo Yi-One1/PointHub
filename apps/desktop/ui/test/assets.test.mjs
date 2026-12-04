@@ -55,15 +55,15 @@ test("品牌 SVG：完整图标与标记都存在且带 viewBox", () => {
   }
 });
 
-test("平台图标：正方形 RGBA PNG，边长不小于 128", () => {
-  // 早期三个平台统一出 128×128；豆包工作用用户提供的 1600×1600 源图缩到 256，
-  // 所以这里不再写死 128，只守住「正方形、RGBA、够清晰」三条。
+test("平台图标：四个平台统一 128×128 透明 PNG", () => {
+  // 规格只有一个：128×128 RGBA。豆包工作的源图是 1600×1600，也按这个规格缩，
+  // 不放大其它平台的 128 源图去凑 256——插值放大不会多出细节，只会让产物变胖。
   for (const name of ["workbuddy.png", "trae.png", "qoder.png", "doubao-work.png"]) {
     const file = path.join(ASSETS, "vendors", name);
     assert.ok(existsSync(file), `缺少平台图标 ${name}`);
     const png = readPng(file);
-    assert.equal(png.width, png.height, `${name} 应为正方形`);
-    assert.ok(png.width >= 128, `${name} 边长应不小于 128，实际 ${png.width}`);
+    assert.equal(png.width, 128, `${name} 宽度应为 128`);
+    assert.equal(png.height, 128, `${name} 高度应为 128`);
     assert.equal(png.colorType, 6, `${name} 应为 RGBA（colorType=6）`);
   }
 });

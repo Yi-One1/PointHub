@@ -55,15 +55,22 @@ test("品牌 SVG：完整图标与标记都存在且带 viewBox", () => {
   }
 });
 
-test("平台图标：四个平台统一 128×128 透明 PNG", () => {
-  // 规格只有一个：128×128 RGBA。豆包工作的源图是 1600×1600，也按这个规格缩，
-  // 不放大其它平台的 128 源图去凑 256——插值放大不会多出细节，只会让产物变胖。
-  for (const name of ["workbuddy.png", "trae.png", "qoder.png", "doubao-work.png"]) {
+test("平台图标：五个平台统一 256×256 透明 PNG", () => {
+  // 统一 256 是为了将来在部分区域放大显示时仍然清晰。
+  // 源：Qoder / WorkBuddy / 华为云码道用矢量 SVG 渲染，Trae 用 512 原图缩，
+  // 豆包用 1600 原图缩——都不做插值放大。
+  for (const name of [
+    "workbuddy.png",
+    "trae.png",
+    "qoder.png",
+    "huawei-codedao.png",
+    "doubao-work.png",
+  ]) {
     const file = path.join(ASSETS, "vendors", name);
     assert.ok(existsSync(file), `缺少平台图标 ${name}`);
     const png = readPng(file);
-    assert.equal(png.width, 128, `${name} 宽度应为 128`);
-    assert.equal(png.height, 128, `${name} 高度应为 128`);
+    assert.equal(png.width, 256, `${name} 宽度应为 256`);
+    assert.equal(png.height, 256, `${name} 高度应为 256`);
     assert.equal(png.colorType, 6, `${name} 应为 RGBA（colorType=6）`);
   }
 });
@@ -93,9 +100,13 @@ test("平台图标已裁掉多余留白（四周透明边不超过 2%）", (t) =
         "print('ok' if not bad else '\\n'.join(bad))",
         "sys.exit(1 if bad else 0)",
       ].join("\n"),
-      ...["workbuddy.png", "trae.png", "qoder.png", "doubao-work.png"].map((n) =>
-        path.join(ASSETS, "vendors", n),
-      ),
+      ...[
+        "workbuddy.png",
+        "trae.png",
+        "qoder.png",
+        "huawei-codedao.png",
+        "doubao-work.png",
+      ].map((n) => path.join(ASSETS, "vendors", n)),
     ],
     { encoding: "utf8" }
   );

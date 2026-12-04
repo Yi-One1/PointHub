@@ -160,6 +160,7 @@
 | 发布自检 | `powershell -File scripts\verify-release.ps1`（加 `-Remote` 比对 Release 资产哈希） |
 | CI | `.github/workflows/test.yml`：`Rust workspace` + `前端测试与构建`，推送 `main` 即跑 |
 | 排障 | `phctl doctor` / `phctl status --data-dir <目录>`；日志在 `logs/` |
+| 推送 | `origin` 是 HTTPS，但本机代理只放行 `api.github.com`，`git push` 报 `CONNECT tunnel failed, response 502`；改用 `git push git@github.com:Yi-One1/PointHub.git main`（SSH 通）。发布用 `gh` 走 API，不受影响 |
 
 ---
 

@@ -2314,10 +2314,22 @@ pub async fn open_project_link(app: AppHandle, link: String) -> Result<(), Strin
 #[tauri::command]
 pub async fn open_client_checkin(
     app: AppHandle,
+    state: State<'_, SharedState>,
     vendor: Vendor,
 ) -> Result<crate::client_app::ClientLaunch, String> {
     if vendor != Vendor::DoubaoWork {
         return Err(format!("{} 的签到不在客户端里完成", vendor.display()));
+    }
+    // 远程模式（手机连电脑）：本机没有客户端可开，也不能替电脑点。
+    let remote = {
+        let engine = state.engine.lock().await;
+        engine.settings().mode == AppMode::Remote
+    };
+    if remote {
+        return Ok(crate::client_app::ClientLaunch {
+            opened: false,
+            detail: "当前是「连接电脑」模式，请在电脑上打开豆包工作客户端签到".into(),
+        });
     }
     if let Some(exe) = crate::client_app::find_doubao_work_exe() {
         crate::client_app::spawn_doubao_work(&exe)

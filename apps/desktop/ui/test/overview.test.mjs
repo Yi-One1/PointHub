@@ -305,6 +305,12 @@ test("G8 后端按注册表线索找客户端，找不到时退回官网", () =>
     COMMANDS.includes("crate::client_app::DOUBAO_WORK_HOME"),
     "找不到客户端时要打开官网",
   );
+  // 连接电脑模式不能打开本机客户端，也不能替电脑点。
+  const start = COMMANDS.indexOf("pub async fn open_client_checkin(");
+  const end = COMMANDS.indexOf("pub async fn open_data_dir(", start);
+  const body = COMMANDS.slice(start, end);
+  assert.ok(body.includes("AppMode::Remote"), "远程模式要单独处理");
+  assert.ok(body.includes("请在电脑上打开豆包工作客户端签到"));
   const LIB = readFileSync(
     path.resolve(UI_DIR, "..", "src-tauri", "src", "lib.rs"),
     "utf8",

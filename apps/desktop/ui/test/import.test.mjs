@@ -11,7 +11,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { loginHost, opensInApp } from "../src/loginEntry.ts";
+import { loginHost } from "../src/loginEntry.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const UI_DIR = path.resolve(HERE, "..");
@@ -144,8 +144,6 @@ test("登录窗口位置按事实判定，不按平台写分支", () => {
   assert.equal(loginHost("workbuddy"), "system-browser");
   assert.equal(loginHost("qoder-cn"), "system-browser");
   assert.equal(loginHost("huawei-codedao"), "system-browser");
-  assert.equal(opensInApp("trae-cn"), true);
-  assert.equal(opensInApp("workbuddy"), false);
 });
 
 test("界面只认窗口位置，不再按平台名分叉", () => {
@@ -155,11 +153,35 @@ test("界面只认窗口位置，不再按平台名分叉", () => {
   assert.doesNotMatch(APP, /vendor === "doubao-work"/);
 });
 
-test("应用内授权的平台保留「换一个账号登录」入口", () => {
-  // 登录态留在本机后，没有换号入口就加不了同平台的第二个账号。
-  assert.match(APP, /换一个账号登录/);
-  assert.match(APP, /startBrowserLogin\(true\)/);
-  assert.match(API, /switchAccount/);
+test("不另造换号入口：换账号用网页自己的切换", () => {
+  // 登录窗口留住登录态后，换号交给平台页面自带的「切换账号」，
+  // 软件里不再多一个清理按钮（多一个入口就多一处误解）。
+  assert.doesNotMatch(APP, /换一个账号登录/);
+  assert.doesNotMatch(APP, /startBrowserLogin\(true\)/);
+  assert.doesNotMatch(API, /switchAccount/);
+  assert.doesNotMatch(COMMANDS, /switch_account/);
+});
+
+test("应用内授权的步骤说明只说事实，不承诺额外效果", () => {
+  // 「不占用你的浏览器」是多余的保证；「一次就位」是承诺，不是步骤。
+  assert.match(APP, /打开登录窗口<\/strong>：点击下方按钮，会在本应用内打开登录窗口。/);
+  assert.match(APP, /确认结果<\/strong>：窗口读完官方明细后自动关闭。/);
+  assert.doesNotMatch(APP, /不占用你的浏览器/);
+});
+
+test("Trae 不退回系统浏览器：窗口起不来就报错", () => {
+  // 退回浏览器等于又变成「导入一次、明细再登一次」，用户明确不要这条降级路。
+  assert.match(
+    COMMANDS,
+    /if v == Vendor::TraeCn \{\s*return crate::auth_window::start\(app, v\);/,
+    "Trae 必须直接走应用内窗口",
+  );
+  const BROWSER_LOGIN = readFileSync(
+    path.join(UI_DIR, "..", "src-tauri", "src", "browser_login.rs"),
+    "utf8",
+  );
+  assert.doesNotMatch(BROWSER_LOGIN, /fn start_trae/, "系统浏览器的 Trae 流程应已移除");
+  assert.match(BROWSER_LOGIN, /Vendor::TraeCn => Err\(/);
 });
 
 test("应用内授权窗口一次登录同时落令牌与网页会话", () => {

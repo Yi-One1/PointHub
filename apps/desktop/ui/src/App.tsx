@@ -1240,11 +1240,11 @@ function AccountsPage({
     }
   };
 
-  const startBrowserLogin = async (switchAccount = false) => {
+  const startBrowserLogin = async () => {
     setOpening(true);
     setAuthUrl("");
     try {
-      await api.browserLogin(vendor, switchAccount);
+      await api.browserLogin(vendor);
       const where = inAppAuthorize ? "本应用的登录窗口" : "你的浏览器";
       notify(`已在${where}打开 ${cap?.display ?? vendor} 授权页，完成后会自动导入`);
     } catch (e) {
@@ -1581,8 +1581,7 @@ function AccountsPage({
                 {webLoginInApp ? (
                   <ol className="steps">
                     <li>
-                      <strong>打开登录窗口</strong>：点击下方按钮，会在本应用内打开一个登录窗口
-                      （不占用你的浏览器）。
+                      <strong>打开登录窗口</strong>：点击下方按钮，会在本应用内打开登录窗口。
                     </li>
                     <li>
                       <strong>完成登录</strong>：在窗口里登录豆包账号，看到已登录的对话页即可。
@@ -1594,15 +1593,13 @@ function AccountsPage({
                 ) : inAppAuthorize ? (
                   <ol className="steps">
                     <li>
-                      <strong>打开登录窗口</strong>：点击下方按钮，会在本应用内打开登录窗口
-                      （不占用你的浏览器）。
+                      <strong>打开登录窗口</strong>：点击下方按钮，会在本应用内打开登录窗口。
                     </li>
                     <li>
                       <strong>完成授权</strong>：在窗口里登录 Trae，按页面提示确认授权。
                     </li>
                     <li>
-                      <strong>确认结果</strong>：窗口读完官方明细后自动关闭，账号与积分明细
-                      一次就位，不用再去明细页单独登录。
+                      <strong>确认结果</strong>：窗口读完官方明细后自动关闭。
                     </li>
                   </ol>
                 ) : (
@@ -1627,17 +1624,6 @@ function AccountsPage({
                 >
                   {opening ? "正在打开…" : "登录并添加账号"}
                 </button>
-                {/* 登录态会留在本机：要加第二个同平台账号，必须先清掉上一次的登录。 */}
-                {inAppAuthorize && (
-                  <button
-                    className="btn block"
-                    onClick={() => void startBrowserLogin(true)}
-                    disabled={opening || phoneHuaweiUnsupported}
-                    title="会清掉本应用内该平台的网页登录，再重新登录一个新账号"
-                  >
-                    换一个账号登录
-                  </button>
-                )}
                 {authUrl && (
                   <p className="hint">
                     浏览器没自动打开？把这行地址复制到浏览器里：

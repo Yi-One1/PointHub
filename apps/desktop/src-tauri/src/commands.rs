@@ -1391,31 +1391,21 @@ pub async fn set_account_enabled(
 
 /// 打开某平台的官方登录页。拿到令牌后会自动建账号并回一条 `ph://login` 事件。
 ///
-/// 有应用内授权窗口的平台（目前是 Trae）优先走应用内：一次登录同时拿到令牌与
-/// 网页会话，导入完就能看官方明细。窗口建不起来（例如环境异常）才退回系统浏览器，
-/// 那条老路只拿令牌，明细还得再登一次。
-///
-/// `switch_account`：换一个账号登录时置真，只清这个平台的窗口登录态。
+/// Trae 只走应用内授权窗口：一次登录同时拿到令牌与网页会话，导入完就能看官方明细。
+/// **不退回系统浏览器**——退回去就又变成「导入一次、明细再登一次」。
+/// 其余平台仍走系统浏览器授权，等各自接入应用内窗口后再切换。
 #[tauri::command]
 pub async fn browser_login(
     app: AppHandle,
     state: State<'_, SharedState>,
     vendor: String,
-    switch_account: Option<bool>,
 ) -> Result<(), String> {
     remote_guard(state.inner()).await?;
     let v = Vendor::parse(&vendor).ok_or_else(|| format!("不认识的平台：{vendor}"))?;
     #[cfg(desktop)]
-    {
-        match crate::auth_window::start(app.clone(), v, switch_account.unwrap_or(false)) {
-            Ok(()) => return Ok(()),
-            Err(e) => {
-                crate::login::logln(&app, &format!("应用内授权窗口没有起来，改用系统浏览器：{e}"));
-            }
-        }
+    if v == Vendor::TraeCn {
+        return crate::auth_window::start(app, v);
     }
-    #[cfg(mobile)]
-    let _ = switch_account;
     crate::browser_login::start(app, v)
 }
 

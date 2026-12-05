@@ -1,28 +1,24 @@
 //! 用**你自己的浏览器**完成登录授权，再回到软件里用。
 //!
-//! 三个平台都是「系统默认浏览器 + 本地只读凭据」，不内嵌 WebView，也不读浏览器存储：
+//! 这里是还没搬到应用内窗口的平台在用；Trae 已经改走 `auth_window`
+//! （同一次登录连官方明细要的网页会话一起拿）。
 //!
 //! | 平台 | 流程 |
 //! |---|---|
 //! | WorkBuddy | 官方插件授权：`auth/state` 换链接 → 轮询 `auth/token` |
 //! | Qoder CN | 设备码 + PKCE：浏览器里确认 → 轮询 `deviceToken/poll` |
-//! | Trae CN | PKCE + 本地回调：127.0.0.1 收回调 → 用 AuthCode 换令牌（设备私钥签名） |
 //! | 华为云码道 | PKCE + DPoP + 本地回调：127.0.0.1 收回调 → 用 code 换 IAM 临时凭据 |
 //!
-//! 为什么不用「内嵌窗口」，也不去读浏览器里存的令牌：
+//! 不去读浏览器里存的令牌：网页版的登录态是 **HttpOnly 的 session cookie**，
+//! `localStorage` 里只有埋点数据；而 cookie 是短命会话，拷出来用不了几次就失效。
+//! 官方授权给的是 **refreshToken**，可以长期自续期。
 //!
-//! - 内嵌 WebView2 在部分机器上整片空白；
-//! - 网页版把登录态放在 **HttpOnly 的 session cookie** 里，`localStorage` 里根本没有
-//!   令牌（实测键名全是埋点数据）。而 cookie 是随请求轮换的网页会话，拷出来放进
-//!   软件里用不了几次就失效；
-//! - 官方授权给的是 **refreshToken**，可以长期自续期，而且登录一次浏览器就记住了。
-//!
-//! 所以这里只做三件事：要一个授权链接 → 交给你自己的浏览器 → 等结果。
+//! `wait_trae_callback` 也留在这里：应用内授权窗口走的是同一个本地回调端口，
+//! 只是打开授权页的位置从系统浏览器换成了应用内窗口。
 
 use ph_core::Vendor;
 use ph_providers::codearts::{HuaweiCodeArtsProvider, AUTH_REDIRECT_PATH};
 use ph_providers::qoder::QoderCnProvider;
-use ph_providers::trae::TraeCnProvider;
 use ph_providers::workbuddy::{AuthPoll, WorkBuddyProvider};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -34,8 +30,6 @@ use crate::login::CapturedAuth;
 
 /// 授权链接有效期有限，等太久也没意义。
 const DEADLINE: Duration = Duration::from_secs(600);
-/// Trae 授权页要求 5 分钟内完成。
-const TRAE_DEADLINE: Duration = Duration::from_secs(300);
 /// 轮询间隔：太密没必要，太疏用户会觉得「点完没反应」。
 const POLL_EVERY: Duration = Duration::from_secs(2);
 
@@ -69,8 +63,12 @@ pub fn start(app: AppHandle, vendor: Vendor) -> Result<(), String> {
     match vendor {
         Vendor::WorkBuddy => start_workbuddy(app),
         Vendor::QoderCn => start_qoder(app),
-        Vendor::TraeCn => start_trae(app),
         Vendor::HuaweiCodeArts => start_codearts(app),
+        // Trae 已改走应用内授权窗口（`auth_window`）：同一次登录连网页会话一起拿。
+        // 留这条分支只是为了让报错话说清楚，不提供退回系统浏览器的路。
+        Vendor::TraeCn => Err(
+            "Trae 请用应用内登录窗口：浏览器授权拿不到官方明细需要的网页会话".into(),
+        ),
         // 豆包工作没有官方 OAuth 授权页：只能网页登录或读本机客户端会话。
         Vendor::DoubaoWork => Err(
             "豆包工作不支持浏览器授权：请用「网页登录」登录 doubao.com，或先退出客户端再用「本机导入」"
@@ -219,88 +217,6 @@ fn start_qoder(app: AppHandle) -> Result<(), String> {
                         &format!("轮询 Qoder 授权结果出错（会继续重试）：{msg}"),
                     );
                 }
-            }
-        }
-    });
-
-    Ok(())
-}
-
-// ---------------------------------------------------------------- Trae CN
-
-fn start_trae(app: AppHandle) -> Result<(), String> {
-    tauri::async_runtime::spawn(async move {
-        let listener = match TcpListener::bind(("127.0.0.1", 0)).await {
-            Ok(l) => l,
-            Err(e) => {
-                crate::login::logln(&app, &format!("无法监听本地回调端口：{e}"));
-                return;
-            }
-        };
-        let port = match listener.local_addr() {
-            Ok(addr) => addr.port(),
-            Err(e) => {
-                crate::login::logln(&app, &format!("读取回调端口失败：{e}"));
-                return;
-            }
-        };
-        let callback = format!("http://127.0.0.1:{port}/authorize");
-        let session = match TraeCnProvider::begin_auth(&callback) {
-            Ok(s) => s,
-            Err(e) => {
-                crate::login::logln(&app, &format!("发起 Trae 授权失败：{}", e.user_message()));
-                return;
-            }
-        };
-
-        crate::login::logln(&app, &format!("Trae 授权链接已就绪：{}", session.auth_url));
-        if let Err(e) = open_in_browser(&session.auth_url) {
-            crate::login::logln(&app, &e);
-        }
-        announce(&app, &session.auth_url);
-        crate::login::logln(&app, "已在你平时的浏览器里打开 Trae 授权页，等待确认");
-
-        let callback = match wait_trae_callback(listener, TRAE_DEADLINE).await {
-            Ok(v) => v,
-            Err(e) => {
-                crate::login::logln(&app, &e);
-                let _ = tauri::Emitter::emit(&app, "ph://login", "Trae 授权超时，请重新发起");
-                return;
-            }
-        };
-
-        if let Some(err) = callback.error {
-            crate::login::logln(&app, &format!("Trae 授权被拒绝：{err}"));
-            let _ = tauri::Emitter::emit(&app, "ph://login", format!("Trae 授权失败：{err}"));
-            return;
-        }
-        let Some(auth_code) = callback.auth_code else {
-            crate::login::logln(&app, "Trae 回调里没有 AuthCode");
-            let _ = tauri::Emitter::emit(&app, "ph://login", "Trae 授权失败：回调缺少 AuthCode");
-            return;
-        };
-
-        let provider = TraeCnProvider::new();
-        match provider
-            .exchange(
-                &session,
-                &auth_code,
-                callback.verifier.as_deref(),
-                &callback.user_info,
-            )
-            .await
-        {
-            Ok(cred) => {
-                crate::login::logln(&app, "Trae 授权完成，拿到令牌，开始导入");
-                let _ = crate::commands::import_credential(&app, Vendor::TraeCn, cred).await;
-            }
-            Err(e) => {
-                crate::login::logln(&app, &format!("Trae 换取令牌失败：{}", e.user_message()));
-                let _ = tauri::Emitter::emit(
-                    &app,
-                    "ph://login",
-                    format!("Trae 授权失败：{}", e.user_message()),
-                );
             }
         }
     });

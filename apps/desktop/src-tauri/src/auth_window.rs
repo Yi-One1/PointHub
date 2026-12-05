@@ -13,8 +13,9 @@
 //!
 //! 两个刻意的设计：
 //!
-//! - **登录态要留住**：窗口用平台自己的数据目录（`web-login/<平台>`），关窗不丢。
-//!   要换号必须显式清（`switch_account`），否则重登一次就过、不用再输密码。
+//! - **登录态要留住**：窗口用平台自己的数据目录（`web-login/<平台>`），关窗不丢，
+//!   重登一般不用再输密码。要换账号，用网页自己的「切换账号」——那是平台原生的，
+//!   比软件另造一个清除入口更靠得住。
 //! - **Cookie 阶段失败不算导入失败**：令牌已经落库，账号能签到、能看余额；
 //!   只是明细还得再登一次。失败要如实说清楚，不能假装成功（D51 的同一口径）。
 
@@ -33,8 +34,9 @@ const WINDOW: &str = "ph-auth";
 const POLL_EVERY: Duration = Duration::from_millis(1500);
 /// 授权阶段上限（Trae 授权页要求 5 分钟内完成）。
 const AUTH_DEADLINE: Duration = Duration::from_secs(300);
-/// Cookie 阶段上限：登录态已经在窗口里了，正常几秒内就能读到。
-const COOKIE_DEADLINE: Duration = Duration::from_secs(60);
+/// Cookie 阶段上限：登录态已经在窗口里了，正常几秒内就能读到；
+/// 留 90 秒是给「明细页要跳几次才肯把会话落地」这种情况的余量。
+const COOKIE_DEADLINE: Duration = Duration::from_secs(90);
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -104,9 +106,10 @@ pub(crate) fn verdict(cookie_ready: bool, probe_ok: bool, expired: bool) -> Verd
 
 /// 发起一次应用内授权。立刻返回，真正的流程在后台任务里。
 ///
-/// 返回 `Err` 只表示「这次用不了应用内窗口」（平台不支持 / 窗口建不起来），
-/// 调用方据此退回系统浏览器那条老路；窗口建好之后的一切结果都走事件。
-pub fn start(app: AppHandle, vendor: Vendor, switch_account: bool) -> Result<(), String> {
+/// 返回 `Err` 表示窗口没能开始（平台不支持 / 端口或目录准备失败），
+/// 界面直接把它显示成错误——**不退回系统浏览器**：这条路径存在的意义就是
+/// 让用户在一次登录里把账号和明细都办完，退回浏览器等于又变回登两次。
+pub fn start(app: AppHandle, vendor: Vendor) -> Result<(), String> {
     if cookie_landing(vendor).is_none() {
         return Err(format!("{} 暂不支持应用内授权", vendor.display()));
     }
@@ -114,36 +117,22 @@ pub fn start(app: AppHandle, vendor: Vendor, switch_account: bool) -> Result<(),
     if vendor != Vendor::TraeCn {
         return Err(format!("{} 的应用内授权还在接入中", vendor.display()));
     }
-    start_trae(app, switch_account)
+    start_trae(app)
 }
 
 // ---------------------------------------------------------------- Trae CN
 
-fn start_trae(app: AppHandle, switch_account: bool) -> Result<(), String> {
+fn start_trae(app: AppHandle) -> Result<(), String> {
     use tauri::{WebviewUrl, WebviewWindowBuilder};
 
     let data_dir = app.state::<SharedState>().data_dir.clone();
     let profile = profile_dir_under(&data_dir, Vendor::TraeCn);
 
-    // 先关掉上一次没关的窗口：它占着数据目录，不关就删不掉（删不掉就换不了号）。
+    // 先关掉上一次没关的窗口：两个窗口共用一个数据目录，WebView2 会直接拒绝。
+    // 关窗后留一拍给 WebView2 释放目录。
     if let Some(old) = app.get_webview_window(WINDOW) {
         let _ = old.close();
-        // WebView2 释放目录要一点时间，等一拍再删；删不掉要留痕，不能静默失败。
-        std::thread::sleep(Duration::from_millis(400));
-    }
-    if switch_account {
-        // 换号：只清这一个平台，别的平台的登录态不受影响。
-        if profile.exists() {
-            if let Err(e) = std::fs::remove_dir_all(&profile) {
-                crate::login::logln(
-                    &app,
-                    &format!(
-                        "清理 {} 登录态失败（可能仍会认成上一个账号）：{e}",
-                        Vendor::TraeCn.display()
-                    ),
-                );
-            }
-        }
+        std::thread::sleep(Duration::from_millis(300));
     }
     if let Err(e) = std::fs::create_dir_all(&profile) {
         return Err(format!("无法准备登录数据目录：{e}"));
@@ -250,13 +239,12 @@ fn start_trae(app: AppHandle, switch_account: bool) -> Result<(), String> {
         progress(&app, Vendor::TraeCn, "cookie", "账号已就位，正在读取官方明细…");
 
         // 同窗口打开明细页：把该域名下的会话坐实，再取 Cookie。
-        if let Some((landing, _)) = cookie_landing(Vendor::TraeCn) {
-            if let Ok(u) = landing.parse() {
-                let _ = window.navigate(u);
-            }
+        let landing = cookie_landing(Vendor::TraeCn).map(|(u, _)| u).unwrap_or_default();
+        if let Ok(u) = landing.parse() {
+            let _ = window.navigate(u);
         }
 
-        let saved = collect_cookie(&app, &window, &account_id).await;
+        let saved = collect_cookie(&app, &window, &account_id, landing).await;
         match saved {
             Ok((name, uid)) => {
                 crate::login::logln(&app, "已同时保存 Trae 网页登录态");
@@ -299,12 +287,14 @@ async fn collect_cookie(
     app: &AppHandle,
     window: &tauri::WebviewWindow,
     account_id: &str,
+    landing: &str,
 ) -> Result<(Option<String>, Option<String>), String> {
     let deadline = Instant::now() + COOKIE_DEADLINE;
     let today = chrono::Local::now().date_naive();
     let from = today - chrono::Duration::days(6);
     let probe = Account::new(Vendor::TraeCn, "probe", "probe");
     let mut last_note = String::new();
+    let mut last_nav = Instant::now();
 
     loop {
         tokio::time::sleep(POLL_EVERY).await;
@@ -312,6 +302,15 @@ async fn collect_cookie(
         let cookies = window.cookies().unwrap_or_default();
         let header = crate::web_login::trae_cookie_header(&cookies);
         let expired = Instant::now() > deadline;
+
+        // 明细页是单页应用，第一次跳转有可能还停在半路（会话没落地）。
+        // 隔十秒重新打开一次，别让「一次没跳成功」直接变成「明细读不到」。
+        if header.is_none() && last_nav.elapsed() > Duration::from_secs(10) {
+            if let Ok(u) = landing.parse() {
+                let _ = window.navigate(u);
+            }
+            last_nav = Instant::now();
+        }
 
         let mut probe_ok = false;
         if let Some(cookie) = header.as_deref() {

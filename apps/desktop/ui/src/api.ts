@@ -77,8 +77,7 @@ export const api = {
   localImport: (vendor: string, allowKeyFetch = false) =>
     invoke<string>("local_import", { vendor, allowKeyFetch }),
   /** 打开该平台官方登录页；登录成功后后端自动建账号并发 ph://login 事件 */
-  browserLogin: (vendor: string, switchAccount = false) =>
-    invoke<void>("browser_login", { vendor, switchAccount }),
+  browserLogin: (vendor: string) => invoke<void>("browser_login", { vendor }),
   setAccountEnabled: (id: string, enabled: boolean) =>
     invoke<void>("set_account_enabled", { id, enabled }),
   saveSettings: (settings: Settings) => invoke<StateView>("save_settings", { settings }),

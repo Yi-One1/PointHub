@@ -18,8 +18,3 @@ export function loginHost(vendor: string): LoginHost {
   if (vendor === "trae-cn") return "in-app-auth";
   return "system-browser";
 }
-
-/** 登录窗口是不是开在本应用里（不占用系统浏览器）。 */
-export function opensInApp(vendor: string): boolean {
-  return loginHost(vendor) !== "system-browser";
-}

@@ -14,6 +14,7 @@ import { TrendChart, TrendLegend, dayTrendPoints, useTrendVisible, type TrendPoi
 import { UsageModal } from "./UsageModal";
 import { UsageScreen } from "./UsageScreen";
 import { credits } from "./format";
+import { loginHost } from "./loginEntry";
 import type { SettingsSectionId } from "./settings";
 import { Modal } from "./ui";
 import type {
@@ -1208,7 +1209,10 @@ function AccountsPage({
   // 豆包工作没有官方 OAuth 授权页：授权在**本应用的登录窗口**里完成，
   // 登录成功后直接建账号。入口位置与其它平台的「网页登录」完全一致，
   // 只有「在哪登录」和「拿什么落库」不同——这是平台本身的差异，不是界面分叉。
-  const webLoginInApp = vendor === "doubao-work";
+  const webLoginInApp = loginHost(vendor) === "in-app-web";
+  // Trae 也改成在应用内窗口登录，但走的是官方授权：一次登录同时拿到令牌与网页会话，
+  // 导入完就能看官方明细。文案要说清「窗口开在哪」，不能还写「浏览器会新开标签页」。
+  const inAppAuthorize = loginHost(vendor) === "in-app-auth";
 
   // 本机导入只在电脑上探测；手机上没有客户端，也不该多一次 IPC。
   useEffect(() => {
@@ -1236,12 +1240,13 @@ function AccountsPage({
     }
   };
 
-  const startBrowserLogin = async () => {
+  const startBrowserLogin = async (switchAccount = false) => {
     setOpening(true);
     setAuthUrl("");
     try {
-      await api.browserLogin(vendor);
-      notify(`已用你的浏览器打开 ${cap?.display ?? vendor} 授权页，授权完成后会自动导入`);
+      await api.browserLogin(vendor, switchAccount);
+      const where = inAppAuthorize ? "本应用的登录窗口" : "你的浏览器";
+      notify(`已在${where}打开 ${cap?.display ?? vendor} 授权页，完成后会自动导入`);
     } catch (e) {
       notify(String(e), "warn");
     } finally {
@@ -1586,6 +1591,20 @@ function AccountsPage({
                       <strong>确认结果</strong>：窗口会自动关闭，账号自动添加并读出余额与签到状态。
                     </li>
                   </ol>
+                ) : inAppAuthorize ? (
+                  <ol className="steps">
+                    <li>
+                      <strong>打开登录窗口</strong>：点击下方按钮，会在本应用内打开登录窗口
+                      （不占用你的浏览器）。
+                    </li>
+                    <li>
+                      <strong>完成授权</strong>：在窗口里登录 Trae，按页面提示确认授权。
+                    </li>
+                    <li>
+                      <strong>确认结果</strong>：窗口读完官方明细后自动关闭，账号与积分明细
+                      一次就位，不用再去明细页单独登录。
+                    </li>
+                  </ol>
                 ) : (
                   <ol className="steps">
                     <li>
@@ -1603,11 +1622,22 @@ function AccountsPage({
                 )}
                 <button
                   className="btn primary block"
-                  onClick={webLoginInApp ? startWebLoginNew : startBrowserLogin}
+                  onClick={webLoginInApp ? startWebLoginNew : () => void startBrowserLogin()}
                   disabled={opening || phoneHuaweiUnsupported}
                 >
                   {opening ? "正在打开…" : "登录并添加账号"}
                 </button>
+                {/* 登录态会留在本机：要加第二个同平台账号，必须先清掉上一次的登录。 */}
+                {inAppAuthorize && (
+                  <button
+                    className="btn block"
+                    onClick={() => void startBrowserLogin(true)}
+                    disabled={opening || phoneHuaweiUnsupported}
+                    title="会清掉本应用内该平台的网页登录，再重新登录一个新账号"
+                  >
+                    换一个账号登录
+                  </button>
+                )}
                 {authUrl && (
                   <p className="hint">
                     浏览器没自动打开？把这行地址复制到浏览器里：
@@ -1618,7 +1648,9 @@ function AccountsPage({
                 <p className="hint">
                   {webLoginInApp
                     ? "登录成功后只保存这一次的网页会话（加密存在本机），不读取你浏览器的任何数据；会话过期后在明细页点「网页登录」重登一次。"
-                    : "走的是平台官方授权：软件只拿到一个由你本人确认过的令牌（含续期令牌），加密存在本机；不读取你浏览器的任何数据，也不用另开一个专用浏览器。"}
+                    : inAppAuthorize
+                      ? "走的是平台官方授权，只是窗口开在本应用里：一次登录同时拿到签到令牌与网页会话（官方明细用），都加密存在本机，不读取你浏览器的任何数据。登录态会留在本机，重登一般不用再输密码。"
+                      : "走的是平台官方授权：软件只拿到一个由你本人确认过的令牌（含续期令牌），加密存在本机；不读取你浏览器的任何数据，也不用另开一个专用浏览器。"}
                 </p>
               </>
             ) : (

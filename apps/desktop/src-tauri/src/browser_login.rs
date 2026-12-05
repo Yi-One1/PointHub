@@ -308,15 +308,18 @@ fn start_trae(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-struct TraeCallback {
-    auth_code: Option<String>,
-    verifier: Option<String>,
-    user_info: serde_json::Value,
-    error: Option<String>,
+pub(crate) struct TraeCallback {
+    pub(crate) auth_code: Option<String>,
+    pub(crate) verifier: Option<String>,
+    pub(crate) user_info: serde_json::Value,
+    pub(crate) error: Option<String>,
 }
 
 /// 等 Trae 的本地回调（最多 300 秒），返回 AuthCode 等参数。
-async fn wait_trae_callback(
+///
+/// 应用内授权窗口（`auth_window`）也复用这一段：回调走的是同一个本地端口，
+/// 只是发起方从系统浏览器换成了应用内窗口。
+pub(crate) async fn wait_trae_callback(
     listener: TcpListener,
     limit: Duration,
 ) -> Result<TraeCallback, String> {

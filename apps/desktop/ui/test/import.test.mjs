@@ -11,6 +11,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { loginHost, opensInApp } from "../src/loginEntry.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const UI_DIR = path.resolve(HERE, "..");
@@ -130,4 +131,48 @@ test("导入入口的文案对五个平台一致：网页登录 + 登录并添�
   assert.doesNotMatch(APP, /浏览器授权/, "界面不应再出现「浏览器授权」");
   // 按钮文案不能按平台分叉：分叉就说明又有平台被特殊对待了。
   assert.doesNotMatch(APP, /webLoginInApp\s*\?\s*`登录/);
+});
+
+// ---------------------------------------------------------------- 一次登录（G1）
+
+test("登录窗口位置按事实判定，不按平台写分支", () => {
+  // Trae：官方授权，窗口开在应用内，一次登录连网页会话一起拿。
+  assert.equal(loginHost("trae-cn"), "in-app-auth");
+  // 豆包工作：没有 OAuth，只是应用内登录网页拿会话。
+  assert.equal(loginHost("doubao-work"), "in-app-web");
+  // 其余平台仍在系统浏览器里授权。
+  assert.equal(loginHost("workbuddy"), "system-browser");
+  assert.equal(loginHost("qoder-cn"), "system-browser");
+  assert.equal(loginHost("huawei-codedao"), "system-browser");
+  assert.equal(opensInApp("trae-cn"), true);
+  assert.equal(opensInApp("workbuddy"), false);
+});
+
+test("界面只认窗口位置，不再按平台名分叉", () => {
+  // 以前是 vendor === "doubao-work" 这类判断，每加一个平台就改一遍界面。
+  assert.match(APP, /loginHost\(vendor\)/);
+  assert.doesNotMatch(APP, /vendor === "trae-cn"/);
+  assert.doesNotMatch(APP, /vendor === "doubao-work"/);
+});
+
+test("应用内授权的平台保留「换一个账号登录」入口", () => {
+  // 登录态留在本机后，没有换号入口就加不了同平台的第二个账号。
+  assert.match(APP, /换一个账号登录/);
+  assert.match(APP, /startBrowserLogin\(true\)/);
+  assert.match(API, /switchAccount/);
+});
+
+test("应用内授权窗口一次登录同时落令牌与网页会话", () => {
+  const AUTH_WINDOW = readFileSync(
+    path.join(UI_DIR, "..", "src-tauri", "src", "auth_window.rs"),
+    "utf8",
+  );
+  // 令牌先落库（否则没有账号可写 Cookie），Cookie 后落库。
+  assert.ok(
+    AUTH_WINDOW.indexOf("import_credential(") < AUTH_WINDOW.indexOf("set_web_cookie("),
+    "必须先导入令牌，再写网页会话",
+  );
+  // 登录态要留住：窗口用平台自己的数据目录，且不无条件清空浏览数据（注释里提到不算）。
+  assert.match(AUTH_WINDOW, /data_directory\(/);
+  assert.doesNotMatch(AUTH_WINDOW, /\.clear_all_browsing_data\(/);
 });

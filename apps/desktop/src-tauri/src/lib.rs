@@ -13,6 +13,9 @@ pub mod firewall;
 pub mod commands;
 pub mod login;
 pub mod web_login;
+/// 应用内授权窗口：一次登录同时拿令牌与网页会话（仅桌面）。
+#[cfg(desktop)]
+pub mod auth_window;
 #[cfg(target_os = "android")]
 pub mod android_worker;
 #[cfg(target_os = "android")]

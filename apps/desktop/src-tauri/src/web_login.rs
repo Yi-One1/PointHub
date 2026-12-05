@@ -477,7 +477,7 @@ fn log_cookie_lifetimes(
 /// Trae 专用：必须同时看到会话与登录后才下发的 `uid_tt`。///
 /// 只看 `sessionid` 会把登录页刚打开时的匿名会话一起保存进账号。
 #[cfg(desktop)]
-fn trae_cookie_header(cookies: &[tauri::webview::Cookie<'static>]) -> Option<String> {
+pub(crate) fn trae_cookie_header(cookies: &[tauri::webview::Cookie<'static>]) -> Option<String> {
     let mut has_session = false;
     let mut has_user = false;
     let mut parts = Vec::new();

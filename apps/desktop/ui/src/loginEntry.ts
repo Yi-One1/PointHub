@@ -1,0 +1,25 @@
+/**
+ * 登录窗口开在哪：导入入口的文案与按钮都按这一个判断走。
+ *
+ * 三个取值对应三件事实，不按平台写分支：
+ * - `system-browser`：平台有 OAuth 授权页，在系统浏览器里授权换令牌；
+ * - `in-app-auth`：同样走官方授权，但窗口开在应用内，一次登录连网页会话一起拿；
+ * - `in-app-web`：平台没有 OAuth，只能在应用内登录网页，拿到的只是网页会话。
+ *
+ * 以前这段判断散在 App.tsx 里（`vendor === "doubao-work"` 之类），
+ * 每加一个平台就要改界面。集中在这里，界面只认「窗口开在哪」。
+ */
+export type LoginHost = "system-browser" | "in-app-auth" | "in-app-web";
+
+export function loginHost(vendor: string): LoginHost {
+  // 豆包工作没有 OAuth 授权页：登录网页、拿网页会话，签到仍要客户端点。
+  if (vendor === "doubao-work") return "in-app-web";
+  // Trae 的应用内授权：窗口里完成授权，令牌与网页会话一起落库。
+  if (vendor === "trae-cn") return "in-app-auth";
+  return "system-browser";
+}
+
+/** 登录窗口是不是开在本应用里（不占用系统浏览器）。 */
+export function opensInApp(vendor: string): boolean {
+  return loginHost(vendor) !== "system-browser";
+}

@@ -174,6 +174,8 @@ test("应用内授权的步骤说明只说事实，不承诺额外效果", () =>
   assert.match(APP, /确认结果<\/strong>：登录完成后窗口会自动关闭。/);
   assert.doesNotMatch(APP, /在窗口里登录 Trae/);
   assert.doesNotMatch(APP, /不占用你的浏览器/);
+  // 应用内授权区域下方不再挂说明小字。
+  assert.doesNotMatch(APP, /重登一般不用再输密码/);
 });
 
 test("Trae / Qoder 不退回系统浏览器：窗口起不来就报错", () => {

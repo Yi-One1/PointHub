@@ -1,12 +1,12 @@
 //! 用**你自己的浏览器**完成登录授权，再回到软件里用。
 //!
-//! 这里是还没搬到应用内窗口的平台在用；Trae 已经改走 `auth_window`
+//! 这里是还没搬到应用内窗口的平台在用；Trae / Qoder 已经改走 `auth_window`
 //! （同一次登录连官方明细要的网页会话一起拿）。
 //!
 //! | 平台 | 流程 |
 //! |---|---|
 //! | WorkBuddy | 官方插件授权：`auth/state` 换链接 → 轮询 `auth/token` |
-//! | Qoder CN | 设备码 + PKCE：浏览器里确认 → 轮询 `deviceToken/poll` |
+//! | Qoder CN | 已改走应用内窗口：设备码确认与网页会话一起拿 |
 //! | 华为云码道 | PKCE + DPoP + 本地回调：127.0.0.1 收回调 → 用 code 换 IAM 临时凭据 |
 //!
 //! 不去读浏览器里存的令牌：网页版的登录态是 **HttpOnly 的 session cookie**，
@@ -18,7 +18,6 @@
 
 use ph_core::Vendor;
 use ph_providers::codearts::{HuaweiCodeArtsProvider, AUTH_REDIRECT_PATH};
-use ph_providers::qoder::QoderCnProvider;
 use ph_providers::workbuddy::{AuthPoll, WorkBuddyProvider};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -62,12 +61,14 @@ fn open_in_browser(url: &str) -> Result<(), String> {
 pub fn start(app: AppHandle, vendor: Vendor) -> Result<(), String> {
     match vendor {
         Vendor::WorkBuddy => start_workbuddy(app),
-        Vendor::QoderCn => start_qoder(app),
         Vendor::HuaweiCodeArts => start_codearts(app),
-        // Trae 已改走应用内授权窗口（`auth_window`）：同一次登录连网页会话一起拿。
-        // 留这条分支只是为了让报错话说清楚，不提供退回系统浏览器的路。
+        // Trae / Qoder 已改走应用内授权窗口（`auth_window`）：同一次登录连网页会话一起拿。
+        // 留这两条分支只是为了让报错话说清楚，不提供退回系统浏览器的路。
         Vendor::TraeCn => Err(
             "Trae 请用应用内登录窗口：浏览器授权拿不到官方明细需要的网页会话".into(),
+        ),
+        Vendor::QoderCn => Err(
+            "Qoder 请用应用内登录窗口：浏览器授权拿不到官方明细需要的网页会话".into(),
         ),
         // 豆包工作没有官方 OAuth 授权页：只能网页登录或读本机客户端会话。
         Vendor::DoubaoWork => Err(
@@ -149,72 +150,6 @@ fn start_workbuddy(app: AppHandle) -> Result<(), String> {
                     crate::login::logln(
                         &app,
                         &format!("轮询授权结果出错（会继续重试）：{}", e.user_message()),
-                    );
-                }
-            }
-        }
-    });
-
-    Ok(())
-}
-
-// ---------------------------------------------------------------- Qoder CN
-
-fn start_qoder(app: AppHandle) -> Result<(), String> {
-    tauri::async_runtime::spawn(async move {
-        let provider = QoderCnProvider::new();
-        let session = match QoderCnProvider::begin_auth(None) {
-            Ok(s) => s,
-            Err(e) => {
-                crate::login::logln(&app, &format!("发起 Qoder 授权失败：{}", e.user_message()));
-                return;
-            }
-        };
-
-        crate::login::logln(&app, &format!("Qoder 授权链接已就绪：{}", session.auth_url));
-        if let Err(e) = open_in_browser(&session.auth_url) {
-            crate::login::logln(&app, &e);
-        }
-        announce(&app, &session.auth_url);
-        crate::login::logln(&app, "已在你平时的浏览器里打开 Qoder 授权页，等待确认");
-
-        let deadline = Instant::now() + DEADLINE;
-        let mut last_note = String::new();
-        loop {
-            if Instant::now() > deadline {
-                crate::login::logln(&app, "等待 Qoder 授权超时（10 分钟）");
-                let _ = tauri::Emitter::emit(&app, "ph://login", "Qoder 授权超时，请重新发起");
-                return;
-            }
-            tokio::time::sleep(POLL_EVERY).await;
-
-            match provider.poll_auth(&session).await {
-                Ok(ph_providers::oauth::AuthPoll::Pending) => {
-                    if last_note.is_empty() {
-                        last_note = "等待你在 Qoder 授权页里确认".into();
-                        crate::login::logln(&app, &last_note);
-                    }
-                }
-                Ok(ph_providers::oauth::AuthPoll::Ready(cred)) => {
-                    crate::login::logln(&app, "Qoder 授权完成，拿到令牌，开始导入");
-                    let _ =
-                        crate::commands::import_credential(&app, Vendor::QoderCn, cred).await;
-                    return;
-                }
-                Err(e) => {
-                    let msg = e.user_message();
-                    if msg.contains("超过 5 分钟") {
-                        crate::login::logln(&app, &msg);
-                        let _ = tauri::Emitter::emit(
-                            &app,
-                            "ph://login",
-                            "Qoder 授权已超时，请重新发起",
-                        );
-                        return;
-                    }
-                    crate::login::logln(
-                        &app,
-                        &format!("轮询 Qoder 授权结果出错（会继续重试）：{msg}"),
                     );
                 }
             }

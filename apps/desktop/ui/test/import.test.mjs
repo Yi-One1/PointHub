@@ -136,13 +136,13 @@ test("导入入口的文案对五个平台一致：网页登录 + 登录并添�
 // ---------------------------------------------------------------- 一次登录（G1）
 
 test("登录窗口位置按事实判定，不按平台写分支", () => {
-  // Trae：官方授权，窗口开在应用内，一次登录连网页会话一起拿。
+  // Trae / Qoder：官方授权，窗口开在应用内，一次登录连网页会话一起拿。
   assert.equal(loginHost("trae-cn"), "in-app-auth");
+  assert.equal(loginHost("qoder-cn"), "in-app-auth");
   // 豆包工作：没有 OAuth，只是应用内登录网页拿会话。
   assert.equal(loginHost("doubao-work"), "in-app-web");
   // 其余平台仍在系统浏览器里授权。
   assert.equal(loginHost("workbuddy"), "system-browser");
-  assert.equal(loginHost("qoder-cn"), "system-browser");
   assert.equal(loginHost("huawei-codedao"), "system-browser");
 });
 
@@ -169,19 +169,21 @@ test("应用内授权的步骤说明只说事实，不承诺额外效果", () =>
   assert.doesNotMatch(APP, /不占用你的浏览器/);
 });
 
-test("Trae 不退回系统浏览器：窗口起不来就报错", () => {
+test("Trae / Qoder 不退回系统浏览器：窗口起不来就报错", () => {
   // 退回浏览器等于又变成「导入一次、明细再登一次」，用户明确不要这条降级路。
   assert.match(
     COMMANDS,
-    /if v == Vendor::TraeCn \{\s*return crate::auth_window::start\(app, v\);/,
-    "Trae 必须直接走应用内窗口",
+    /if matches!\(v, Vendor::TraeCn \| Vendor::QoderCn\) \{\s*return crate::auth_window::start\(app, v\);/,
+    "Trae / Qoder 必须直接走应用内窗口",
   );
   const BROWSER_LOGIN = readFileSync(
     path.join(UI_DIR, "..", "src-tauri", "src", "browser_login.rs"),
     "utf8",
   );
   assert.doesNotMatch(BROWSER_LOGIN, /fn start_trae/, "系统浏览器的 Trae 流程应已移除");
+  assert.doesNotMatch(BROWSER_LOGIN, /fn start_qoder/, "系统浏览器的 Qoder 流程应已移除");
   assert.match(BROWSER_LOGIN, /Vendor::TraeCn => Err\(/);
+  assert.match(BROWSER_LOGIN, /Vendor::QoderCn => Err\(/);
 });
 
 test("应用内授权窗口一次登录同时落令牌与网页会话", () => {

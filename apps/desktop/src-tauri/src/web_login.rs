@@ -401,7 +401,10 @@ fn start(app: AppHandle, target: LoginTarget, config: WebLoginConfig) -> Result<
 
 /// 从窗口 Cookie 里拼出请求头；没有该域名下的 Cookie 时返回 None。
 #[cfg(desktop)]
-fn cookie_header(cookies: &[tauri::webview::Cookie<'static>], domain_marker: &str) -> Option<String> {
+pub(crate) fn cookie_header(
+    cookies: &[tauri::webview::Cookie<'static>],
+    domain_marker: &str,
+) -> Option<String> {
     let mut parts = Vec::new();
     for c in cookies {
         if let Some(domain) = c.domain() {

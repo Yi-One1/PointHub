@@ -7,9 +7,11 @@
 //! 这里把授权页搬进应用内窗口：
 //!
 //! 1. 窗口打开平台的授权地址（与网页登录同一个域名，渲染早已验证过）；
-//! 2. 用户在窗口里登录一次，本地回调 / 轮询拿到授权码；
+//! 2. 用户在窗口里登录一次，本地回调（Trae）/ 设备码轮询（Qoder）拿到授权结果；
 //! 3. 换令牌 -> 立刻落库建账号；
 //! 4. **同一个窗口**已经在登录态里了，顺手把 Cookie 取回来存进同一份凭据。
+//!
+//! 已接入：Trae（本地回调）、Qoder（设备码轮询）；华为见 G3。
 //!
 //! 两个刻意的设计：
 //!
@@ -34,6 +36,8 @@ const WINDOW: &str = "ph-auth";
 const POLL_EVERY: Duration = Duration::from_millis(1500);
 /// 授权阶段上限（Trae 授权页要求 5 分钟内完成）。
 const AUTH_DEADLINE: Duration = Duration::from_secs(300);
+/// Qoder 设备码授权上限：与设备码有效期保持一致（10 分钟）。
+const QODER_AUTH_DEADLINE: Duration = Duration::from_secs(600);
 /// Cookie 阶段上限：登录态已经在窗口里了，正常几秒内就能读到；
 /// 留 90 秒是给「明细页要跳几次才肯把会话落地」这种情况的余量。
 const COOKIE_DEADLINE: Duration = Duration::from_secs(90);
@@ -76,6 +80,9 @@ fn profile_dir_under(data_dir: &Path, vendor: Vendor) -> PathBuf {
 fn cookie_landing(vendor: Vendor) -> Option<(&'static str, &'static str)> {
     match vendor {
         Vendor::TraeCn => Some(("https://www.trae.cn", "trae.cn")),
+        // Qoder 的授权页与明细页同域（qoder.com.cn），授权完成后跳一次账号用量页
+        // 让会话落地，再连 Cookie 与 CSRF 一起取回。
+        Vendor::QoderCn => Some(("https://qoder.com.cn/account/usage", "qoder.com.cn")),
         _ => None,
     }
 }
@@ -113,11 +120,12 @@ pub fn start(app: AppHandle, vendor: Vendor) -> Result<(), String> {
     if cookie_landing(vendor).is_none() {
         return Err(format!("{} 暂不支持应用内授权", vendor.display()));
     }
-    // G1 只接 Trae；Qoder / 华为按同一骨架接入后续补齐。
-    if vendor != Vendor::TraeCn {
-        return Err(format!("{} 的应用内授权还在接入中", vendor.display()));
+    match vendor {
+        Vendor::TraeCn => start_trae(app),
+        Vendor::QoderCn => start_qoder(app),
+        // 华为按同一骨架在 G3 接入。
+        _ => Err(format!("{} 的应用内授权还在接入中", vendor.display())),
     }
-    start_trae(app)
 }
 
 // ---------------------------------------------------------------- Trae CN
@@ -244,7 +252,7 @@ fn start_trae(app: AppHandle) -> Result<(), String> {
             let _ = window.navigate(u);
         }
 
-        let saved = collect_cookie(&app, &window, &account_id, landing).await;
+        let saved = collect_cookie(&app, &window, Vendor::TraeCn, &account_id, landing).await;
         match saved {
             Ok((name, uid)) => {
                 crate::login::logln(&app, "已同时保存 Trae 网页登录态");
@@ -279,6 +287,173 @@ fn start_trae(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+// ---------------------------------------------------------------- Qoder CN
+
+/// Qoder 的设备码授权：同一个窗口里确认，后台轮询，成功后顺手取 Cookie + CSRF。
+fn start_qoder(app: AppHandle) -> Result<(), String> {
+    use ph_providers::oauth::AuthPoll;
+    use tauri::{WebviewUrl, WebviewWindowBuilder};
+
+    let data_dir = app.state::<SharedState>().data_dir.clone();
+    let profile = profile_dir_under(&data_dir, Vendor::QoderCn);
+
+    if let Some(old) = app.get_webview_window(WINDOW) {
+        let _ = old.close();
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    if let Err(e) = std::fs::create_dir_all(&profile) {
+        return Err(format!("无法准备登录数据目录：{e}"));
+    }
+
+    let provider = ph_providers::qoder::QoderCnProvider::new();
+    let session = ph_providers::qoder::QoderCnProvider::begin_auth(None)
+        .map_err(|e| format!("发起 Qoder 授权失败：{}", e.user_message()))?;
+
+    let url: tauri::Url = session
+        .auth_url
+        .parse()
+        .map_err(|e| format!("授权地址不合法：{e}"))?;
+    let window = WebviewWindowBuilder::new(&app, WINDOW, WebviewUrl::External(url))
+        .title("登录 Qoder（一次登录，账号与明细一起就位）")
+        .inner_size(1120.0, 780.0)
+        .min_inner_size(860.0, 600.0)
+        .center()
+        // 登录态要留住：同一个平台下次重登往往一点就过。
+        .data_directory(profile)
+        .build()
+        .map_err(|e| format!("登录窗口打开失败：{e}"))?;
+
+    crate::login::logln(&app, "已打开 Qoder 应用内授权窗口（登录态会保留）");
+    progress(&app, Vendor::QoderCn, "authorizing", "请在窗口里登录并确认授权");
+
+    tauri::async_runtime::spawn(async move {
+        let deadline = Instant::now() + QODER_AUTH_DEADLINE;
+        loop {
+            if app.get_webview_window(WINDOW).is_none() {
+                crate::login::logln(&app, "Qoder 授权窗口已关闭，账号未导入");
+                finish(&app, Vendor::QoderCn, "partial", "已取消登录，账号未导入");
+                return;
+            }
+            if Instant::now() > deadline {
+                crate::login::logln(&app, "等待 Qoder 授权超时（10 分钟）");
+                finish(&app, Vendor::QoderCn, "partial", "授权超时，账号未导入");
+                let _ = window.close();
+                return;
+            }
+            tokio::time::sleep(POLL_EVERY).await;
+
+            match provider.poll_auth(&session).await {
+                Ok(AuthPoll::Pending) => {}
+                Ok(AuthPoll::Ready(cred)) => {
+                    crate::login::logln(&app, "Qoder 授权完成，拿到令牌，开始导入");
+                    let account_id = match crate::commands::import_credential(
+                        &app,
+                        Vendor::QoderCn,
+                        cred,
+                    )
+                    .await
+                    {
+                        Ok(id) => id,
+                        Err(e) => {
+                            crate::login::logln(&app, &format!("Qoder 导入账号失败：{e}"));
+                            finish(
+                                &app,
+                                Vendor::QoderCn,
+                                "partial",
+                                &format!("导入账号失败：{e}"),
+                            );
+                            let _ = window.close();
+                            return;
+                        }
+                    };
+
+                    // 令牌先落库：即便后面 Cookie 没拿到，账号也能用（签到、余额不受影响）。
+                    progress(
+                        &app,
+                        Vendor::QoderCn,
+                        "cookie",
+                        "账号已就位，正在读取官方明细…",
+                    );
+                    let landing = cookie_landing(Vendor::QoderCn)
+                        .map(|(u, _)| u)
+                        .unwrap_or_default();
+                    if let Ok(u) = landing.parse() {
+                        let _ = window.navigate(u);
+                    }
+
+                    match collect_cookie(&app, &window, Vendor::QoderCn, &account_id, landing)
+                        .await
+                    {
+                        Ok((name, _uid)) => {
+                            crate::login::logln(&app, "已同时保存 Qoder 网页登录态");
+                            let tail = name
+                                .map(|n| format!("（网页账号「{n}」）"))
+                                .unwrap_or_default();
+                            finish(
+                                &app,
+                                Vendor::QoderCn,
+                                "done",
+                                &format!("登录完成：账号与官方明细都已就位{tail}"),
+                            );
+                            let _ = app.emit(
+                                "ph://web-login",
+                                serde_json::json!({
+                                    "accountId": account_id,
+                                    "ok": true,
+                                    "message": "网页登录成功，官方明细已可用",
+                                }),
+                            );
+                        }
+                        Err(e) => {
+                            // Cookie 失败不算导入失败：令牌已落库，账号仍能签到、看余额。
+                            crate::login::logln(&app, &format!("Qoder 网页会话没取到：{e}"));
+                            finish(
+                                &app,
+                                Vendor::QoderCn,
+                                "partial",
+                                "账号已导入，但官方明细的网页登录态没取到；再点一次登录即可补上",
+                            );
+                        }
+                    }
+                    let _ = app.emit("ph://changed", ());
+                    let _ = window.close();
+                    return;
+                }
+                Err(e) => {
+                    let msg = e.user_message();
+                    if msg.contains("超过 5 分钟") {
+                        crate::login::logln(&app, &msg);
+                        finish(&app, Vendor::QoderCn, "partial", "授权已过期，请重新发起");
+                        let _ = window.close();
+                        return;
+                    }
+                    crate::login::logln(
+                        &app,
+                        &format!("轮询 Qoder 授权结果出错（会继续重试）：{msg}"),
+                    );
+                }
+            }
+        }
+    });
+
+    Ok(())
+}
+
+/// 从窗口 Cookie 里取出该平台的会话头。
+///
+/// 域名片段直接复用 `cookie_landing`，保证「落地页域名」与「读 Cookie 的域名」
+/// 永远一致；Trae 另有一套必需项判断（匿名会话不算登录）。
+fn session_cookie(
+    vendor: Vendor,
+    cookies: &[tauri::webview::Cookie<'static>],
+) -> Option<String> {
+    match vendor {
+        Vendor::TraeCn => crate::web_login::trae_cookie_header(cookies),
+        _ => cookie_landing(vendor)
+            .and_then(|(_, marker)| crate::web_login::cookie_header(cookies, marker)),
+    }
+}
+
 /// 在已经登录的窗口里把 Cookie 取回来并落库。
 ///
 /// 每轮都拿一次 Cookie 并探一次明细接口：只认「接口真的认可」，
@@ -286,13 +461,14 @@ fn start_trae(app: AppHandle) -> Result<(), String> {
 async fn collect_cookie(
     app: &AppHandle,
     window: &tauri::WebviewWindow,
+    vendor: Vendor,
     account_id: &str,
     landing: &str,
 ) -> Result<(Option<String>, Option<String>), String> {
     let deadline = Instant::now() + COOKIE_DEADLINE;
     let today = chrono::Local::now().date_naive();
     let from = today - chrono::Duration::days(6);
-    let probe = Account::new(Vendor::TraeCn, "probe", "probe");
+    let probe = Account::new(vendor, "probe", "probe");
     let mut last_note = String::new();
     let mut last_nav = Instant::now();
 
@@ -300,7 +476,7 @@ async fn collect_cookie(
         tokio::time::sleep(POLL_EVERY).await;
         // Windows 上读 Cookie 会阻塞到 WebView2 线程返回，必须在异步任务里做。
         let cookies = window.cookies().unwrap_or_default();
-        let header = crate::web_login::trae_cookie_header(&cookies);
+        let header = session_cookie(vendor, &cookies);
         let expired = Instant::now() > deadline;
 
         // 明细页是单页应用，第一次跳转有可能还停在半路（会话没落地）。
@@ -312,31 +488,48 @@ async fn collect_cookie(
             last_nav = Instant::now();
         }
 
+        let mut csrf = None;
         let mut probe_ok = false;
         if let Some(cookie) = header.as_deref() {
-            let candidate = Credential {
-                cookie: Some(cookie.to_string()),
-                ..Default::default()
-            };
-            probe_ok = !matches!(
-                provider_for(Vendor::TraeCn)
-                    .usage_page(&probe, &candidate, from, today, 1, 10)
-                    .await,
-                Err(ph_core::Error::Auth(_))
-            );
+            // Qoder 的网页接口还要求 CSRF；没有它 Cookie 会被网关直接拒绝。
+            if vendor == Vendor::QoderCn {
+                csrf = ph_providers::qoder::web_csrf(cookie).await.ok();
+            }
+            if vendor != Vendor::QoderCn || csrf.is_some() {
+                let candidate = Credential {
+                    cookie: Some(cookie.to_string()),
+                    web_csrf: csrf.clone(),
+                    ..Default::default()
+                };
+                probe_ok = !matches!(
+                    provider_for(vendor)
+                        .usage_page(&probe, &candidate, from, today, 1, 10)
+                        .await,
+                    Err(ph_core::Error::Auth(_))
+                );
+            }
         }
 
         match verdict(header.is_some(), probe_ok, expired) {
             Verdict::Save => {
                 let cookie = header.expect("verdict 判定可保存时 Cookie 一定存在");
-                let (name, uid) = match ph_providers::trae::web_user_info(&cookie).await {
-                    Ok(Some(u)) => (u.name, u.uid),
+                let (name, uid) = match vendor {
+                    Vendor::TraeCn => match ph_providers::trae::web_user_info(&cookie).await {
+                        Ok(Some(u)) => (u.name, u.uid),
+                        _ => (None, None),
+                    },
+                    Vendor::QoderCn => {
+                        match ph_providers::qoder::web_user_info(&cookie, csrf.as_deref()).await {
+                            Ok(Some(u)) => (u.name, u.uid),
+                            _ => (None, None),
+                        }
+                    }
                     _ => (None, None),
                 };
                 let state = app.state::<SharedState>();
                 let mut engine = state.engine.lock().await;
                 engine
-                    .set_web_cookie(account_id, cookie, name.clone(), uid.clone(), None)
+                    .set_web_cookie(account_id, cookie, name.clone(), uid.clone(), csrf)
                     .map_err(|e| e.user_message())?;
                 return Ok((name, uid));
             }
@@ -382,21 +575,41 @@ mod tests {
     fn each_vendor_gets_its_own_profile_dir() {
         let base = Path::new("D:\\data");
         let trae = profile_dir_under(base, Vendor::TraeCn);
+        let qoder = profile_dir_under(base, Vendor::QoderCn);
         let doubao = profile_dir_under(base, Vendor::DoubaoWork);
+        assert_ne!(trae, qoder, "不同平台不能共用网页数据目录");
         assert_ne!(trae, doubao, "不同平台不能共用网页数据目录");
         assert!(trae.starts_with(base));
         assert!(trae.to_string_lossy().ends_with("trae-cn"));
+        assert!(qoder.to_string_lossy().ends_with("qoder-cn"));
     }
 
     #[test]
     fn cookie_landing_matches_web_login_domain_marker() {
         // 落地页域名必须与取 Cookie 时用的域名片段一致，否则永远读不到。
-        for (url, marker) in [cookie_landing(Vendor::TraeCn)].into_iter().flatten() {
+        for (vendor, expected) in [
+            (Vendor::TraeCn, "trae.cn"),
+            (Vendor::QoderCn, "qoder.com.cn"),
+        ] {
+            let (url, marker) = cookie_landing(vendor).expect("已接入的平台必须有落地页");
+            assert_eq!(marker, expected);
             assert!(url.starts_with("https://"), "{url}");
             assert!(url.contains(marker), "落地页 {url} 不含域名片段 {marker}");
         }
-        // 豆包没有 OAuth 授权页，走不到 Cookie 阶段。
+        // 豆包没有 OAuth 授权页；华为的应用内授权在 G3 接入。
         assert!(cookie_landing(Vendor::DoubaoWork).is_none());
+        assert!(cookie_landing(Vendor::HuaweiCodeArts).is_none());
+    }
+
+    #[test]
+    fn qoder_is_not_sent_back_to_the_system_browser() {
+        // 不降级：Qoder 的旧系统浏览器授权流程必须整段删除，只留一句明确的报错。
+        let src = include_str!("browser_login.rs");
+        assert!(src.contains("Qoder 请用应用内登录窗口"));
+        assert!(
+            !src.contains("fn start_qoder("),
+            "系统浏览器授权路径不能留后门"
+        );
     }
 
     #[test]

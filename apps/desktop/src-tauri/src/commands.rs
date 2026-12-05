@@ -1391,7 +1391,7 @@ pub async fn set_account_enabled(
 
 /// 打开某平台的官方登录页。拿到令牌后会自动建账号并回一条 `ph://login` 事件。
 ///
-/// Trae 只走应用内授权窗口：一次登录同时拿到令牌与网页会话，导入完就能看官方明细。
+/// Trae / Qoder 只走应用内授权窗口：一次登录同时拿到令牌与网页会话，导入完就能看官方明细。
 /// **不退回系统浏览器**——退回去就又变成「导入一次、明细再登一次」。
 /// 其余平台仍走系统浏览器授权，等各自接入应用内窗口后再切换。
 #[tauri::command]
@@ -1403,7 +1403,7 @@ pub async fn browser_login(
     remote_guard(state.inner()).await?;
     let v = Vendor::parse(&vendor).ok_or_else(|| format!("不认识的平台：{vendor}"))?;
     #[cfg(desktop)]
-    if v == Vendor::TraeCn {
+    if matches!(v, Vendor::TraeCn | Vendor::QoderCn) {
         return crate::auth_window::start(app, v);
     }
     crate::browser_login::start(app, v)

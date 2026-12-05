@@ -382,3 +382,14 @@ export interface OutcomeView {
   message: string;
   credit: number | null;
 }
+
+/**
+ * 「客户端签到」的结果。
+ *
+ * 豆包工作的签到只能在官方客户端完成，这个命令只负责打开客户端；
+ * `opened=false` 表示没找到安装、已退回打开官网。
+ */
+export interface ClientLaunch {
+  opened: boolean;
+  detail: string;
+}

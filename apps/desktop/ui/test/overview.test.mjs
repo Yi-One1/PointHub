@@ -270,3 +270,45 @@ test("本机导入面板统一提示退出/换号会让令牌失效", () => {
   assert.ok(APP.includes("推荐优先使用网页登录"), "提醒要推荐网页登录");
   assert.ok(!APP.includes('vendor === "trae-cn"'), "提示不再只绑定 Trae");
 });
+
+// ========== G8：豆包工作「客户端签到」可点击 ==========
+
+test("G8 豆包工作的「客户端签到」按钮可点击，点击后打开客户端", () => {
+  // 只有豆包工作在不支持代签时才改走「打开客户端」，其它平台仍保持禁用。
+  assert.ok(APP.includes('const clientOnly = a.vendor === "doubao-work" && !a.can_checkin;'));
+  assert.ok(
+    APP.includes("onClick={() => (clientOnly ? onOpenClient(a) : onCheckinOne(a))}"),
+    "按钮点击要按平台分流",
+  );
+  assert.ok(
+    APP.includes("(!clientOnly && (!a.has_credential || !a.can_checkin))"),
+    "打开客户端不需要本机凭据；只有真正的代签才要求 can_checkin",
+  );
+  assert.ok(APP.includes("busy === `client-${a.id}`"), "打开客户端期间要显示处理中");
+  assert.ok(APP.includes("<Overview\n"), "总览组件仍在渲染");
+  assert.ok(APP.includes("onOpenClient={openClientCheckin}"));
+  assert.match(APP, /openClientCheckin = \(a: AccountView\)[\s\S]{0,220}?api\.openClientCheckin\(a\.vendor\)/);
+
+  // 前端只调命令，不自己拼注册表路径。
+  assert.match(
+    readFileSync(path.join(UI_DIR, "src", "api.ts"), "utf8"),
+    /openClientCheckin: \(vendor: string\) =>\s*invoke<ClientLaunch>\("open_client_checkin", \{ vendor \}\)/,
+  );
+  assert.match(TYPES, /interface ClientLaunch \{[\s\S]*?opened: boolean;[\s\S]*?detail: string;/);
+});
+
+test("G8 后端按注册表线索找客户端，找不到时退回官网", () => {
+  assert.match(COMMANDS, /pub async fn open_client_checkin/);
+  assert.ok(COMMANDS.includes("crate::client_app::find_doubao_work_exe()"));
+  assert.ok(COMMANDS.includes("crate::client_app::spawn_doubao_work(&exe)"));
+  assert.ok(
+    COMMANDS.includes("crate::client_app::DOUBAO_WORK_HOME"),
+    "找不到客户端时要打开官网",
+  );
+  const LIB = readFileSync(
+    path.resolve(UI_DIR, "..", "src-tauri", "src", "lib.rs"),
+    "utf8",
+  );
+  assert.ok(LIB.includes("pub mod client_app;"));
+  assert.ok(LIB.includes("commands::open_client_checkin"));
+});

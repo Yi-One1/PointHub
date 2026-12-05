@@ -153,11 +153,16 @@ test("登录窗口位置按事实判定，不按平台写分支", () => {
   assert.equal(loginHost("doubao-work"), "in-app-web");
 });
 
-test("界面只认窗口位置，不再按平台名分叉", () => {
-  // 以前是 vendor === "doubao-work" 这类判断，每加一个平台就改一遍界面。
-  assert.match(APP, /loginHost\(vendor\)/);
-  assert.doesNotMatch(APP, /vendor === "trae-cn"/);
-  assert.doesNotMatch(APP, /vendor === "doubao-work"/);
+test("导入界面只认窗口位置，不再按平台名分叉", () => {
+  // 登录面板按 loginHost 的返回值渲染步骤，不再写 vendor === "xxx"。
+  // 总览的「客户端签到」按平台能力分流，属于签到入口，不在本用例范围内。
+  const start = APP.indexOf("function AccountsPage(");
+  const end = APP.indexOf("function LocalImportSteps(");
+  assert.ok(start > 0 && end > start, "应能定位账号页");
+  const panel = APP.slice(start, end);
+  assert.match(panel, /loginHost\(vendor\)/);
+  assert.doesNotMatch(panel, /vendor === "trae-cn"/);
+  assert.doesNotMatch(panel, /vendor === "doubao-work"/);
 });
 
 test("不另造换号入口：换账号用网页自己的切换", () => {

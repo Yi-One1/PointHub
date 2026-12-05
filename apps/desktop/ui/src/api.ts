@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  ClientLaunch,
   ClientStatus,
   CreditScope,
   CreditScopeBoth,
@@ -23,6 +24,9 @@ export const api = {
   lanInfo: () => invoke<LanInfo>("lan_info"),
   refreshAll: () => invoke<StateView>("refresh_all"),
   checkin: (ids?: string[]) => invoke<OutcomeView[]>("checkin", { ids: ids ?? null }),
+  /** 豆包工作：打开官方客户端（找不到时打开官网），签到仍需在客户端里点 */
+  openClientCheckin: (vendor: string) =>
+    invoke<ClientLaunch>("open_client_checkin", { vendor }),
   travel: (id: string, action: "auto" | "status" | "claim" | "depart" = "auto", location?: number) =>
     invoke<string>("travel", { id, action, location: location ?? null }),
   removeAccount: (id: string) => invoke<void>("remove_account", { id }),

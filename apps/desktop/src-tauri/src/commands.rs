@@ -2307,6 +2307,36 @@ pub async fn open_project_link(app: AppHandle, link: String) -> Result<(), Strin
         .map_err(|e| format!("打开浏览器失败：{e}"))
 }
 
+/// 总览页「客户端签到」：豆包工作的签到只能在官方客户端完成，
+/// 这里只负责把客户端拉起来，不向平台发任何签到请求。
+///
+/// 找不到安装时退回打开官网，并让界面提示用户先装客户端。
+#[tauri::command]
+pub async fn open_client_checkin(
+    app: AppHandle,
+    vendor: Vendor,
+) -> Result<crate::client_app::ClientLaunch, String> {
+    if vendor != Vendor::DoubaoWork {
+        return Err(format!("{} 的签到不在客户端里完成", vendor.display()));
+    }
+    if let Some(exe) = crate::client_app::find_doubao_work_exe() {
+        crate::client_app::spawn_doubao_work(&exe)
+            .map_err(|e| format!("打开豆包工作客户端失败：{e}"))?;
+        return Ok(crate::client_app::ClientLaunch {
+            opened: true,
+            detail: "已打开豆包工作客户端，请在客户端里点「立即签到」".into(),
+        });
+    }
+    use tauri_plugin_opener::OpenerExt;
+    app.opener()
+        .open_url(crate::client_app::DOUBAO_WORK_HOME, None::<&str>)
+        .map_err(|e| format!("未找到豆包工作客户端，打开官网也失败：{e}"))?;
+    Ok(crate::client_app::ClientLaunch {
+        opened: false,
+        detail: "未检测到豆包工作客户端，已打开官网；安装客户端后即可在客户端内签到".into(),
+    })
+}
+
 // ------------------------------------------------------------------ 目录 / 退出
 
 #[tauri::command]

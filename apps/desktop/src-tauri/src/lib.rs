@@ -8,6 +8,7 @@
 //! 显式分叉，而不是靠运行时判断——编不过就早点暴露，别等到用户手机上白屏。
 
 pub mod browser_login;
+pub mod client_app;
 pub mod lan;
 pub mod firewall;
 pub mod commands;
@@ -131,6 +132,7 @@ pub fn run() {
             commands::bootstrap,
             commands::refresh_all,
             commands::checkin,
+            commands::open_client_checkin,
             commands::travel,
             commands::local_import_scan,
             commands::local_import,

@@ -360,6 +360,13 @@ export default function App() {
       if (o) notify(`${a.label}：${o.status_text} · ${o.message}`, o.status === "failed" ? "warn" : "ok");
     });
 
+  /** 豆包工作的签到只能在客户端完成：这里只把客户端打开，不代签。 */
+  const openClientCheckin = (a: AccountView) =>
+    run(`client-${a.id}`, async () => {
+      const r = await api.openClientCheckin(a.vendor);
+      notify(`${a.label}：${r.detail}`, r.opened ? "ok" : "warn");
+    });
+
   const travel = (a: AccountView) =>
     run(`travel-${a.id}`, async () => {
       const msg = await api.travel(a.id, "auto");
@@ -487,6 +494,7 @@ export default function App() {
             onRefresh={refresh}
             onCheckinAll={checkinAll}
             onCheckinOne={checkinOne}
+            onOpenClient={openClientCheckin}
             onTravel={travel}
             onToggle={toggle}
             onAdd={() => setTab("accounts")}
@@ -613,6 +621,7 @@ function Overview({
   onRefresh,
   onCheckinAll,
   onCheckinOne,
+  onOpenClient,
   onTravel,
   onToggle,
   onAdd,
@@ -629,6 +638,8 @@ function Overview({
   onRefresh: () => void;
   onCheckinAll: () => void;
   onCheckinOne: (a: AccountView) => void;
+  /** 豆包工作：打开官方客户端完成签到（本程序不代签） */
+  onOpenClient: (a: AccountView) => void;
   onTravel: (a: AccountView) => void;
   onToggle: (a: AccountView, enabled: boolean) => void;
   onAdd: () => void;
@@ -908,7 +919,13 @@ function Overview({
 
               {g.accounts.map((a) => {
                 const st = statusOf(a);
-                const working = busy === `checkin-${a.id}` || busy === `travel-${a.id}`;
+                const working =
+                  busy === `checkin-${a.id}` ||
+                  busy === `travel-${a.id}` ||
+                  busy === `client-${a.id}`;
+                // 豆包工作：签到只能在官方客户端完成，按钮改成「打开客户端」。
+                // 打开客户端不需要本机凭据，所以不能沿用 has_credential 的禁用条件。
+                const clientOnly = a.vendor === "doubao-work" && !a.can_checkin;
                 const acctDragging =
                   ovDrag.drag?.kind === "account" && ovDrag.drag.fromId === a.id;
                 const acctDragOver =
@@ -987,12 +1004,18 @@ function Overview({
                       )}
                       <button
                         className={`go ${a.can_checkin ? "solid" : ""}`}
-                        onClick={() => onCheckinOne(a)}
-                        disabled={working || busy !== null || !a.has_credential || !a.can_checkin}
+                        onClick={() => (clientOnly ? onOpenClient(a) : onCheckinOne(a))}
+                        disabled={
+                          working ||
+                          busy !== null ||
+                          (!clientOnly && (!a.has_credential || !a.can_checkin))
+                        }
                         title={
                           a.can_checkin
                             ? a.schedule_text
-                            : "该平台的签到需要在官方客户端完成，本程序不代签"
+                            : clientOnly
+                              ? "打开豆包工作客户端，在客户端里点「立即签到」（本程序不代签）"
+                              : "该平台的签到需要在官方客户端完成，本程序不代签"
                         }
                       >
                         {working ? "处理中" : a.can_checkin ? "签到" : "客户端签到"}

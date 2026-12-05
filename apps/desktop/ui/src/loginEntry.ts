@@ -11,6 +11,13 @@
  */
 export type LoginHost = "system-browser" | "in-app-auth" | "in-app-web";
 
+/** 登录步骤里称呼平台用的短名（平台全称带「CN」，步骤文案里不写）。 */
+export function loginName(vendor: string): string {
+  if (vendor === "trae-cn") return "Trae";
+  if (vendor === "qoder-cn") return "Qoder";
+  return "";
+}
+
 export function loginHost(vendor: string): LoginHost {
   // 豆包工作没有 OAuth 授权页：登录网页、拿网页会话，签到仍要客户端点。
   if (vendor === "doubao-work") return "in-app-web";

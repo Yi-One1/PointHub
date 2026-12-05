@@ -11,7 +11,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { loginHost } from "../src/loginEntry.ts";
+import { loginHost, loginName } from "../src/loginEntry.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const UI_DIR = path.resolve(HERE, "..");
@@ -139,6 +139,9 @@ test("登录窗口位置按事实判定，不按平台写分支", () => {
   // Trae / Qoder：官方授权，窗口开在应用内，一次登录连网页会话一起拿。
   assert.equal(loginHost("trae-cn"), "in-app-auth");
   assert.equal(loginHost("qoder-cn"), "in-app-auth");
+  // 步骤文案里的平台短名跟着平台走，不能再把 Trae 写死给 Qoder。
+  assert.equal(loginName("trae-cn"), "Trae");
+  assert.equal(loginName("qoder-cn"), "Qoder");
   // 豆包工作：没有 OAuth，只是应用内登录网页拿会话。
   assert.equal(loginHost("doubao-work"), "in-app-web");
   // 其余平台仍在系统浏览器里授权。
@@ -165,7 +168,11 @@ test("不另造换号入口：换账号用网页自己的切换", () => {
 test("应用内授权的步骤说明只说事实，不承诺额外效果", () => {
   // 「不占用你的浏览器」是多余的保证；「一次就位」是承诺，不是步骤。
   assert.match(APP, /打开登录窗口<\/strong>：点击下方按钮，会在本应用内打开登录窗口。/);
-  assert.match(APP, /确认结果<\/strong>：窗口读完官方明细后自动关闭。/);
+  assert.match(APP, /loginName\(vendor\)/);
+  assert.match(APP, /按页面提示确认授权。/);
+  // 文案里的平台名来自 loginName，不是写死的 Trae。
+  assert.match(APP, /确认结果<\/strong>：登录完成后窗口会自动关闭。/);
+  assert.doesNotMatch(APP, /在窗口里登录 Trae/);
   assert.doesNotMatch(APP, /不占用你的浏览器/);
 });
 
@@ -199,4 +206,8 @@ test("应用内授权窗口一次登录同时落令牌与网页会话", () => {
   // 登录态要留住：窗口用平台自己的数据目录，且不无条件清空浏览数据（注释里提到不算）。
   assert.match(AUTH_WINDOW, /data_directory\(/);
   assert.doesNotMatch(AUTH_WINDOW, /\.clear_all_browsing_data\(/);
+  // 窗口标题只写平台名，不再挂「一次登录，账号与明细一起就位」这类宣传语。
+  assert.match(AUTH_WINDOW, /\.title\("登录 Trae"\)/);
+  assert.match(AUTH_WINDOW, /\.title\("登录 Qoder"\)/);
+  assert.doesNotMatch(AUTH_WINDOW, /一次登录，账号与明细一起就位/);
 });

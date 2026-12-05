@@ -14,7 +14,7 @@ import { TrendChart, TrendLegend, dayTrendPoints, useTrendVisible, type TrendPoi
 import { UsageModal } from "./UsageModal";
 import { UsageScreen } from "./UsageScreen";
 import { credits } from "./format";
-import { loginHost } from "./loginEntry";
+import { loginHost, loginName } from "./loginEntry";
 import type { SettingsSectionId } from "./settings";
 import { Modal } from "./ui";
 import type {
@@ -1596,10 +1596,10 @@ function AccountsPage({
                       <strong>打开登录窗口</strong>：点击下方按钮，会在本应用内打开登录窗口。
                     </li>
                     <li>
-                      <strong>完成授权</strong>：在窗口里登录 Trae，按页面提示确认授权。
+                      <strong>完成授权</strong>：在窗口里登录 {loginName(vendor)}，按页面提示确认授权。
                     </li>
                     <li>
-                      <strong>确认结果</strong>：窗口读完官方明细后自动关闭。
+                      <strong>确认结果</strong>：登录完成后窗口会自动关闭。
                     </li>
                   </ol>
                 ) : (

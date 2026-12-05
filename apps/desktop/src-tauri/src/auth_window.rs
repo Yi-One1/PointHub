@@ -167,7 +167,7 @@ fn start_trae(app: AppHandle) -> Result<(), String> {
         .parse()
         .map_err(|e| format!("授权地址不合法：{e}"))?;
     let window = WebviewWindowBuilder::new(&app, WINDOW, WebviewUrl::External(url))
-        .title("登录 Trae（一次登录，账号与明细一起就位）")
+        .title("登录 Trae")
         .inner_size(1120.0, 780.0)
         .min_inner_size(860.0, 600.0)
         .center()
@@ -314,7 +314,7 @@ fn start_qoder(app: AppHandle) -> Result<(), String> {
         .parse()
         .map_err(|e| format!("授权地址不合法：{e}"))?;
     let window = WebviewWindowBuilder::new(&app, WINDOW, WebviewUrl::External(url))
-        .title("登录 Qoder（一次登录，账号与明细一起就位）")
+        .title("登录 Qoder")
         .inner_size(1120.0, 780.0)
         .min_inner_size(860.0, 600.0)
         .center()

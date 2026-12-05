@@ -307,7 +307,7 @@ nav {
 main {
   padding: 22px 28px 28px;
   overflow-y: auto;
-  /* 始终为纵向滚动条留出 10px：否则「浏览器授权 ↔ 手动令牌」切换时
+  /* 始终为纵向滚动条留出 10px：否则「网页登录 ↔ 本机导入」切换时
      滚动条忽有忽无，.split 两栏按比例重算，卡片宽度会跳 10px。 */
   scrollbar-gutter: stable;
   min-width: 0;

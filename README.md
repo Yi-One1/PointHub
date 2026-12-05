@@ -228,7 +228,7 @@ PointHub/
 想重新对齐正式版数据时加 `-Refresh` 重克隆：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts/preview.ps1 -CloneData -Refresh
+pwsh -NoProfile -File scripts/preview.ps1 -CloneData -Refresh
 ```
 
 没有安装版时退回项目内 `dist\data`（与正式版隔离），也可用 `-DataDir <目录>` 指定来源。
@@ -257,13 +257,14 @@ cd ../src-tauri && npx @tauri-apps/cli dev
 
 ```powershell
 # 便携 exe（日常只要这个）
-powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1
+pwsh -NoProfile -File scripts/build-windows.ps1
 
-# 便携 exe + 安装包（特殊要求时才用）
-powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1 -Installer
+# 便携 exe + 安装包（发版默认带上；安装版才能无感更新）
+pwsh -NoProfile -File scripts/build-windows.ps1 -Installer
 ```
 
-产物在 `dist/`，命名格式 `积分枢纽PointHub_v<版本>.exe`；安卓包见 `docs/ANDROID.md`
+产物在 `dist/`，命名格式 `积分枢纽PointHub_v<版本>.exe`（便携）与
+`积分枢纽PointHub_v<版本>_Setup.exe`（安装）；安卓包见 `docs/ANDROID.md`
 （targetSdk 固定 36，绕开 Android 17 本地网络保护）。
 
 上传 GitHub Release 时另存一份 ASCII 名副本（`PointHub_v<版本>.exe` / `.apk`），
@@ -272,7 +273,7 @@ powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1 -Installer
 打包后先自检，再上传：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts/verify-release.ps1
+pwsh -NoProfile -File scripts/verify-release.ps1
 ```
 
 它核对三件事：版本在 Cargo / package.json / tauri.conf / 产物 FileVersion 四处一致；
@@ -309,7 +310,7 @@ GitHub Release 资产与本地的 SHA-256。任何一项不通过就以非 0 退
 
 | 指标 | 数值 |
 |---|---|
-| 便携 exe 体积 | 6.1 MB（0.25.0 实测，安装包 2.6 MB） |
+| 便携 exe 体积 | 6.1 MB（0.26.0 实测，安装包 2.6 MB） |
 | 空闲内存 | 约 78 MB |
 | 冷启动到可见界面 | 1 秒内 |
 
@@ -395,6 +396,7 @@ phctl plan                                    # 每个账号下次执行时间
       应用内授权窗口一次拿到令牌与网页会话）
 - [x] 同一账号跨导入方式自动合并（本机 + 网页两条并成一条）
 - [x] 自动更新：检查 GitHub Releases、下载安装包、更新源可配镜像；
+      Windows 安装版点「更新」后静默覆盖安装并自动重启，便携版手动替换；
       安卓应用内调起系统安装器（首次允许「安装未知应用」后自动续装）
 - [x] 卸载清理（NSIS 钩子：默认删除账号数据，可勾选保留）
 - [x] 数据目录跟随安装目录（旧版首次启动自动迁移）
@@ -404,9 +406,13 @@ phctl plan                                    # 每个账号下次执行时间
       发放时间按到期日推算）；通知只在有动作时发、不能代签的平台退出自动调度；
       五个平台图标统一 256×256；导入入口文案统一为「网页登录 / 登录并添加账号」
       （Windows 便携 + 安装包；不出 APK）
+- [x] **v0.26.0**：一次登录改造完成——五个平台都在应用内登录窗口完成，导入账号即拿到
+      官方明细要的令牌与网页会话；登录入口统一到「账号导入」；重复导入同一账号先询问；
+      豆包网页登录直连账号登录页。Windows 安装版无感更新（静默覆盖 + 自动重启）
+      （Windows 便携 + 安装包；不出 APK）
 - 更早版本（v0.16–v0.21.1）的逐版说明见 `CHANGELOG.md`
 
-最新发布：<https://github.com/Yi-One1/PointHub/releases/tag/v0.25.0>
+最新发布：<https://github.com/Yi-One1/PointHub/releases/tag/v0.26.0>
 
 当前状态与新对话接手说明见 `progress.md`；需求逐条对照见 `docs/SPEC.md`，
 重大取舍见 `DECISIONS.md`。

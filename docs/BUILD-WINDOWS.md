@@ -1,8 +1,8 @@
 # Windows 构建避坑
 
-项目现在放在 `G:\50_Dev\Projects\Active\PointHub`（纯 ASCII 路径），但早期放在含中文的
-`E:\AI工作空间\积分枢纽PointHub` 下，下面这些坑都是那时踩出来的。**换机器或换目录时
-仍可能复现**，所以按「随时可能含中文」记录：Windows 工具链里有一批组件不吃非 ASCII 路径。
+项目应放在**纯 ASCII 路径**（例如 `D:\Projects\PointHub`）。早期放在含中文的目录下，
+下面这些坑都是那时踩出来的。**换机器或换目录时仍可能复现**，所以按「随时可能含中文」
+记录：Windows 工具链里有一批组件不吃非 ASCII 路径。
 安卓侧的五个坑见 [ANDROID.md](ANDROID.md)，本文记录桌面端与 Cargo 侧的坑。
 
 ## 增量编译卡死（现象最像「程序挂了」，其实不是）
@@ -65,7 +65,7 @@ rm -rf apps/desktop/src-tauri/target/debug/incremental
 **同版本重打**（只在「包本身有问题、代码没变」时用）：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1 -Installer -Replace
+pwsh -NoProfile -File scripts/build-windows.ps1 -Installer -Replace
 ```
 
 `-Replace` 不会删旧文件，而是把它移到 `dist\_superseded\<原名>.<时间戳>.bak`，

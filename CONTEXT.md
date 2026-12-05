@@ -249,7 +249,7 @@ Windows 端与 Android 端通过**局域网直连**交换账号与历史，不�
 
 一个 AI Agent 产品。当前五个：`workbuddy`、`trae-cn`、`qoder-cn`、`huawei-codedao`、
 `doubao-work`。
-落盘用的是这四个短 id，**不可改名**，否则历史数据无法反序列化。
+落盘用的是这五个短 id，**不可改名**，否则历史数据无法反序列化。
 
 ## Relationships
 

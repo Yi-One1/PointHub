@@ -4,7 +4,7 @@
 > **部分落地**（核心在，缺外壳/缺验证）、**未开始**（说清卡在哪）。
 > 不做「看起来做了」的表述。
 
-版本：v0.25.0 · 2026-12-05
+版本：v0.26.0 · 2026-12-06
 
 ---
 
@@ -17,8 +17,8 @@
 | 3 | 同一 agent 多账号 | 已落地 | 账号模型按 id 独立，凭据各自加密，桌面端可加多个 |
 | 4 | Windows + Android 双端互通 | 已落地 | 安卓 App 双模式（连接电脑 / 本机）；持久设备配对后可远程查看、远程签到，`/api/sync/pull` 与 `/api/sync/push` 双向同步账号、快照、历史、活动；凭据不跨电脑；每账号唯一执行端（D03 / D15）。安卓端 WorkManager 每天 00:16 自动签到（第 1 条）。Windows 防火墙：安装器自动写入按程序、仅本地子网的放行规则（D25） |
 | 5 | 手动单个签到 + 一键全部签到 | 已落地 | 总览每行「签到」/ 顶部「一键全部签到」/ 悬浮球面板「一键签到」/ 托盘菜单 / `phctl checkin` |
-| 6 | 网页登录 + 本机导入 | 已落地 | **网页登录**：WorkBuddy 走官方插件授权；Trae CN 走授权页 + 本地回调 + `ExchangeToken`；Qoder CN 走设备码轮询；华为云码道走 PKCE + DPoP + 本地回调，四平台在系统浏览器里授权、令牌可续期（D21 / D44）；豆包工作没有 OAuth 授权页，同一按钮改为应用内窗口登录网页、拿网页会话（0.25.0 起两种形态统一叫「网页登录」）。**本机导入**：五个平台均可（只读客户端登录态，验证余额后落库，仅 Windows）；两种方式统一按平台用户 id 去重，旧记录导入时自动合并（D19） |
-| 7 | 双端更新功能 | 已落地 | 检查/下载链路已通：启动自动查 GitHub Releases（可关）+ 设置页「检查」（查到新版本后原地变「更新」）+ 总览新版本提示可跳转；Windows 下载 `_Setup.exe` 后启动安装向导（**已在旧版上实测走通**）；安卓应用内下载 APK 并调起系统安装器，首次引导「安装未知应用」、返回后自动续装（D26）；来源可切镜像前缀。**未做**：Windows 静默自替换（不接 Tauri updater，D08） |
+| 6 | 网页登录 + 本机导入 | 已落地 | **网页登录**：五个平台都在**应用内登录窗口**完成。WorkBuddy 走官方插件授权；Trae CN 走授权页 + 本地回调 + `ExchangeToken`；Qoder CN 走设备码轮询；华为云码道走 PKCE + DPoP + 本地回调——四个 OAuth 平台登录确认后拿到可续期令牌，Trae / Qoder / 华为同时拿到网页会话；豆包工作没有 OAuth 授权页，直接登录网页、拿网页会话（D21 / D44 / D56）。**本机导入**：五个平台均可（只读客户端登录态，验证余额后落库，仅 Windows）；两种方式统一按平台用户 id 去重，旧记录导入时自动合并（D19） |
+| 7 | 双端更新功能 | 已落地 | 检查/下载链路已通：启动自动查 GitHub Releases（可关）+ 设置页「检查」（查到新版本后原地变「更新」）+ 总览新版本提示可跳转；Windows **安装版**下载 `_Setup.exe` 后静默覆盖安装并自动重启（G7，D08），便携版仍手动替换；安卓应用内下载 APK 并调起系统安装器，首次引导「安装未知应用」、返回后自动续装（D26）；来源可切镜像前缀 |
 | 8 | 卸载干净无残留 | 已落地 | 安装包 NSIS 钩子调用 `pointhub.exe --purge-data` / `--purge-app`；默认清理账号、令牌、日志、自启、快捷方式、计划任务、WebView2 缓存与 `PointHub*` 防火墙规则，勾选「保留账号数据」则只删程序痕迹；静默卸载无法提权时跳过防火墙规则并在日志留痕；判定标准见 D10 / D25 |
 | 9 | Windows 数据目录可自定义 | 已落地 | 发行版默认 `<exe 所在目录>\data`，旧数据首次启动自动迁移并清空 `%LOCALAPPDATA%\PointHub`（D20）；设置页「更换数据目录」→ 复制 + 指针文件 + 重启生效；`ph_store::locate` |
 | 10 | 开机自启动 | 已落地 | `tauri-plugin-autostart`，设置项与系统状态双向对齐；**默认开启**，预览版（debug 构建）不写系统项，正式版每次启动幂等重写路径（D50） |
@@ -28,7 +28,7 @@
 | 14 | 安卓正常 / 深色 + 跟随系统 | 已落地 | 主题跟随系统；≤760px 走移动端布局：侧栏收成底部标签栏、单列、触控区 ≥40px、`safe-area` 留白。已在 390×844 / 360×640 / 844×390 三档实测无横向溢出 |
 | 15 | 签到后系统弹窗提示 | 已落地 | Windows 接 `tauri-plugin-notification`；安卓新增「签到结果」通知渠道，首次进入前台申请 Android 13+ 通知权限，后台任务直接发系统通知 |
 | 16 | 包名 `中文名英文名_v版本` + 语义化版本 | 已落地 | `积分枢纽PointHub_v<版本>.exe/.apk`；版本号单点来自 `Cargo.toml` 的 `workspace.package.version` |
-| 17 | 体积小、占用少 | 已落地 | 便携 exe **6.1 MB**（0.25.0 实测，安装包 2.6 MB）、安卓 release APK **9.3 MB**（0.18.1）；`opt-level=z` + LTO + strip 已启用 |
+| 17 | 体积小、占用少 | 已落地 | 便携 exe **6.1 MB**（0.26.0 实测，安装包 2.6 MB）、安卓 release APK **9.3 MB**（0.18.1）；`opt-level=z` + LTO + strip 已启用 |
 | 18 | 语言选型（Rust 可行性） | 已落地 | 结论与取舍见 `DECISIONS.md` D02 |
 | 19 | 中文名「积分枢纽」/ 英文名 PointHub | 已落地 | 产品名、窗口标题、安装包名、托盘提示均已统一 |
 | 20 | WorkBuddy 增加「派猫猫旅行」 | 已落地 | 与签到同模块（非独立分支），按状态机自动「先领后派」 |
@@ -109,7 +109,7 @@ VendorSnapshot     一次采样
 | 签到状态 | `POST https://api.trae.cn/trae/api/v2/ug/checkin_credits/status` | `Authorization: Cloud-IDE-JWT <token>` + `X-Device-Id` + `X-User-Region: CN` |
 | 领取签到 | `POST .../checkin_credits/claim` | 同上 |
 | 余额 | `POST /trae/api/v2/pay/ide_user_ent_usage` → `total_balance` | 同上 |
-| 浏览器授权 | `https://www.trae.cn/authorization` + 本地回调 | PKCE |
+| 网页登录 | `https://www.trae.cn/authorization` + 本地回调 | PKCE |
 | 换令牌 / 续期 | `POST /trae/api/v3/oauth/ExchangeToken` | 续期需 ECDSA P-256 设备签名（D21） |
 
 坑：必须带真机 `X-Device-Id`，不一致返回业务码 9074；`X-User-Region: CN`
@@ -123,7 +123,7 @@ VendorSnapshot     一次采样
 | 活动列表 | `GET https://qoder.com.cn/sash/api/v1/me/campaigns` | `Bearer` |
 | 领取 | `POST .../campaigns/{campaignId}/claim` | `Bearer` |
 | 余额 | `GET /sash/api/v2/me/usage`（各配额桶 `remaining` 之和） | `Bearer` |
-| 浏览器授权 | `https://qoder.com.cn/device/selectAccounts?challenge=&challenge_method=S256&machine_id=&nonce=` | PKCE |
+| 网页登录 | `https://qoder.com.cn/device/selectAccounts?challenge=&challenge_method=S256&machine_id=&nonce=` | PKCE |
 | 轮询令牌 | `GET https://openapi.qoder.com.cn/api/v1/deviceToken/poll?nonce=&verifier=&challenge_method=S256` | — |
 | 续期 | `POST /api/v1/deviceToken/refresh` | `Bearer` |
 | 身份 | `GET /api/v1/userinfo` | `Bearer` |
@@ -141,7 +141,7 @@ VendorSnapshot     一次采样
 | 确认领取 | `POST .../v1/ops/confirm` `{userBenefitId}` | 同上 |
 | 余额 | `GET .../snap-manager/v1/package/overview` → `all_credit_package.package_credit_remain` | 同上 |
 | 身份 | `GET https://sts.cn-north-4.myhuaweicloud.com/v5/caller-identity` | 同上 |
-| 浏览器授权 | `https://codearts.huaweicloud.com/portal/authorize` + 本地回调 | PKCE + DPoP |
+| 网页登录 | `https://codearts.huaweicloud.com/portal/authorize` + 本地回调 | PKCE + DPoP |
 | 换令牌 / 续期 | `POST https://sts.cn-north-4.myhuaweicloud.com/v1/oauth2/tokens` | `DPoP`（ES256 JWT，私钥在登录态里） |
 | 网页身份 | `GET https://codearts.huaweicloud.com/portal/rest/me` | 网页 Cookie |
 | 使用明细 | `GET https://codearts.huaweicloud.com/portal/promptcenter/v1/ops/credit/admin/usage?startDate=&endDate=&type=msg&page=&size=` | 网页 Cookie |
@@ -172,7 +172,7 @@ VendorSnapshot     一次采样
    只是缺值，留 `null` 并附说明。
 
 续期优先重读本机客户端登录态，但**读到「客户端登录的是另一个账号」时必须回退到
-该账号自己的 `refresh_token` + DPoP**，否则浏览器授权导入的账号会被永久卡死。
+该账号自己的 `refresh_token` + DPoP**，否则网页登录导入的账号会被永久卡死。
 
 ### 豆包工作（doubao-work）
 
@@ -263,7 +263,7 @@ VendorSnapshot     一次采样
 
 ---
 
-## 六、验收状态（截至 v0.25.0）
+## 六、验收状态（截至 v0.26.0）
 
 - [x] 当前基线：`cargo test --workspace` 289 项（另 2 条 perf 探针 `#[ignore]`）、
       桌面端 40 项、前端 258 项全绿；`tsc --noEmit` 与 `vite build` 通过（2026-12-05 复跑确认）
@@ -294,7 +294,7 @@ VendorSnapshot     一次采样
 - [x] 数据目录跟随安装目录：旧数据迁移、清空旧位置、删除/保留清理均验证
 - [x] 安卓后台签到：WorkManager 任务注册成功，APK 内 JNI 符号与 4 个 Kotlin 类校验通过；真机按验收步骤确认
 - [x] 积分与明细自动刷新：3 个单元测试覆盖关闭 / 间隔边界 / 自定义间隔；刷新同时覆盖余额与明细；全量测试与前端构建通过
-- [x] Trae CN / Qoder CN 浏览器授权：授权页打开、回调 / 轮询、换令牌与续期均跑通（D21）
+- [x] Trae CN / Qoder CN 网页登录：授权页打开、回调 / 轮询、换令牌与续期均跑通（D21）
 - [x] 同一账号跨导入方式去重：用真实数据副本验证「本机 + 网页」两条 → 导入后合并为一条
 - [x] 图标体系：应用图标（exe / 任务栏 / 托盘 / 侧栏 / 启动页 / favicon / Android）、
       平台 logo、积分单位图标全部落地；前端 20 项资产测试与 `gen-app-icons.py --check` 通过
@@ -319,7 +319,7 @@ VendorSnapshot     一次采样
       实际使用量补发；workspace 181 / 前端 143 通过
 
 - [x] 0.18.0–0.21.1：逐版内容、产物与测试基线见 `CHANGELOG.md`；当时能力基线为四平台、
-      统计页月度 / 年度曲线、安卓双模式、本机导入与浏览器授权、自动更新。
+      统计页月度 / 年度曲线、安卓双模式、本机导入与网页登录、自动更新。
 
 - [x] 0.22.0：华为云码道接入（签到 / 余额 / 官方明细）、网页账号与导入账号强校验、
       安卓「连接电脑」兼容边界、接入新平台技能；Windows 便携 + 安装包，不出 APK。
@@ -344,14 +344,20 @@ VendorSnapshot     一次采样
       导入入口文案统一为「网页登录 / 登录并添加账号」。
       workspace 289 / 桌面端 40 / 前端 258；Windows 便携 + 安装包，不出 APK。
 
+- [x] 0.26.0（MINOR）：一次登录改造完成——五个平台都在应用内登录窗口完成，导入即拿
+      令牌与网页会话；登录入口统一到「账号导入」；重复导入先询问；豆包直连账号登录页。
+      Windows 安装版无感更新（静默覆盖 + 自动重启）。
+      workspace 290 / 桌面端 54 / 前端 266；Windows 便携 + 安装包，不出 APK。
+
 ---
 
 ## 七、下一步（按优先级）
 
-1. **Windows 静默自替换**：需接 Tauri updater 签名链，暂不做（D08）。
-2. **WorkBuddy 历史套餐期精确补发**：接口只返回最近一期剩余 / 已用，历史期按全额近似；
+0.26.0 已把 Windows 安装版无感更新做完（D08），下面只剩两项：
+
+1. **WorkBuddy 历史套餐期精确补发**：接口只返回最近一期剩余 / 已用，历史期按全额近似；
    接口能力允许时再接入。
-3. 安卓 0.19.0–0.25.0 按发布要求不出包（只发 Windows，最新正式 APK 仍是 0.18.1）；
+2. 安卓 0.19.0–0.26.0 按发布要求不出包（只发 Windows，最新正式 APK 仍是 0.18.1）；
    下次发安卓时先升版本再按 `docs/ANDROID.md` 重打，并补真机验证。
    维护前先看 `progress.md` 与 `DECISIONS.md`。
 

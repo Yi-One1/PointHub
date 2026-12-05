@@ -8,12 +8,10 @@ import { PlatformSelect } from "./PlatformSelect";
 import type { StateView } from "./types";
 import {
   UsageFooter,
-  UsageLoginHint,
   UsageRangeBar,
   UsageRows,
   UsageSummary,
   presetRange,
-  shouldShowUsageLogin,
   usageEmptyText,
   useUsage,
 } from "./UsageList";
@@ -138,7 +136,7 @@ export function UsageScreen({
   );
 
   const account = accounts.find((a) => a.id === accountId) ?? null;
-  const { data, items, loading, error, refreshing, reload } = useUsage(
+  const { data, items, loading, error, refreshing } = useUsage(
     accountId,
     range,
     page,
@@ -154,21 +152,13 @@ export function UsageScreen({
     setPage(1);
   };
 
-  // 同一判断既决定入口是否显示，也决定红字跟在按钮右侧还是单独一行。
-  const showLogin = shouldShowUsageLogin(
-    data?.official,
-    account?.vendor ?? "",
-    data?.identity_mismatch ?? false,
-    data?.daily_aggregate ?? false,
-  );
-
   return (
     <div className="usage-screen">
       <div className="head">
         <div>
           <h1>积分明细</h1>
           <p className="sub">
-            数据来自官方；未登录网页或接口失败时显示上次缓存，并标注「缓存」
+            数据来自官方；明细读取失败时显示上次缓存，并标注「缓存」
           </p>
         </div>
         <div className="acts">
@@ -228,24 +218,7 @@ export function UsageScreen({
           </div>
 
           {error && <p className="hint warn">{error}</p>}
-          {account && (
-            <UsageLoginHint
-              accountId={account.id}
-              vendor={account.vendor}
-              official={data?.official}
-              identityMismatch={data?.identity_mismatch ?? false}
-              dailyAggregate={data?.daily_aggregate ?? false}
-              note={showLogin ? data?.note : null}
-              webLoginAt={data?.web_login_at ?? null}
-              hasWebCookie={data?.has_web_cookie ?? false}
-              webLastOkAt={data?.web_last_ok_at ?? null}
-              webAuthFailed={data?.web_auth_failed ?? false}
-              onReload={reload}
-            />
-          )}
-          {!showLogin && data?.note && (
-            <p className="hint warn usage-note">{data.note}</p>
-          )}
+          {data?.note && <p className="hint warn usage-note">{data.note}</p>}
 
           <UsageSummary
             spent={data?.spent ?? 0}

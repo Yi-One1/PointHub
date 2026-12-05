@@ -68,6 +68,9 @@ export const api = {
    * 豆包工作走这条，入口位置与其它平台的「网页登录」一致。
    */
   webLoginNew: (vendor: string) => invoke<void>("web_login_new", { vendor }),
+  /** 重复导入时回答：用这次的新登录信息覆盖，还是保留原来的 */
+  confirmReimport: (requestId: string, useNew: boolean) =>
+    invoke<void>("confirm_reimport", { requestId, useNew }),
   /** 改账号名；改过之后重复导入不再用平台昵称覆盖 */
   renameAccount: (id: string, label: string) =>
     invoke<string>("rename_account", { id, label }),

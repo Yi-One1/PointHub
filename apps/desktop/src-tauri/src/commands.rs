@@ -7,12 +7,15 @@
 
 #[cfg_attr(mobile, allow(unused_imports))]
 use crate::{close_ball, open_ball, SharedState};
-use ph_core::{AppMode, Settings, Vendor};
+use ph_core::{Account, AppMode, Settings, Vendor};
 use ph_engine::Aggregate;
 use ph_providers::{provider_for, TravelAction};
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::Ordering;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use tauri::{AppHandle, Emitter, Manager, State};
+use tokio::sync::oneshot;
 
 // ------------------------------------------------------------------ 视图结构
 
@@ -1302,6 +1305,17 @@ pub async fn local_import(
             .flatten(),
     };
 
+    // 同一账号再次本机导入：先问用户这次要不要用新登录信息覆盖旧的。
+    if let Some(existing) =
+        existing_same_account(state.inner(), v, found.credential.platform_uid.as_deref()).await
+    {
+        if !ask_reimport(&app, v, &existing.label).await {
+            let msg = format!("已保留「{}」原来的登录信息", existing.label);
+            let _ = app.emit("ph://login", &msg);
+            return Ok(msg);
+        }
+    }
+
     let (label, snap, updated, merged) = {
         let mut engine = state.engine.lock().await;
         let base = format!("{} 本机", v.display());
@@ -1412,6 +1426,104 @@ pub async fn browser_login(
     crate::browser_login::start(app, v)
 }
 
+/// 重复导入时用户的选择结果。
+pub enum ImportOutcome {
+    /// 已按新登录信息导入（或更新），带上账号 id。
+    Imported(String),
+    /// 用户选择保留原来的登录信息，本次不落库。
+    KeptOld,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReimportAsk {
+    request_id: String,
+    vendor: String,
+    display: String,
+    label: String,
+}
+
+/// 等待界面回答「是否用新登录信息覆盖」的通道；一次只可能有少量并发。
+static REIMPORT_WAITS: OnceLock<Mutex<HashMap<String, oneshot::Sender<bool>>>> = OnceLock::new();
+static REIMPORT_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn reimport_waits() -> &'static Mutex<HashMap<String, oneshot::Sender<bool>>> {
+    REIMPORT_WAITS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 识别到同一账号时，问用户要不要用这次拿到的新登录信息覆盖旧的。
+///
+/// 返回 `true` = 用新的；`false` = 保留原来的。
+/// 没有主窗口、超时、界面关掉，一律保留原来的——**不擅自覆盖**已有凭据。
+pub(crate) async fn ask_reimport(app: &AppHandle, vendor: Vendor, label: &str) -> bool {
+    // 没有可见的主窗口就没人能点按钮（例如纯命令行调试、开机隐藏），直接保留旧的。
+    let Some(main) = app.get_webview_window("main") else {
+        return false;
+    };
+    if !main.is_visible().unwrap_or(false) {
+        return false;
+    }
+    // 授权窗口可能盖在主窗口上面：先把主窗口叫到前面，弹窗才看得见。
+    let _ = main.unminimize();
+    let _ = main.set_focus();
+    let request_id = format!(
+        "{}-{}",
+        std::process::id(),
+        REIMPORT_SEQ.fetch_add(1, Ordering::Relaxed)
+    );
+    let (tx, rx) = oneshot::channel();
+    reimport_waits()
+        .lock()
+        .unwrap()
+        .insert(request_id.clone(), tx);
+    let _ = app.emit(
+        "ph://reimport-confirm",
+        ReimportAsk {
+            request_id: request_id.clone(),
+            vendor: vendor.id().to_string(),
+            display: vendor.display().to_string(),
+            label: label.to_string(),
+        },
+    );
+    match tokio::time::timeout(std::time::Duration::from_secs(120), rx).await {
+        Ok(Ok(use_new)) => use_new,
+        _ => {
+            reimport_waits().lock().unwrap().remove(&request_id);
+            crate::login::logln(
+                app,
+                "等待「是否更新登录信息」的选择超时，已保留原来的登录信息",
+            );
+            false
+        }
+    }
+}
+
+/// 前端在确认弹窗里做出选择后调用。
+#[tauri::command]
+pub async fn confirm_reimport(request_id: String, use_new: bool) -> Result<(), String> {
+    let Some(tx) = reimport_waits().lock().unwrap().remove(&request_id) else {
+        return Err("这次确认已经失效，请重新操作".into());
+    };
+    let _ = tx.send(use_new);
+    Ok(())
+}
+
+/// 同平台、同身份的已有账号；没有身份字段的记录先补齐再找。
+async fn existing_same_account(
+    state: &SharedState,
+    vendor: Vendor,
+    platform_uid: Option<&str>,
+) -> Option<Account> {
+    let uid = platform_uid?;
+    let mut engine = state.engine.lock().await;
+    let _ = engine.adopt_identities(vendor, uid).await;
+    engine
+        .accounts()
+        .iter()
+        .find(|a| a.vendor == vendor && a.platform_uid.as_deref() == Some(uid))
+        .cloned()
+}
+
 /// 浏览器授权成功后落库：建账号 -> 立刻读一次余额验证 -> 通知界面。
 ///
 /// 「验证」这一步是刻意的：导入成功但令牌不可用，比导入失败更让人误判。
@@ -1426,16 +1538,28 @@ pub async fn import_from_browser(
 
 /// 三种浏览器授权流程共用的落库入口：建账号 → 读一次余额验证 → 通知界面。
 ///
-/// 返回账号 id：应用内授权（`auth_window`）拿到令牌后还要把同一次登录的网页会话
-/// 写进这一条账号，所以必须知道落到了哪个 id 上。
+/// 返回 `ImportOutcome::Imported(id)` 时，应用内授权（`auth_window`）还要把同一次
+/// 登录的网页会话写进这一条账号，所以必须知道落到了哪个 id 上；
+/// 返回 `KeptOld` 表示识别到同一账号后用户选择保留原来的登录信息。
 pub async fn import_credential(
     app: &AppHandle,
     vendor: Vendor,
     cred: ph_core::Credential,
-) -> Result<String, String> {
+) -> Result<ImportOutcome, String> {
     let state = app.state::<SharedState>();
     // 昵称要在凭据被 move 进 upsert 之前取。
     let nickname = provider_for(vendor).nickname(&cred).await.ok().flatten();
+
+    // 同一账号再次授权：先问用户这次要不要用新登录信息覆盖旧的，不擅自覆盖。
+    if let Some(existing) =
+        existing_same_account(state.inner(), vendor, cred.platform_uid.as_deref()).await
+    {
+        if !ask_reimport(app, vendor, &existing.label).await {
+            let msg = format!("已保留「{}」原来的登录信息", existing.label);
+            let _ = app.emit("ph://login", &msg);
+            return Ok(ImportOutcome::KeptOld);
+        }
+    }
 
     let (account_id, label, updated, merged) = {
         let mut engine = state.engine.lock().await;
@@ -1491,7 +1615,7 @@ pub async fn import_credential(
 
     let _ = app.emit("ph://login", &message);
     let _ = app.emit("ph://changed", ());
-    Ok(account_id)
+    Ok(ImportOutcome::Imported(account_id))
 }
 
 /// 同平台重名会让引擎拒绝新增，所以导入时自动编号。

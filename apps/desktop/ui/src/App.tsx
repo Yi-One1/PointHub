@@ -148,9 +148,29 @@ function readCachedView(): StateView | null {
   }
 }
 
+interface ReimportAskPayload {
+  requestId: string;
+  vendor: string;
+  display: string;
+  label: string;
+}
+
 export default function App() {
   const [view, setView] = useState<StateView | null>(() => readCachedView());
   const [tab, setTab] = useState<Tab>("overview");
+  // 同一账号重复导入时，后端会停下来等这个弹窗的答复。
+  const [reimportAsk, setReimportAsk] = useState<ReimportAskPayload | null>(null);
+
+  const answerReimport = async (useNew: boolean) => {
+    const ask = reimportAsk;
+    if (!ask) return;
+    setReimportAsk(null);
+    try {
+      await api.confirmReimport(ask.requestId, useNew);
+    } catch {
+      // 后端已超时（默认保留原来的），不用再提示。
+    }
+  };
   // 进入统计页时的初始平台；null = 全部平台。三级作用域（平台 → 账号）由统计页
   // 自己维护，这里只负责「从哪进来就先看哪个平台」，并在它变化时同步回来。
   const [trendScope, setTrendScope] = useState<string | null>(null);
@@ -230,6 +250,7 @@ export default function App() {
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     let unlistenLogin: (() => void) | undefined;
+    let unlistenReimport: (() => void) | undefined;
     let alive = true;
     (async () => {
       try {
@@ -250,6 +271,13 @@ export default function App() {
         if (alive) unlistenLogin = unLogin;
         else unLogin();
 
+        // 同一账号再次导入：后端在覆盖前停下来，等这里问用户。
+        const unReimport = await listen<ReimportAskPayload>(
+          "ph://reimport-confirm",
+          (e) => setReimportAsk(e.payload),
+        );
+        if (alive) unlistenReimport = unReimport;
+        else unReimport();
       } catch {
         /* 纯浏览器预览时没有 tauri 事件，忽略即可 */
       }
@@ -258,6 +286,7 @@ export default function App() {
       alive = false;
       unlisten?.();
       unlistenLogin?.();
+      unlistenReimport?.();
     };
   }, [notify]);
 
@@ -540,6 +569,28 @@ export default function App() {
           onCheckUpdate={() => void checkUpdate()}
           onUpdateApplied={() => setUpdate(null)}
         />
+      )}
+
+      {reimportAsk && (
+        <Modal
+          title="这个账号已经导入过"
+          onClose={() => void answerReimport(false)}
+        >
+          <p className="modal-text">
+            「{reimportAsk.label}」已经在本机。这次登录拿到了新的登录信息，要更新它吗？
+          </p>
+          <p className="hint">
+            选择「保留原来的」不会改动现有账号，这次登录信息不会保存。
+          </p>
+          <div className="modal-actions">
+            <button className="btn" onClick={() => void answerReimport(false)}>
+              保留原来的
+            </button>
+            <button className="btn primary" onClick={() => void answerReimport(true)}>
+              更新登录信息
+            </button>
+          </div>
+        </Modal>
       )}
 
       <div className="toast-stack">
@@ -1631,13 +1682,7 @@ function AccountsPage({
                     <code style={{ wordBreak: "break-all", userSelect: "all" }}>{authUrl}</code>
                   </p>
                 )}
-                {!inAppAuthorize && (
-                  <p className="hint">
-                    {webLoginInApp
-                      ? "登录成功后只保存这一次的网页会话（加密存在本机），不读取你浏览器的任何数据；会话过期后在明细页点「网页登录」重登一次。"
-                      : "走的是平台官方授权：软件只拿到一个由你本人确认过的令牌（含续期令牌），加密存在本机；不读取你浏览器的任何数据，也不用另开一个专用浏览器。"}
-                  </p>
-                )}
+
               </>
             ) : (
               <>

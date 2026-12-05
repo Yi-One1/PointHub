@@ -245,7 +245,12 @@ fn start_trae(app: AppHandle) -> Result<(), String> {
 
         // 令牌先落库：即便后面 Cookie 没拿到，账号也能用（签到、余额不受影响）。
         let account_id = match crate::commands::import_credential(&app, Vendor::TraeCn, cred).await {
-            Ok(id) => id,
+            Ok(crate::commands::ImportOutcome::Imported(id)) => id,
+            Ok(crate::commands::ImportOutcome::KeptOld) => {
+                finish(&app, Vendor::TraeCn, "done", "已保留原来的登录信息");
+                let _ = window.close();
+                return;
+            }
             Err(e) => {
                 crate::login::logln(&app, &format!("Trae 导入账号失败：{e}"));
                 finish(&app, Vendor::TraeCn, "partial", &format!("导入账号失败：{e}"));
@@ -363,7 +368,12 @@ fn start_qoder(app: AppHandle) -> Result<(), String> {
                     )
                     .await
                     {
-                        Ok(id) => id,
+                        Ok(crate::commands::ImportOutcome::Imported(id)) => id,
+                        Ok(crate::commands::ImportOutcome::KeptOld) => {
+                            finish(&app, Vendor::QoderCn, "done", "已保留原来的登录信息");
+                            let _ = window.close();
+                            return;
+                        }
                         Err(e) => {
                             crate::login::logln(&app, &format!("Qoder 导入账号失败：{e}"));
                             finish(
@@ -571,7 +581,12 @@ fn start_huawei(app: AppHandle) -> Result<(), String> {
         // 令牌先落库：即便后面 Cookie 没拿到，账号也能用来签到、看余额。
         let account_id =
             match crate::commands::import_credential(&app, Vendor::HuaweiCodeArts, cred).await {
-                Ok(id) => id,
+                Ok(crate::commands::ImportOutcome::Imported(id)) => id,
+                Ok(crate::commands::ImportOutcome::KeptOld) => {
+                    finish(&app, Vendor::HuaweiCodeArts, "done", "已保留原来的登录信息");
+                    let _ = window.close();
+                    return;
+                }
                 Err(e) => {
                     crate::login::logln(&app, &format!("华为云码道导入账号失败：{e}"));
                     finish(
@@ -832,12 +847,15 @@ fn start_workbuddy(app: AppHandle) -> Result<(), String> {
                     )
                     .await
                     {
-                        Ok(_) => finish(
+                        Ok(crate::commands::ImportOutcome::Imported(_)) => finish(
                             &app,
                             Vendor::WorkBuddy,
                             "done",
                             "登录完成：账号已就位",
                         ),
+                        Ok(crate::commands::ImportOutcome::KeptOld) => {
+                            finish(&app, Vendor::WorkBuddy, "done", "已保留原来的登录信息");
+                        }
                         Err(e) => {
                             crate::login::logln(
                                 &app,

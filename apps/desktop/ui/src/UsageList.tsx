@@ -10,7 +10,6 @@ import { api } from "./api";
 import { credits } from "./format";
 import { PointsIcon } from "./PointsIcon";
 import type { UsageItem, UsagePage } from "./types";
-import { loginRowText, webSessionHint } from "./webSession";
 
 export type UsagePreset = "today" | "7" | "30" | "custom";
 
@@ -41,17 +40,14 @@ export function supportsWebLogin(vendor: string): boolean {
     vendor === "qoder-cn" ||
     vendor === "qoder" ||
     vendor === "huawei-codedao" ||
-    // 豆包工作没有 OAuth：网页会话是它唯一的登录态，重登入口和其它平台放在同一处。
+    // 豆包工作没有 OAuth：网页会话是它唯一的登录态；登录统一在「账号导入」。
     vendor === "doubao-work"
   );
 }
 
 /** 明细为空时给用户一句能行动的话，而不是只报「没有记录」。 */
-export function usageEmptyText(official: boolean | undefined, vendor: string): string {
+export function usageEmptyText(official: boolean | undefined, _vendor: string): string {
   if (official) return "这个时间范围内没有官方记录";
-  if (supportsWebLogin(vendor)) {
-    return "还没有官方明细：点上方的「网页登录」，登录后即可查看";
-  }
   return "暂时没有官方明细：请点「刷新」重试";
 }
 
@@ -364,143 +360,6 @@ export function UsageRangeBar({
           </div>
         )}
       </div>
-    </div>
-  );
-}
-
-/**
- * 登录入口是否需要显示。
- *
- * - 还没登录网页：需要；
- * - 网页账号与导入账号不一致：必须保留换号入口；
- * - Qoder 当前只有每日合计：给一个升级到「按对话」的入口；
- * - 已连接且身份一致、也没有可升级模式时隐藏，0 条也不显示。
- *
- * 父组件用同一个判断决定红字是跟在按钮右侧，还是单独占一行。
- */
-export function shouldShowUsageLogin(
-  official: boolean | undefined,
-  vendor: string,
-  identityMismatch: boolean,
-  dailyAggregate: boolean,
-): boolean {
-  if (official === undefined || !supportsWebLogin(vendor)) return false;
-  return !official || identityMismatch || dailyAggregate;
-}
-
-/**
- * 官方明细的网页登录入口。
- *
- * Trae 的官方明细走网页接口，需要用户在软件内登录一次网页；
- * 入口只放在明细区域（弹窗 / 独立页），不放到账号页。
- * 登录成功后后端会发 `ph://web-login`，这里收到就刷新当前页。
- */
-export function UsageLoginHint({
-  accountId,
-  vendor,
-  official,
-  identityMismatch,
-  dailyAggregate,
-  note,
-  webLoginAt,
-  webLastOkAt,
-  hasWebCookie,
-  webAuthFailed,
-  onReload,
-}: {
-  accountId: string;
-  vendor: string;
-  /** undefined 表示还在加载，不闪按钮 */
-  official: boolean | undefined;
-  /** 网页登录账号与导入账号不一致；此时必须保留换号入口 */
-  identityMismatch: boolean;
-  /** Qoder 当前只有官方每日合计，登录网页后可查看按对话明细 */
-  dailyAggregate: boolean;
-  /** 与登录入口相关的红字提醒，排在按钮右侧 */
-  note?: string | null;
-  /** 网页登录时间与最近一次成功读取时间（epoch 秒），用于「可能已过期」提示 */
-  webLoginAt?: number | null;
-  webLastOkAt?: number | null;
-  /** 存了网页 Cookie 但没有登录时间（旧版本登录） */
-  hasWebCookie?: boolean;
-  /** 本次失败是登录态失效：只有这种情况「重新登录」才有用 */
-  webAuthFailed?: boolean;
-  onReload: () => void;
-}) {
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
-  // reload 每次渲染都是新函数，用 ref 避免反复重订阅事件。
-  const reloadRef = useRef(onReload);
-  reloadRef.current = onReload;
-
-  useEffect(() => {
-    let alive = true;
-    let unlisten: (() => void) | undefined;
-    (async () => {
-      try {
-        const { listen } = await import("@tauri-apps/api/event");
-        const off = await listen<{ accountId: string; ok: boolean; message: string }>(
-          "ph://web-login",
-          (e) => {
-            if (e.payload?.accountId !== accountId) return;
-            setBusy(false);
-            setMessage(e.payload.message);
-            if (e.payload.ok) reloadRef.current();
-          },
-        );
-        if (alive) unlisten = off;
-        else off();
-      } catch {
-        /* 纯浏览器预览时没有 tauri 事件，忽略 */
-      }
-    })();
-    return () => {
-      alive = false;
-      unlisten?.();
-    };
-  }, [accountId]);
-
-  const session = webSessionHint(
-    webLoginAt,
-    webLastOkAt,
-    Math.floor(Date.now() / 1000),
-    Boolean(hasWebCookie),
-  );
-  const needButton = shouldShowUsageLogin(official, vendor, identityMismatch, dailyAggregate);
-  const row = loginRowText({ note, session, needButton, dailyAggregate, busy, message });
-  // 有登录时间就必须摆出来：这是「现在这份数据是谁、什么时候读到的」的唯一交代。
-  // 只有既不需要按钮、又没话可说时，整行才不占位。
-  if (!needButton && !row) {
-    return null;
-  }
-
-  // 三种情况重登才有用：登错号、会话可能过期、后端明确说登录态失效。
-  // 其它失败（网络抖动、平台 5xx）重登一遍还是错，按钮保持「网页登录」。
-  const needRelogin = identityMismatch || session?.tone === "warn" || Boolean(webAuthFailed);
-  const label = needRelogin ? "重新登录" : "网页登录";
-
-  const start = async () => {
-    setBusy(true);
-    setMessage(null);
-    try {
-      await api.webLogin(accountId);
-      setMessage("已打开登录窗口，请在窗口中完成登录；成功后会自动刷新明细");
-    } catch (e) {
-      setBusy(false);
-      setMessage(String(e));
-    }
-  };
-
-  return (
-    <div className="usage-login">
-      {needButton && (
-        <button className="btn" onClick={start} disabled={busy} title="打开官网登录">
-          {busy ? "等待网页登录…" : label}
-        </button>
-      )}
-      {row && (
-        <span className={row.warn ? "usage-login-note" : "usage-login-msg"}>{row.text}</span>
-      )}
     </div>
   );
 }

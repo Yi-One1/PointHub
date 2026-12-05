@@ -1,11 +1,11 @@
 # 项目进展交接（progress）
 
 > 给新对话看的**当前快照**：只写结论与可验证事实，过程细节见 `CHANGELOG.md`、
-> `docs/SPEC.md`、`DECISIONS.md`。最后更新：2026-12-05（G6 待验收），当前版本 **v0.25.0**
+> `docs/SPEC.md`、`DECISIONS.md`。最后更新：2026-12-05（G6 验收修正），当前版本 **v0.25.0**
 >（进行中的「一次登录改造」尚未发版，见下）。
 > 测试基线（报数必须带命令，判据是「0 failed」）：
 > `cargo test --workspace` **289**（另 2 条 perf 探针 `#[ignore]`）/
-> `apps/desktop/src-tauri` **52** / `apps/desktop/ui` `npm test` **264**；
+> `apps/desktop/src-tauri` **51** / `apps/desktop/ui` `npm test` **264**；
 > `tsc --noEmit`、`vite build` 通过。
 
 仓库：<https://github.com/Yi-One1/PointHub>（`main`）
@@ -15,7 +15,8 @@
 
 - 0.25.0 已收尾并发布（豆包官方明细、通知噪音修复、图标统一 256、导入文案统一）。
 - **正在做**：一次登录改造的平台同步。G1 / G2 / G3 / G5 已验收通过；**G6 豆包工作
-  （窗口登录态保留）已实现、待验收**。原 G4 收口等全部平台同步完成后由用户安排。
+  的验收修正已完成、待验收**（登录入口统一、重复导入先询问、豆包每次干净、其它平台保留）。
+  原 G4 收口等全部平台同步完成后由用户安排。
 - 本轮新增提交都只在本地，尚未推送；推送走 SSH（显式 SSH 地址推送不会更新
   `origin/main` 跟踪引用，数「领先几个提交」以 GitHub 实际状态为准）。
 - `Cargo.lock` 版本已跟上 0.25.0；`AGENTS.md`（本机规则）已加入 `.gitignore`。
@@ -89,6 +90,21 @@
 - **界面**：`loginEntry.ts` 里 WorkBuddy 归入 `in-app-auth`，步骤文案显示「WorkBuddy」。
 - 文档同步：README / CONTEXT / CHANGELOG / progress / 技能表。
 - 测试：桌面端 48→50、前端 264；`npm run build` 通过。
+
+### G6 验收修正（2026-12-05，待验收）
+
+- **登录入口统一到「账号导入」**：删除积分明细的 `UsageLoginHint`，独立页 / 弹窗 /
+  账号行都不再放登录按钮；「可能已过期 / 账号不一致 / 登录后看按对话明细」等提示一并移除，
+  明细区只留数据、缓存状态与普通错误。
+- **保留策略回到平台级**：豆包每次网页登录从干净窗口开始；Trae / Qoder / 华为 / WorkBuddy
+  保留最近一次登录态（`keeps_login_state` 只对豆包返回 false）。
+- **豆包账号补齐来源与积分**：`create_web_account` 写 `source = "browser"`，账号行显示
+  「网页登录」；登录落库后立刻 `snapshot_one`，主界面不用手动刷新就能看到积分。
+- **重复导入先询问**（D54）：网页登录、授权导入、本机导入识别到同一平台用户 id 时，
+  弹窗让用户选「更新登录信息 / 保留原来的」；没有可见主窗口或 120 秒未回答 → 保留原来的。
+- **导入面板小字**：豆包网页登录下方的小字说明删除，与其它平台一致。
+- 测试：桌面端 52→51（两条豆包目录测试合并为一条平台级判断）、前端 264、
+  workspace 289（2 ignored）、`npm run build` 通过。
 
 ### 0.25.0（2026-12-05，MINOR）
 
@@ -199,10 +215,10 @@
   PKCE+DPoP 窗口化，授权后自动跳门户读取网页会话；旧系统浏览器路径已删除。
 - [x] **G5 WorkBuddy**：已验收通过（2026-12-05，`1dbddf4`）。
   授权页搬进应用内窗口，只用令牌、无 Cookie 阶段；系统浏览器路径已全部删除。
-- [ ] **G6 豆包工作**：窗口登录态按账号独立保留（重登免密；添加新账号仍从干净窗口开始），
-  2026-12-05 已实现，**待验收**。
-- [ ] **G4 收口**：导入面板「一次登录」文案、明细页去重登按钮改跳转指引、
-  README/CHANGELOG/SPEC/DECISIONS 更新、SemVer 版本判定。**等全部平台同步完成后由用户安排**。
+- [ ] **G6 豆包工作**：验收问题已修完（登录入口统一、重复导入先询问、豆包每次干净、
+  其它平台保留、来源与积分即时刷新），2026-12-05 **待验收**。
+- [ ] **G4 收口**：导入面板「一次登录」文案、README/CHANGELOG/SPEC/DECISIONS 更新、
+  SemVer 版本判定。**等全部平台同步完成后由用户安排**。
 
 **既有欠账**
 
@@ -253,7 +269,7 @@
 | 版本同步 | `powershell -File scripts\sync-version.ps1` |
 | 前端测试 | `cd apps\desktop\ui; npm test`（264 项） |
 | Rust 测试 | `cargo test --workspace`（289 项，另 2 条 perf 探针需 `--ignored`） |
-| 桌面端测试 | `cd apps\desktop\src-tauri; cargo test`（52 项） |
+| 桌面端测试 | `cd apps\desktop\src-tauri; cargo test`（51 项） |
 | 前端构建 | `cd apps\desktop\ui; npm run build` |
 | 发布自检 | `powershell -File scripts\verify-release.ps1`（加 `-Remote` 比对 Release 资产哈希） |
 | CI | `.github/workflows/test.yml`：`Rust workspace` + `前端测试与构建`，推送 `main` 即跑 |
@@ -279,7 +295,7 @@
 ## 六、接手时的第一件事
 
 1. **先看「当前状态」与「未完成的待办」开头**：一次登录改造 G1–G3、G5 已验收，
-   G6（豆包）已实现待验收；G4 收口等用户安排。仍按组推进，全部完成后才升版本与推送。
+   G6 的验收修正待验收；G4 收口等用户安排。仍按组推进，全部完成后才升版本与推送。
 2. 没有新需求时保持现状；改代码前跑 `phctl doctor` 与 `cargo test --workspace`
    确认环境；按 SemVer 判定版本。
 3. 改完界面用 `1. 一键启动预览.bat` 看效果；数据相关缺陷要同时验预览与安装版。

@@ -134,6 +134,7 @@ pub fn run() {
             commands::travel,
             commands::local_import_scan,
             commands::local_import,
+            commands::confirm_reimport,
             commands::browser_login,
             commands::remove_account,
             commands::rename_account,

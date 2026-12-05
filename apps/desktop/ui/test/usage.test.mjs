@@ -18,8 +18,6 @@ const UI_DIR = path.resolve(HERE, "..");
 const ROOT = path.resolve(UI_DIR, "..", "..", "..");
 const read = (...p) => readFileSync(path.join(...p), "utf8");
 
-import { loginRowText } from "../src/webSession.ts";
-
 const APP = read(UI_DIR, "src", "App.tsx");
 const TYPES = read(UI_DIR, "src", "types.ts");
 const API = read(UI_DIR, "src", "api.ts");
@@ -170,7 +168,7 @@ test("官方唯一：合计只标官方数据，缓存时明示「缓存」", ()
   assert.ok(USAGE_MODAL.includes("stale={data?.stale}"));
   // 空列表提示不再提本机签到
   assert.ok(!USAGE_LIST.includes("本机签到记录"));
-  assert.ok(USAGE_LIST.includes("还没有官方明细"));
+  assert.ok(USAGE_LIST.includes("暂时没有官方明细"));
 });
 
 test("自定义时间范围：点击日期文本弹出两个日期框，最多 30 天", () => {
@@ -225,7 +223,7 @@ test("独立明细页：列表随窗口高度伸缩，内部滚动，页脚留�
   assert.ok(USAGE_SCREEN.includes('className="usage-screen"'));
 });
 
-test("G2 Trae：用网页登录态读官方明细，缺 Cookie 时提示登录网页", () => {
+test("G2 Trae：用网页登录态读官方明细，缺 Cookie 时不提示登录", () => {
   assert.ok(TRAE.includes(
     'const USAGE_PATH: &str = "/trae/api/v1/pay/query_user_usage_group_by_session";',
   ));
@@ -251,7 +249,8 @@ test("G2 Trae：用网页登录态读官方明细，缺 Cookie 时提示登录�
   assert.ok(TRAE.includes("pub async fn web_user_info"));
   assert.ok(TRAE.includes("GetUserInfo"));
   assert.ok(TRAE.includes("ScreenName"));
-  assert.ok(ENGINE.includes("官方明细需要先登录网页"));
+  // 登录入口统一到账号导入后，明细区不再提示「先登录网页」。
+  assert.ok(!ENGINE.includes("官方明细需要先登录网页"));
 });
 
 test("G2 网页登录：软件内开窗、只存 Cookie、成功后通知明细刷新", () => {
@@ -273,8 +272,9 @@ test("G2 网页登录：软件内开窗、只存 Cookie、成功后通知明细�
     WEB_LOGIN.includes(".create_web_account(*v, None, cookie, web_name, web_uid, csrf)"),
   );
   assert.ok(API.includes('invoke<void>("web_login_new"'));
-  // 每次打开先清掉旧网页登录态，保证登错号后能换号
+  // 豆包每次从干净窗口开始；其余平台保留最近一次登录态。
   assert.ok(WEB_LOGIN.includes("clear_all_browsing_data"));
+  assert.ok(WEB_LOGIN.includes("vendor != Vendor::DoubaoWork"));
   // 只看到 sessionid 不能算登录完成：登录页的匿名会话也会带 sessionid
   assert.ok(WEB_LOGIN.includes('name == "uid_tt"'));
   assert.ok(WEB_LOGIN.includes("Err(Error::Auth(_))"));
@@ -282,53 +282,45 @@ test("G2 网页登录：软件内开窗、只存 Cookie、成功后通知明细�
   assert.ok(WEB_LOGIN.includes('"ph://web-login"'));
   assert.ok(!WEB_LOGIN.includes("cookie={cookie}"), "Cookie 不能写日志");
   assert.ok(API.includes('invoke<void>("web_login"'));
+  // 登录态落库后立刻抓一次积分，不必等用户手动刷新。
+  assert.ok(WEB_LOGIN.includes("snapshot_one(&target_id)"));
+  // 同一账号再次导入：后端停下来问用户，界面确认后才覆盖。
+  assert.ok(WEB_LOGIN.includes("ask_reimport"));
+  assert.ok(COMMANDS.includes("pub async fn confirm_reimport"));
+  assert.ok(COMMANDS.includes("pub(crate) async fn ask_reimport"));
+  assert.ok(COMMANDS.includes("existing_same_account"));
+  // 网页登录与导入账号、本机导入都要先问；不能只在一个入口生效。
   assert.ok(
-    USAGE_LIST.includes(
-      'const needRelogin = identityMismatch || session?.tone === "warn" || Boolean(webAuthFailed);',
-    ),
-    "登错号 / 可能过期 / 后端说登录态失效时，按钮文案应为「重新登录」",
+    COMMANDS.includes("existing_same_account(state.inner(), vendor, cred.platform_uid"),
   );
   assert.ok(
-    USAGE_LIST.includes('const label = needRelogin ? "重新登录" : "网页登录";'),
-    "其它失败（网络、5xx）不该让人白重登一次",
+    COMMANDS.includes("existing_same_account(state.inner(), v, found.credential.platform_uid"),
   );
-  assert.ok(USAGE_LIST.includes('"ph://web-login"'));
-  assert.ok(USAGE_SCREEN.includes("<UsageLoginHint"));
-  assert.ok(USAGE_MODAL.includes("<UsageLoginHint"));
-  // 已连接且身份一致时，即使当前范围 0 条也不显示入口；只在未登录或身份不一致时显示
-  assert.ok(USAGE_LIST.includes("return !official || identityMismatch || dailyAggregate;"));
-  assert.ok(USAGE_LIST.includes('"重新登录"'));
-  assert.ok(!USAGE_LIST.includes("hasOfficialRows"), "无数据不再作为换号依据");
-  assert.ok(!USAGE_SCREEN.includes("hasOfficialRows"));
-  assert.ok(!USAGE_MODAL.includes("hasOfficialRows"));
-  // 身份不一致时即使官方有数据（其实是登错号的数据）也必须保留换号入口
+  assert.ok(API.includes('invoke<void>("confirm_reimport"'));
+  assert.ok(APP.includes("这个账号已经导入过"));
+  assert.ok(APP.includes("更新登录信息"));
+  assert.ok(APP.includes("保留原来的"));
+  // 豆包账号建号时写「网页登录」来源，账号行才会显示与其它平台一致的标记。
+  assert.ok(ENGINE.includes('apply_identity_meta(&account.id, nickname, "browser")'));
+  // 登录入口已统一到「账号导入」：明细区不再有登录按钮，也不再冒登录相关提示。
+  assert.ok(!USAGE_LIST.includes("UsageLoginHint"), "明细区不再有登录入口");
+  assert.ok(!USAGE_SCREEN.includes("UsageLoginHint"), "独立明细页不再有登录入口");
+  assert.ok(!USAGE_MODAL.includes("UsageLoginHint"), "明细弹窗不再有登录入口");
+  assert.ok(!USAGE_LIST.includes("shouldShowUsageLogin"), "登录入口判断应已删除");
+  assert.ok(!USAGE_SCREEN.includes("identity_mismatch"), "明细页不再提示账号不一致");
+  assert.ok(!USAGE_MODAL.includes("identity_mismatch"), "明细弹窗不再提示账号不一致");
+  // 普通错误（刷新失败、平台报错）仍要展示。
+  assert.ok(USAGE_SCREEN.includes("data?.note"));
+  assert.ok(USAGE_MODAL.includes("data?.note"));
+  assert.ok(USAGE_SCREEN.includes("usage-note"));
+  assert.ok(USAGE_MODAL.includes("usage-note"));
+  // 身份标记后端仍然保留，只是界面不再据此引导登录。
   assert.ok(TYPES.includes("identity_mismatch"));
   assert.ok(ENGINE.includes("let mut identity_mismatch = false;"));
   assert.ok(ENGINE.includes("identity_mismatch,"));
-  assert.ok(USAGE_LIST.includes("identityMismatch"));
-  assert.ok(
-    USAGE_LIST.includes("shouldShowUsageLogin(official, vendor, identityMismatch, dailyAggregate)"),
-  );
-  assert.ok(USAGE_SCREEN.includes("identity_mismatch"));
-  assert.ok(USAGE_MODAL.includes("identity_mismatch"));
-  // 红字提醒排在登录按钮下方，并带左内边距
   // 切出再回来保留上次查看的账号
   assert.ok(USAGE_SCREEN.includes("ph.usage.last-account"));
   assert.ok(USAGE_SCREEN.includes("const selectAccount"));
-  // 登录按钮上下间距对称
-  assert.ok(CSS.includes("margin: 0 0 12px"));
-
-  assert.ok(USAGE_SCREEN.indexOf("<UsageLoginHint") < USAGE_SCREEN.indexOf("data?.note"));
-  assert.ok(USAGE_MODAL.indexOf("<UsageLoginHint") < USAGE_MODAL.indexOf("data?.note"));
-  // 有登录入口时红字排在按钮右侧；无入口时单独一行
-  assert.ok(USAGE_LIST.includes("usage-login-note"));
-  assert.ok(CSS.includes(".usage-login-note"));
-  assert.ok(USAGE_SCREEN.includes("note={showLogin ? data?.note : null}"));
-  assert.ok(USAGE_MODAL.includes("note={showLogin ? data?.note : null}"));
-  assert.ok(USAGE_SCREEN.includes("!showLogin && data?.note"));
-  assert.ok(USAGE_MODAL.includes("!showLogin && data?.note"));
-  assert.ok(USAGE_SCREEN.includes("usage-note"));
-  assert.ok(USAGE_MODAL.includes("usage-note"));
   // 平台标识必须认后端序列化的 trae-cn，否则入口永远不显示
   assert.ok(USAGE_LIST.includes('vendor === "trae-cn"'));
   assert.ok(!USAGE_LIST.includes('vendor !== "trae"'));
@@ -359,21 +351,11 @@ test("G3 Qoder：导入即看每日合计，网页登录后按对话", () => {
   assert.ok(ENGINE.includes("daily_aggregate"));
   assert.ok(ENGINE.includes("Vendor::QoderCn"));
   assert.ok(TYPES.includes("daily_aggregate"));
-  // 前端：Qoder 也显示登录入口，按钮文案区分「查看对话明细」
+  // 前端：Qoder 的每日合计仍由后端透传；明细区不再因此显示登录入口。
   assert.ok(USAGE_LIST.includes("supportsWebLogin"));
   assert.ok(USAGE_LIST.includes('vendor === "qoder-cn"'));
-  // 这句文案在 v2 搬进了 loginRowText：直接跑那条规则，比 grep 文案更硬。
-  assert.equal(
-    loginRowText({
-      session: null,
-      needButton: true,
-      dailyAggregate: true,
-      busy: false,
-    })?.text,
-    "当前为官方每日合计；登录网页后可查看按对话明细",
-  );
-  assert.ok(USAGE_SCREEN.includes("daily_aggregate"));
-  assert.ok(USAGE_MODAL.includes("daily_aggregate"));
+  assert.ok(!USAGE_SCREEN.includes("UsageLoginHint"));
+  assert.ok(!USAGE_MODAL.includes("UsageLoginHint"));
   // 网页登录窗口支持 Qoder 并保存 CSRF
   assert.ok(WEB_LOGIN.includes("qoder::web_csrf"));
   assert.ok(WEB_LOGIN.includes("qoder.com.cn"));
@@ -515,9 +497,10 @@ test("明细页平台与账号选择始终同源", () => {
   );
 });
 
-test("豆包工作的网页登录入口与其它平台同处：明细页，不在账号行", () => {
-  // 入口只放在明细区域是本项目的既有约定（见 UsageLoginHint 注释）。
-  // 豆包此前在账号行单独放了一个 ↻ 按钮，这正是「和其它平台不一致」的来源。
-  assert.ok(USAGE_LIST.includes('vendor === "doubao-work"'), "豆包要能显示网页登录入口");
+test("登录入口统一在账号导入：明细页与账号行都不再放登录按钮", () => {
+  // 登录统一到「账号导入」区域，明细区与账号行都不再各自造一个登录入口。
+  assert.ok(!USAGE_LIST.includes("UsageLoginHint"));
+  assert.ok(!USAGE_SCREEN.includes("UsageLoginHint"));
+  assert.ok(!USAGE_MODAL.includes("UsageLoginHint"));
   assert.ok(!APP.includes("登录网页"), "账号行不再单独放「登录网页」按钮");
 });

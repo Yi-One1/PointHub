@@ -1681,12 +1681,9 @@ impl Engine {
                 plan.account.vendor,
                 Vendor::TraeCn | Vendor::QoderCn | Vendor::HuaweiCodeArts
             ) {
-                if let Some(msg) = web_identity_note(&current, plan.account.nickname.as_deref()) {
+                if web_identity_note(&current, plan.account.nickname.as_deref()).is_some() {
+                    // 只留标记给接口用；界面已不再据此提示「换号/重新登录」。
                     identity_mismatch = true;
-                    note = Some(match note {
-                        Some(n) => format!("{msg}；{n}"),
-                        None => msg,
-                    });
                 }
             }
             return self.usage_page_from_rows(
@@ -1701,9 +1698,8 @@ impl Engine {
             );
         }
 
-        if cap_usage {
-            note = Some("官方明细需要先登录网页".into());
-        } else {
+        // 登录入口已统一到「账号导入」，明细区不再提示「先登录网页」。
+        if !cap_usage {
             note = Some("该平台官方明细尚未接入".into());
         }
         let identity_mismatch = matches!(
@@ -1956,28 +1952,21 @@ impl Engine {
                 self.vault.put(account_id, cred);
                 self.vault.flush()?;
             }
-        } else if cap.usage {
-            // 平台支持官方明细，但这份凭据还缺网页登录态（Trae / Qoder / 华为云码道）。
-            // 界面会据此显示「登录网页读取官方明细」入口。
-            note = Some("官方明细需要先登录网页".into());
-        } else {
+        } else if !cap.usage {
+            // 登录入口统一到「账号导入」；支持官方明细、只是缺网页登录态时，
+            // 明细区只留空状态，不再提示「先登录网页」。
             note = Some("该平台官方明细尚未接入".into());
         }
 
         // 网页登录态可能属于另一个账号：登错号时接口返回的是别人的数据。
-        // 这里把身份不一致直接写进提示，用户能立刻换号。
+        // 只留标记给接口用；界面已不再据此提示「换号/重新登录」。
         let mut identity_mismatch = false;
         if matches!(
             account.vendor,
             Vendor::TraeCn | Vendor::QoderCn | Vendor::HuaweiCodeArts
-        ) {
-            if let Some(msg) = web_identity_note(&stored, account.nickname.as_deref()) {
-                identity_mismatch = true;
-                note = Some(match note {
-                    Some(n) => format!("{msg}；{n}"),
-                    None => msg,
-                });
-            }
+        ) && web_identity_note(&stored, account.nickname.as_deref()).is_some()
+        {
+            identity_mismatch = true;
         }
 
         // 只保留官方行；旧版本缓存里混过的本机签到行在这里统一剔掉。
@@ -2186,11 +2175,20 @@ impl Engine {
             ..Default::default()
         };
         // 有昵称就用昵称当默认名字，和本机导入保持一致。
+        let nickname = web_name.clone();
         let label = label
             .filter(|s| !s.trim().is_empty())
             .or_else(|| web_name.filter(|s| !s.trim().is_empty()))
             .unwrap_or_else(|| format!("{} 账号", vendor.display()));
         let (account, existed, _merged) = self.upsert_account(vendor, label, cred)?;
+        // 来源写「网页登录」，账号列表才会像其它平台一样显示这次登录方式。
+        self.apply_identity_meta(&account.id, nickname, "browser")?;
+        let account = self
+            .accounts()
+            .iter()
+            .find(|a| a.id == account.id)
+            .cloned()
+            .unwrap_or(account);
         Ok((account, existed))
     }
 
@@ -5697,7 +5695,10 @@ mod tests {
             .await
             .unwrap();
         assert!(!page.official, "没有网页登录态时没有官方明细");
-        assert!(page.note.unwrap().contains("登录网页"));
+        assert!(
+            page.note.is_none(),
+            "登录入口统一到账号导入后，明细区不再提示先登录网页"
+        );
         assert_eq!(page.total, 0, "本机签到不再补进明细");
         assert!(page.items.is_empty());
         assert_eq!(page.gained, 0.0);
@@ -5940,6 +5941,11 @@ mod tests {
             .unwrap();
         assert!(!existed, "第一次登录要新建账号");
         assert_eq!(first.label, "豆包用户", "默认名字取网页昵称");
+        assert_eq!(
+            first.source.as_deref(),
+            Some("browser"),
+            "账号来源要标成网页登录，账号行才显示与其它平台一致的标记"
+        );
 
         let (again, existed) = e
             .create_web_account(

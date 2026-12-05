@@ -7,12 +7,10 @@ import { useEffect, useState } from "react";
 import type { AccountView } from "./types";
 import {
   UsageFooter,
-  UsageLoginHint,
   UsageRangeBar,
   UsageRows,
   UsageSummary,
   presetRange,
-  shouldShowUsageLogin,
   usageEmptyText,
   useUsage,
 } from "./UsageList";
@@ -37,7 +35,7 @@ export function UsageModal({
   const [range, setRange] = useState<UsageRange>(() => presetRange("7"));
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
-  const { data, items, loading, error, refreshing, reload } = useUsage(
+  const { data, items, loading, error, refreshing } = useUsage(
     account.id,
     range,
     page,
@@ -60,14 +58,6 @@ export function UsageModal({
     setRange(next);
     setPage(1);
   };
-
-  // 同一判断既决定入口是否显示，也决定红字跟在按钮右侧还是单独一行。
-  const showLogin = shouldShowUsageLogin(
-    data?.official,
-    account.vendor,
-    data?.identity_mismatch ?? false,
-    data?.daily_aggregate ?? false,
-  );
 
   return (
     <div
@@ -95,22 +85,7 @@ export function UsageModal({
         </div>
 
         {error && <p className="hint warn">{error}</p>}
-        <UsageLoginHint
-          accountId={account.id}
-          vendor={account.vendor}
-          official={data?.official}
-          identityMismatch={data?.identity_mismatch ?? false}
-          dailyAggregate={data?.daily_aggregate ?? false}
-          note={showLogin ? data?.note : null}
-          webLoginAt={data?.web_login_at ?? null}
-          hasWebCookie={data?.has_web_cookie ?? false}
-          webLastOkAt={data?.web_last_ok_at ?? null}
-          webAuthFailed={data?.web_auth_failed ?? false}
-          onReload={reload}
-        />
-        {!showLogin && data?.note && (
-          <p className="hint warn usage-note">{data.note}</p>
-        )}
+        {data?.note && <p className="hint warn usage-note">{data.note}</p>}
 
         <UsageSummary
           spent={data?.spent ?? 0}

@@ -141,6 +141,9 @@ test("登录窗口位置按事实判定，不按平台写分支", () => {
   assert.equal(loginHost("qoder-cn"), "in-app-auth");
   assert.equal(loginHost("huawei-codedao"), "in-app-auth");
   assert.equal(loginHost("workbuddy"), "in-app-auth");
+  // 应用内授权的平台不再显示登录方式的小字说明。
+  assert.ok(!APP.includes("只保存这一次的网页会话"), "豆包不应再有网页登录小字");
+  assert.ok(!APP.includes("走的是平台官方授权"), "授权平台不应再有令牌小字");
   // 步骤文案里的平台短名跟着平台走，不能再把 Trae 写死给别的平台。
   assert.equal(loginName("trae-cn"), "Trae");
   assert.equal(loginName("qoder-cn"), "Qoder");

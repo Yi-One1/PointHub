@@ -170,6 +170,7 @@ pub fn run() {
             commands::client_unpair,
             commands::update_check,
             commands::update_apply,
+            commands::update_run_installer,
             commands::update_open_page,
             commands::open_project_link,
         ])

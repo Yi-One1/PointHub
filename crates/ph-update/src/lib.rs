@@ -243,8 +243,30 @@ pub fn cached(asset: &AssetInfo, dir: &Path) -> Option<PathBuf> {
     Some(path)
 }
 
+/// 下载进度百分比（0–100）。总量未知或为 0 时返回 `None`，
+/// 界面据此显示不确定进度，而不是假装走了 0%。
+pub fn percent(done: u64, total: Option<u64>) -> Option<u8> {
+    let total = total.filter(|t| *t > 0)?;
+    Some(((done.min(total) as u128 * 100) / total as u128) as u8)
+}
+
 /// 下载安装包到 `dir`，返回落盘路径。大小对不上视为下载不完整。
 pub async fn download(asset: &AssetInfo, dir: &Path) -> Result<PathBuf> {
+    download_with_progress(asset, dir, |_, _| {}).await
+}
+
+/// 带进度的下载：每收到一块就回调 `(已下载字节, 总量)`。
+///
+/// 先写 `.part` 临时文件，大小校验通过后再改名；中途失败不会留下一个
+/// 看起来可用的半截安装包。
+pub async fn download_with_progress<F>(
+    asset: &AssetInfo,
+    dir: &Path,
+    mut on_progress: F,
+) -> Result<PathBuf>
+where
+    F: FnMut(u64, Option<u64>) + Send,
+{
     std::fs::create_dir_all(dir)?;
     let client = build_client()?;
     let resp = client.get(&asset.url).send().await?;
@@ -255,22 +277,53 @@ pub async fn download(asset: &AssetInfo, dir: &Path) -> Result<PathBuf> {
             status.as_u16()
         )));
     }
-    let bytes = resp.bytes().await?;
-    if bytes.is_empty() {
+
+    let path = dir.join(safe_file_name(&asset.name));
+    let part = path.with_extension("part");
+    if let Err(e) = write_stream(resp, &part, asset.size, &mut on_progress).await {
+        let _ = std::fs::remove_file(&part);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&part, &path) {
+        let _ = std::fs::remove_file(&part);
+        return Err(e.into());
+    }
+    Ok(path)
+}
+
+async fn write_stream<F>(
+    mut resp: reqwest::Response,
+    part: &Path,
+    expect: Option<u64>,
+    on_progress: &mut F,
+) -> Result<u64>
+where
+    F: FnMut(u64, Option<u64>) + Send,
+{
+    use std::io::Write;
+
+    let mut file = std::fs::File::create(part)?;
+    let mut done: u64 = 0;
+    while let Some(chunk) = resp.chunk().await? {
+        if chunk.is_empty() {
+            continue;
+        }
+        file.write_all(&chunk)?;
+        done += chunk.len() as u64;
+        on_progress(done, expect);
+    }
+    file.flush()?;
+    if done == 0 {
         return Err(Error::Network("下载到的安装包是空的".into()));
     }
-    if let Some(expect) = asset.size {
-        if expect > 0 && bytes.len() as u64 != expect {
+    if let Some(expect) = expect {
+        if expect > 0 && done != expect {
             return Err(Error::Network(format!(
-                "安装包不完整：应为 {expect} 字节，实际 {} 字节",
-                bytes.len()
+                "安装包不完整：应为 {expect} 字节，实际 {done} 字节"
             )));
         }
     }
-
-    let path = dir.join(safe_file_name(&asset.name));
-    std::fs::write(&path, &bytes)?;
-    Ok(path)
+    Ok(done)
 }
 
 /// 资产名来自网络，落盘前只保留最后一段，避免路径穿越。
@@ -422,5 +475,19 @@ mod tests {
         assert_eq!(cached(&missing, &dir), None);
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn download_progress_percent() {
+        assert_eq!(percent(0, Some(100)), Some(0));
+        assert_eq!(percent(50, Some(100)), Some(50));
+        assert_eq!(percent(100, Some(100)), Some(100));
+        // 下载超出声明大小时不显示超过 100%
+        assert_eq!(percent(150, Some(100)), Some(100));
+        // 总量未知或为 0：交给界面显示不确定进度
+        assert_eq!(percent(10, None), None);
+        assert_eq!(percent(10, Some(0)), None);
+        // 大文件也不溢出
+        assert_eq!(percent(u64::MAX, Some(u64::MAX)), Some(100));
     }
 }

@@ -12,7 +12,6 @@ use ph_engine::Aggregate;
 use ph_providers::{provider_for, TravelAction};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-#[cfg(windows)]
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -1994,6 +1993,18 @@ pub struct UpdateCheckView {
     pub latest: Option<ph_update::ReleaseInfo>,
     /// `github` | `mirror`
     pub source: String,
+    /// 当前程序的运行形态：`preview` | `installed` | `portable`。
+    /// 界面据此提前说明「更新」会走到哪一步，而不是点完才发现只能下载。
+    pub install_form: String,
+}
+
+/// 下载进度：前端拿它画进度条与百分比。
+#[derive(Serialize, Clone)]
+pub struct UpdateProgressView {
+    pub version: String,
+    pub downloaded: u64,
+    pub total: Option<u64>,
+    pub percent: Option<u8>,
 }
 
 #[derive(Serialize)]
@@ -2043,7 +2054,65 @@ pub async fn update_check(state: State<'_, SharedState>) -> Result<UpdateCheckVi
         current,
         latest,
         source: update_source_str(u.source).to_string(),
+        install_form: install_form().as_str().to_string(),
     })
+}
+
+/// 当前程序的运行形态，决定「更新」能走到哪一步。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InstallForm {
+    /// 开发/预览构建：不覆盖安装，只下载并提示用户运行安装包。
+    Preview,
+    /// 安装版：目录与安装记录一致，可以静默覆盖并自动重开。
+    Installed,
+    /// 便携版：目录对不上安装记录，只能下载后由用户替换/手动安装。
+    Portable,
+}
+
+impl InstallForm {
+    fn as_str(self) -> &'static str {
+        match self {
+            InstallForm::Preview => "preview",
+            InstallForm::Installed => "installed",
+            InstallForm::Portable => "portable",
+        }
+    }
+}
+
+/// 判断本机是预览版、安装版还是便携版。
+///
+/// 预览版优先：`cfg!(debug_assertions)` 为真时，即使目录碰巧和安装记录一致，
+/// 也不允许静默覆盖，否则开发机上的调试进程会把正式安装顶掉。
+#[cfg(windows)]
+fn desktop_install_form(
+    is_debug: bool,
+    current_exe: Option<&Path>,
+    recorded_install_dir: Option<&Path>,
+) -> InstallForm {
+    if is_debug {
+        return InstallForm::Preview;
+    }
+    match (current_exe.and_then(Path::parent), recorded_install_dir) {
+        (Some(exe_dir), Some(dir)) if norm_dir(exe_dir) == norm_dir(dir) => InstallForm::Installed,
+        _ => InstallForm::Portable,
+    }
+}
+
+/// 非 Windows（安卓）没有「覆盖安装」概念，安装包交给系统安装器。
+fn install_form() -> InstallForm {
+    #[cfg(windows)]
+    {
+        let exe = std::env::current_exe().ok();
+        desktop_install_form(
+            cfg!(debug_assertions),
+            exe.as_deref(),
+            recorded_install_dir().as_deref(),
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        InstallForm::Installed
+    }
 }
 
 /// Windows 更新计划：只有从安装目录运行时才静默覆盖。
@@ -2059,13 +2128,18 @@ enum WindowsUpdatePlan {
 /// 当前 exe 是否就装在安装器记录的目录里。
 ///
 /// 只认「目录完全一致」：便携副本即使碰到旧的注册表记录，也不会被误装到系统目录。
+/// 预览构建一律走手动，避免调试进程把正式安装覆盖掉。
 #[cfg(windows)]
 fn windows_update_plan(
     asset_name: &str,
     current_exe: Option<&Path>,
     recorded_install_dir: Option<&Path>,
+    is_debug: bool,
 ) -> WindowsUpdatePlan {
     if !asset_name.to_ascii_lowercase().ends_with("_setup.exe") {
+        return WindowsUpdatePlan::Manual;
+    }
+    if is_debug {
         return WindowsUpdatePlan::Manual;
     }
     let (Some(exe), Some(install_dir)) = (current_exe, recorded_install_dir) else {
@@ -2189,15 +2263,39 @@ pub async fn update_apply(
     #[cfg(not(target_os = "android"))]
     {
         let dir = data_dir.join(ph_core::files::UPDATES_DIR);
-        let path = ph_update::download(&asset, &dir)
-            .await
-            .map_err(|e| e.user_message())?;
+        let app_for_progress = app.clone();
+        let version_for_progress = release.version.clone();
+        let mut last_percent: Option<u8> = None;
+        let path = ph_update::download_with_progress(&asset, &dir, move |done, total| {
+            let percent = ph_update::percent(done, total);
+            // 只在百分比变化时发事件，避免每块都刷一次界面。
+            if percent == last_percent {
+                return;
+            }
+            last_percent = percent;
+            let _ = app_for_progress.emit(
+                "ph://update-progress",
+                UpdateProgressView {
+                    version: version_for_progress.clone(),
+                    downloaded: done,
+                    total,
+                    percent,
+                },
+            );
+        })
+        .await
+        .map_err(|e| e.user_message())?;
 
         #[cfg(windows)]
         {
             let current_exe = std::env::current_exe().ok();
             let recorded = recorded_install_dir();
-            match windows_update_plan(&asset.name, current_exe.as_deref(), recorded.as_deref()) {
+            match windows_update_plan(
+                &asset.name,
+                current_exe.as_deref(),
+                recorded.as_deref(),
+                cfg!(debug_assertions),
+            ) {
                 WindowsUpdatePlan::Silent(install_dir) => {
                     spawn_silent_install(&path, &install_dir)
                         .map_err(|e| format!("安装程序启动失败：{e}"))?;
@@ -2211,7 +2309,13 @@ pub async fn update_apply(
                 WindowsUpdatePlan::Manual => Ok(UpdateApplyView {
                     action: "downloaded".into(),
                     detail: if asset.name.to_ascii_lowercase().ends_with("_setup.exe") {
-                        "已下载安装包；当前不是安装版运行，请退出本程序后运行它完成更新".into()
+                        match install_form() {
+                            InstallForm::Preview => {
+                                "当前是预览版，更新包已下载。点「运行安装包」按提示完成安装。"
+                                    .into()
+                            }
+                            _ => "已下载安装包；点「运行安装包」按提示完成安装。".into(),
+                        }
                     } else {
                         "已下载便携版；请退出本程序后用它替换旧文件".into()
                     },
@@ -2233,6 +2337,68 @@ pub async fn update_apply(
     }
 }
 
+/// 运行已下载好的安装包（GUI 安装向导，用户自己点下一步）。
+///
+/// 只允许运行更新目录里真实存在的文件：前端传来的路径不能被用来拉起任意程序。
+#[tauri::command]
+pub async fn update_run_installer(
+    state: State<'_, SharedState>,
+    path: Option<String>,
+) -> Result<String, String> {
+    let (_, data_dir) = update_ctx(state.inner()).await;
+    let dir = data_dir.join(ph_core::files::UPDATES_DIR);
+    let candidate = match path.filter(|p| !p.trim().is_empty()) {
+        Some(p) => PathBuf::from(p),
+        None => latest_installer(&dir).ok_or("还没有下载好的安装包，请先点「更新」")?,
+    };
+    let file = verify_installer_path(&candidate, &dir)?;
+
+    #[cfg(windows)]
+    {
+        std::process::Command::new(&file)
+            .spawn()
+            .map_err(|e| format!("启动安装包失败：{e}"))?;
+        Ok(file.display().to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = file;
+        Err("当前平台不支持直接运行安装包".into())
+    }
+}
+
+/// 更新目录里修改时间最新的 `.exe`；没有则返回 `None`。
+fn latest_installer(dir: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe")))
+        .max_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
+}
+
+/// 安装包必须真实存在、且在 `dir` 目录内；Windows 还要求扩展名是 `.exe`。
+fn verify_installer_path(candidate: &Path, dir: &Path) -> Result<PathBuf, String> {
+    let dir =
+        std::fs::canonicalize(dir).map_err(|_| "更新目录不存在，请先下载安装包".to_string())?;
+    let file =
+        std::fs::canonicalize(candidate).map_err(|_| "安装包不存在，请先重新下载".to_string())?;
+    if !file.is_file() {
+        return Err("安装包不存在，请先重新下载".into());
+    }
+    if file.parent() != Some(dir.as_path()) {
+        return Err("只允许运行更新目录里的安装包".into());
+    }
+    #[cfg(windows)]
+    if !file
+        .extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("exe"))
+    {
+        return Err("不是可执行的安装包".into());
+    }
+    Ok(file)
+}
+
 #[cfg(all(test, windows))]
 mod update_plan_tests {
     use super::*;
@@ -2242,13 +2408,23 @@ mod update_plan_tests {
         let exe = Path::new(r"C:\Users\me\AppData\Local\PointHub\pointhub.exe");
         let install = Path::new(r"C:\Users\me\AppData\Local\PointHub");
         assert_eq!(
-            windows_update_plan("PointHub_0.26.0_x64_Setup.exe", Some(exe), Some(install)),
+            windows_update_plan(
+                "PointHub_0.26.0_x64_Setup.exe",
+                Some(exe),
+                Some(install),
+                false
+            ),
             WindowsUpdatePlan::Silent(install.to_path_buf())
         );
         // 大小写与结尾斜杠不影响判断。
         let install_other = Path::new(r"c:\users\me\appdata\local\pointHub\");
         assert!(matches!(
-            windows_update_plan("PointHub_0.26.0_x64_Setup.exe", Some(exe), Some(install_other)),
+            windows_update_plan(
+                "PointHub_0.26.0_x64_Setup.exe",
+                Some(exe),
+                Some(install_other),
+                false
+            ),
             WindowsUpdatePlan::Silent(_)
         ));
     }
@@ -2259,12 +2435,17 @@ mod update_plan_tests {
         let install = Path::new(r"C:\Users\me\AppData\Local\PointHub");
         // 便携运行：目录与安装记录不一致。
         assert_eq!(
-            windows_update_plan("PointHub_0.26.0_x64_Setup.exe", Some(exe), Some(install)),
+            windows_update_plan(
+                "PointHub_0.26.0_x64_Setup.exe",
+                Some(exe),
+                Some(install),
+                false
+            ),
             WindowsUpdatePlan::Manual
         );
         // 没有安装记录（从未装过）。
         assert_eq!(
-            windows_update_plan("PointHub_0.26.0_x64_Setup.exe", Some(exe), None),
+            windows_update_plan("PointHub_0.26.0_x64_Setup.exe", Some(exe), None, false),
             WindowsUpdatePlan::Manual
         );
         // 没有安装包（只有便携 exe）不能静默覆盖。
@@ -2272,10 +2453,80 @@ mod update_plan_tests {
             windows_update_plan(
                 "PointHub_0.26.0_x64.exe",
                 Some(exe),
-                Some(exe.parent().unwrap())
+                Some(exe.parent().unwrap()),
+                false
             ),
             WindowsUpdatePlan::Manual
         );
+    }
+
+    #[test]
+    fn preview_build_never_silently_installs() {
+        // 即使目录与安装记录完全一致，调试构建也只能手动安装。
+        let exe = Path::new(r"C:\Users\me\AppData\Local\PointHub\pointhub.exe");
+        let install = Path::new(r"C:\Users\me\AppData\Local\PointHub");
+        assert_eq!(
+            windows_update_plan(
+                "PointHub_0.26.0_x64_Setup.exe",
+                Some(exe),
+                Some(install),
+                true
+            ),
+            WindowsUpdatePlan::Manual
+        );
+    }
+
+    #[test]
+    fn install_form_distinguishes_preview_installed_and_portable() {
+        let exe = Path::new(r"D:\Apps\PointHub\pointhub.exe");
+        let dir = Path::new(r"D:\Apps\PointHub");
+        assert_eq!(
+            desktop_install_form(true, Some(exe), Some(dir)),
+            InstallForm::Preview
+        );
+        assert_eq!(
+            desktop_install_form(false, Some(exe), Some(dir)),
+            InstallForm::Installed
+        );
+        assert_eq!(
+            desktop_install_form(false, Some(exe), None),
+            InstallForm::Portable
+        );
+        assert_eq!(
+            desktop_install_form(false, Some(exe), Some(Path::new(r"C:\Other"))),
+            InstallForm::Portable
+        );
+    }
+
+    #[test]
+    fn only_installers_inside_updates_dir_can_run() {
+        let dir = std::env::temp_dir().join(format!("ph-run-installer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let inside = dir.join("PointHub_0.27.1_x64_Setup.exe");
+        std::fs::write(&inside, b"x").unwrap();
+        assert!(verify_installer_path(&inside, &dir).is_ok());
+        assert_eq!(latest_installer(&dir), Some(inside.clone()));
+
+        // 目录外的程序不能借这个命令启动。
+        let outside = dir
+            .parent()
+            .unwrap()
+            .join(format!("ph-evil-{}.exe", std::process::id()));
+        std::fs::write(&outside, b"x").unwrap();
+        assert!(verify_installer_path(&outside, &dir).is_err());
+        std::fs::remove_file(&outside).ok();
+
+        // 目录里的非 exe 文件也不行。
+        let text = dir.join("notes.txt");
+        std::fs::write(&text, b"x").unwrap();
+        assert!(verify_installer_path(&text, &dir).is_err());
+
+        // 不存在的文件给出明确错误。
+        assert!(verify_installer_path(&dir.join("missing.exe"), &dir).is_err());
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
 

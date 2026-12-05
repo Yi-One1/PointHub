@@ -39,8 +39,11 @@ pub const DESKTOP_QUERY: &str = "version_code=20800&language=zh&device_platform=
 /// 客户端网页内容的 UA。网关会拿它和会话做一致性判断。
 pub const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36 SamanthaDoubao/2.39.17";
 
-/// 软件内网页登录地址（登录后即为已登录状态）。
-pub const LOGIN_URL: &str = "https://www.doubao.com/chat/";
+/// 软件内网页登录地址：直接打开豆包账号登录页。
+///
+/// 直接开 `www.doubao.com/chat/` 时未登录用户停在对话页，还要自己点右上角「登录」；
+/// 账号登录页在登录成功后回到对话页，Cookie 仍然落在 `doubao.com`，与读取接口同域。
+pub const LOGIN_URL: &str = "https://accounts.doubao.com/?next=%2Fchat%2F";
 
 /// 登录态失效业务码。
 const CODE_AUTH_EXPIRED: i64 = 710012001;
@@ -708,6 +711,15 @@ fn check_business(status: u16, value: &Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn login_url_opens_the_account_login_page_directly() {
+        // 直接开对话页时未登录用户还要点右上角「登录」，入口必须是账号登录页。
+        assert!(
+            LOGIN_URL.starts_with("https://accounts.doubao.com/"),
+            "豆包网页登录应直接进入账号登录页，实际是 {LOGIN_URL}"
+        );
+    }
 
     fn quota(remaining: Value) -> Value {
         json!({ "code": 0, "data": { "quota_remaining_amount": remaining } })

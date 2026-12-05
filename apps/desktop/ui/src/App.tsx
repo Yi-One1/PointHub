@@ -1638,7 +1638,7 @@ function AccountsPage({
                       <strong>完成登录</strong>：在窗口里登录豆包账号，看到已登录的对话页即可。
                     </li>
                     <li>
-                      <strong>确认结果</strong>：窗口会自动关闭，账号自动添加并读出余额与签到状态。
+                      <strong>确认结果</strong>：登录完成后窗口会自动关闭。
                     </li>
                   </ol>
                 ) : inAppAuthorize ? (

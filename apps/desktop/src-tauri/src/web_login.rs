@@ -664,6 +664,25 @@ mod tests {
     }
 
     #[test]
+    fn doubao_accepts_cookies_from_the_account_login_page() {
+        // 登录页是 accounts.doubao.com，登录后 Cookie 仍落在 doubao.com 域下；
+        // 会话与登录后才下发的 uid_tt 缺一不可，只有匿名 ttwid 不算登录。
+        let cookies = vec![
+            cookie("sessionid", "abc", ".doubao.com"),
+            cookie("uid_tt", "def", "accounts.doubao.com"),
+            cookie("ttwid", "anon", ".doubao.com"),
+        ];
+        assert_eq!(
+            doubao_cookie_header(&cookies).as_deref(),
+            Some("sessionid=abc; uid_tt=def; ttwid=anon")
+        );
+        assert!(doubao_cookie_header(&[cookie("ttwid", "anon", ".doubao.com")]).is_none());
+        assert!(
+            doubao_cookie_header(&[cookie("sessionid", "abc", "accounts.doubao.com")]).is_none()
+        );
+    }
+
+    #[test]
     fn only_doubao_starts_from_a_clean_window() {
         // 豆包每次网页登录都从干净窗口开始，方便换号、加号。
         assert!(!keeps_login_state(Vendor::DoubaoWork));

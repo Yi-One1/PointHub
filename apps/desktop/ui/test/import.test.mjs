@@ -169,6 +169,21 @@ test("不另造换号入口：换账号用网页自己的切换", () => {
   assert.doesNotMatch(COMMANDS, /switch_account/);
 });
 
+test("豆包网页登录的步骤结构与其它平台一致", () => {
+  // 豆包没有 OAuth 授权确认页，中间一句保留准确的「完成登录」；
+  // 第一句与确认结果句必须与其它平台一致，不再承诺额外的「读出余额」效果。
+  const start = APP.indexOf("webLoginInApp ? (");
+  const end = APP.indexOf(") : inAppAuthorize ? (");
+  assert.ok(start >= 0 && end > start, "应能定位豆包步骤块");
+  const doubaoBlock = APP.slice(start, end);
+  assert.match(
+    doubaoBlock,
+    /<strong>完成登录<\/strong>：在窗口里登录豆包账号，看到已登录的对话页即可。/,
+  );
+  assert.match(doubaoBlock, /<strong>确认结果<\/strong>：登录完成后窗口会自动关闭。/);
+  assert.doesNotMatch(doubaoBlock, /账号自动添加并读出余额与签到状态/);
+});
+
 test("应用内授权的步骤说明只说事实，不承诺额外效果", () => {
   // 「不占用你的浏览器」是多余的保证；「一次就位」是承诺，不是步骤。
   assert.match(APP, /打开登录窗口<\/strong>：点击下方按钮，会在本应用内打开登录窗口。/);

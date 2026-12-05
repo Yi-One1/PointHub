@@ -3,8 +3,8 @@
 > 给新对话看的当前快照：只写结论与可验证事实，过程细节见 `CHANGELOG.md` /
 > `docs/SPEC.md` / `DECISIONS.md`。
 > 最后更新：2026-12-06，当前版本 **v0.26.0**（已收尾）。
-> 测试基线：`cargo test --workspace` **297**（另 2 条 perf 探针 `#[ignore]`）/
-> `apps/desktop/src-tauri` **61** / `apps/desktop/ui` `npm test` **268**；
+> 测试基线：`cargo test --workspace` **301**（另 2 条 perf 探针 `#[ignore]`）/
+> `apps/desktop/src-tauri` **65** / `apps/desktop/ui` `npm test` **269**；
 > `tsc --noEmit`、`vite build` 通过。
 
 - 仓库：<https://github.com/Yi-One1/PointHub>
@@ -21,12 +21,14 @@
 
 ### 本轮进行中（0.26.0 之后，未发版）
 
-- **G8 已完成、待用户验收**：总览页豆包工作的「客户端签到」按钮可点击，点击后打开
+- **G8 已完成、待验收**：总览页豆包工作的「客户端签到」按钮可点击，点击后打开
   本机官方客户端；未检测到安装时只提示先安装、不打开官网；连接电脑模式只提示到电脑
   上操作。命令 `open_client_checkin`，模块
   `apps/desktop/src-tauri/src/client_app.rs`。CHANGELOG 已记入「未发布」，见 D57。
-- **G9 待开始**：桌面与开始菜单快捷方式改名为「积分枢纽PointHub」，并迁移已有的
-  `PointHub.lnk`；内部产品名保持 `PointHub` 不变，避免破坏安装目录与无感更新。
+- **G9 已完成、待验收**：桌面与开始菜单快捷方式首次启动迁移为「积分枢纽PointHub」，
+  覆盖升级时清理重复旧名；卸载钩子补删中文名。内部 `productName` 保持 `PointHub`，
+  安装目录与无感更新不受影响（D58）。
+- G8 与 G9 一起验收。
 
 ## 一、已完成的事项
 
@@ -117,9 +119,9 @@
 | 预览启动 | 双击 `1. 一键启动预览.bat`（默认已安装数据副本；`-Refresh` 重克隆） |
 | Windows 打包 | `pwsh -File scripts/build-windows.ps1 -Installer`；`-SkipTests` 跳过重复测试 |
 | 版本同步 | `pwsh -File scripts/sync-version.ps1` |
-| 前端测试 | `cd apps\desktop\ui; npm test`（268 项） |
-| Rust 测试 | `cargo test --workspace`（297 项，另 2 条 perf 探针需 `--ignored`） |
-| 桌面端测试 | `cd apps\desktop\src-tauri; cargo test`（61 项） |
+| 前端测试 | `cd apps\desktop\ui; npm test`（269 项） |
+| Rust 测试 | `cargo test --workspace`（301 项，另 2 条 perf 探针需 `--ignored`） |
+| 桌面端测试 | `cd apps\desktop\src-tauri; cargo test`（65 项） |
 | 前端构建 | `cd apps\desktop\ui; npm run build` |
 | 发布自检 | `pwsh -File scripts/verify-release.ps1`（加 `-Remote` 比对 Release 资产哈希） |
 | CI | `.github/workflows/test.yml`：workspace + 桌面端 + 前端 + build，推送 `main` 即跑 |

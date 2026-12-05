@@ -218,6 +218,11 @@ pub fn run() {
             let data_dir_for_icons = state.data_dir.clone();
             app.manage(state);
 
+            // 快捷方式沿用安装包的 `PointHub.lnk`，首次启动改名成中文；
+            // 先改名再刷新图标，新名字的 .lnk 才会进入刷新列表。
+            #[cfg(desktop)]
+            migrate_shortcut_names(app.handle());
+
             // 覆盖升级后桌面图标可能还停在旧版本（Explorer 缓存 .lnk 图标）。
             // 放在 manage 之后执行：路径取自真实数据目录，失败也不影响启动。
             #[cfg(desktop)]
@@ -353,9 +358,67 @@ fn is_autostart_launch() -> bool {
     std::env::args().any(|a| a == "--autostart")
 }
 
-/// 快捷方式文件名 = 安装包里的产品名（`tauri.conf.json` 的 `productName`）。
+/// 安装包按 `productName` 创建的快捷方式名。
 #[cfg(all(desktop, windows))]
-const SHORTCUT_NAME: &str = "PointHub.lnk";
+const SHORTCUT_INSTALL_NAME: &str = "PointHub.lnk";
+
+/// 用户可见的快捷方式文件名。首次启动时把上面的旧名迁移成它。
+///
+/// 不直接把 `productName` 改成中文：它还决定安装目录、卸载注册表项和
+/// `HKCU\Software\pointhub\PointHub` 里的安装路径记录（无感更新靠它），
+/// 改中文名会让旧安装无法原地升级。只在快捷方式这一层改名，内部产品名不动。
+#[cfg(all(desktop, windows))]
+const SHORTCUT_NAME: &str = "积分枢纽PointHub.lnk";
+
+/// 把安装包创建的 `PointHub.lnk` 迁移成中文名。
+///
+/// 三处都覆盖：当前用户桌面（可能被重定向到别的盘）、公共桌面、开始菜单。
+#[cfg(all(desktop, windows))]
+fn migrate_shortcut_names(app: &tauri::AppHandle) {
+    let mut dirs = Vec::new();
+    if let Ok(d) = app.path().desktop_dir() {
+        dirs.push(d);
+    }
+    if let Ok(public) = std::env::var("PUBLIC") {
+        if !public.trim().is_empty() {
+            dirs.push(std::path::Path::new(&public).join("Desktop"));
+        }
+    }
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        if !appdata.trim().is_empty() {
+            dirs.push(
+                std::path::Path::new(&appdata)
+                    .join("Microsoft")
+                    .join("Windows")
+                    .join("Start Menu")
+                    .join("Programs"),
+            );
+        }
+    }
+    for dir in dirs {
+        rename_shortcut_in(&dir);
+    }
+}
+
+#[cfg(all(desktop, not(windows)))]
+fn migrate_shortcut_names(_: &tauri::AppHandle) {}
+
+/// 单条迁移：旧名存在、新名不存在 → 改名；新名已存在 → 删掉重复的旧名。
+///
+/// 覆盖升级时安装包会再建一个 `PointHub.lnk`，不删就会在桌面留下两个入口。
+#[cfg(all(desktop, windows))]
+fn rename_shortcut_in(dir: &std::path::Path) -> bool {
+    let old = dir.join(SHORTCUT_INSTALL_NAME);
+    let new = dir.join(SHORTCUT_NAME);
+    if !old.is_file() {
+        return false;
+    }
+    if new.exists() {
+        let _ = std::fs::remove_file(&old);
+        return false;
+    }
+    std::fs::rename(&old, &new).is_ok()
+}
 
 /// 覆盖升级后 Explorer 会继续用旧的 `.lnk` 图标缓存，桌面看起来还是上个版本。
 /// 版本变化时通知 shell 重读这几个快捷方式；每个版本只做一次，避免每次启动闪图标。
@@ -1044,8 +1107,70 @@ mod icon_cache_tests {
             r"C:\Users\a\AppData\Roaming".into(),
         );
         assert_eq!(paths.len(), 3);
-        assert!(paths[0].ends_with(PathBuf::from(r"Desktop\PointHub.lnk")));
-        assert!(paths[1].ends_with(PathBuf::from(r"Desktop\PointHub.lnk")));
-        assert!(paths[2].ends_with(PathBuf::from(r"Start Menu\Programs\PointHub.lnk")));
+        assert!(paths[0].ends_with(PathBuf::from(r"Desktop\积分枢纽PointHub.lnk")));
+        assert!(paths[1].ends_with(PathBuf::from(r"Desktop\积分枢纽PointHub.lnk")));
+        assert!(paths[2].ends_with(PathBuf::from(r"Start Menu\Programs\积分枢纽PointHub.lnk")));
+    }
+}
+
+#[cfg(all(test, desktop, windows))]
+mod shortcut_tests {
+    use super::{rename_shortcut_in, SHORTCUT_INSTALL_NAME, SHORTCUT_NAME};
+    use std::path::PathBuf;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ph-shortcut-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn renames_the_installer_shortcut_once() {
+        let dir = temp_dir("rename");
+        std::fs::write(dir.join(SHORTCUT_INSTALL_NAME), b"lnk").unwrap();
+
+        assert!(rename_shortcut_in(&dir), "首次启动应改名");
+        assert!(dir.join(SHORTCUT_NAME).is_file());
+        assert!(!dir.join(SHORTCUT_INSTALL_NAME).exists());
+
+        // 幂等：名字已经改过，再跑一次什么都不做。
+        assert!(!rename_shortcut_in(&dir));
+        assert!(dir.join(SHORTCUT_NAME).is_file());
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn drops_the_duplicate_created_by_an_upgrade() {
+        let dir = temp_dir("duplicate");
+        std::fs::write(dir.join(SHORTCUT_INSTALL_NAME), b"old").unwrap();
+        std::fs::write(dir.join(SHORTCUT_NAME), b"new").unwrap();
+
+        assert!(!rename_shortcut_in(&dir));
+        assert!(!dir.join(SHORTCUT_INSTALL_NAME).exists(), "重复的旧名应删除");
+        assert_eq!(std::fs::read(dir.join(SHORTCUT_NAME)).unwrap(), b"new");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn missing_shortcut_is_a_no_op() {
+        let dir = temp_dir("missing");
+        assert!(!rename_shortcut_in(&dir));
+        assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn migration_runs_at_startup_before_icon_refresh() {
+        let src = include_str!("lib.rs");
+        let migrate = src
+            .find("migrate_shortcut_names(app.handle());")
+            .expect("启动时要迁移快捷方式名");
+        let refresh = src
+            .find("refresh_shortcut_icons(&data_dir_for_icons);")
+            .expect("启动时要刷新快捷方式图标");
+        assert!(migrate < refresh, "先改名再刷新图标，否则新名字不在刷新列表里");
     }
 }

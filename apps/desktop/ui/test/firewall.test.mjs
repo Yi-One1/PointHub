@@ -61,3 +61,16 @@ test("静默安装/卸载带 --quiet，避免在无人值守时弹 UAC", () => {
   assert.match(HOOKS, /--purge-data --quiet/);
   assert.match(HOOKS, /--purge-app --quiet/);
 });
+
+// ========== G9：快捷方式中文名 ==========
+
+test("G9 启动时把快捷方式迁移成中文名，卸载时清理", () => {
+  // 安装包仍建 PointHub.lnk（productName 不能改，否则安装目录与无感更新会断）。
+  assert.ok(LIB.includes('const SHORTCUT_INSTALL_NAME: &str = "PointHub.lnk";'));
+  assert.ok(LIB.includes('const SHORTCUT_NAME: &str = "积分枢纽PointHub.lnk";'));
+  assert.ok(LIB.includes("migrate_shortcut_names(app.handle());"));
+  assert.ok(LIB.includes("std::fs::rename(&old, &new)"), "旧名应原地改名");
+  // 卸载器只认安装包创建的名字，改名后的中文快捷方式要在这里补删。
+  assert.match(HOOKS, /Delete "\$DESKTOP\\\*PointHub\*\.lnk"/);
+  assert.match(HOOKS, /Delete "\$SMPROGRAMS\\\*PointHub\*\.lnk"/);
+});

@@ -49,4 +49,10 @@
   DeleteRegKey HKCU "Software\${MANUFACTURER}\${PRODUCTNAME}"
   DeleteRegKey /ifempty HKCU "Software\${MANUFACTURER}"
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
+
+  ; Shortcuts are created as ${PRODUCTNAME}.lnk, then renamed by the app to the
+  ; Chinese display name on first run. Delete both spellings; wildcards keep
+  ; this file pure ASCII.
+  Delete "$DESKTOP\*PointHub*.lnk"
+  Delete "$SMPROGRAMS\*PointHub*.lnk"
 !macroend

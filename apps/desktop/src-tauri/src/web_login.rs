@@ -9,6 +9,10 @@
 //!
 //! 拿到有效会话后只把凭据写进当前账号的加密凭据仓（不新建账号）。
 //!
+//! 窗口数据目录按平台分开：豆包工作再按账号分开——重登时保留该账号的登录态，
+//! 添加新账号仍从干净窗口开始，保证能在同一个入口下添加多个豆包账号。
+//! 其余平台每次清空，保证给已有账号「补会话」时能换号。
+//!
 //! 注意：
 //! - Cookie / CSRF 绝不写日志，也不回传前端；
 //! - 用户关闭窗口或超时都发一条失败事件，界面据此恢复按钮；
@@ -18,6 +22,8 @@ use crate::SharedState;
 use ph_core::{Account, Credential, Error, Vendor};
 use ph_providers::provider_for;
 use serde::Serialize;
+#[cfg(desktop)]
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -71,6 +77,67 @@ fn config_for(vendor: Vendor) -> Option<WebLoginConfig> {
             name: "豆包工作",
         }),
         _ => None,
+    }
+}
+
+/// 登录窗口是否保留上次的登录态（不清浏览数据）。
+///
+/// 豆包给**已有账号重登**时保留该账号的专属目录，下次不用再输密码；**添加账号**
+/// 必须从干净窗口开始，否则窗口会识别到当前已登录的豆包账号、瞬间建号关窗，
+/// 用户没机会换号。其余平台的网页登录窗口是给已有账号「补会话」用的，
+/// 每次清空，登错账号时可以干净重来。
+pub(crate) fn keeps_login_state(vendor: Vendor, adding: bool) -> bool {
+    vendor == Vendor::DoubaoWork && !adding
+}
+
+/// 豆包工作按账号分开的窗口数据目录。
+///
+/// `account_id` 为 `None` 表示「添加账号」用的临时目录；成功建号后再认领为该账号
+/// 的专属目录（见 `adopt_doubao_profile`），下次重登就能免密。
+#[cfg(desktop)]
+fn doubao_profile(data_dir: &Path, account_id: Option<&str>) -> PathBuf {
+    let base = crate::auth_window::profile_dir_under(data_dir, Vendor::DoubaoWork);
+    match account_id {
+        Some(id) => base.join("accounts").join(id),
+        None => base.join("new"),
+    }
+}
+
+/// 把「添加账号」用的临时目录认领为新账号的专属目录。
+///
+/// 动作用在窗口关闭之后：WebView2 释放数据目录需要一点时间，失败就重试几次；
+/// 仍失败只影响「下次重登要不要再输密码」，不影响账号本身。
+#[cfg(desktop)]
+async fn adopt_doubao_profile(app: &AppHandle, account_id: &str) {
+    let data_dir = app.state::<SharedState>().data_dir.clone();
+    let base = crate::auth_window::profile_dir_under(&data_dir, Vendor::DoubaoWork);
+    let from = base.join("new");
+    if !from.exists() {
+        return;
+    }
+    let to = base.join("accounts").join(account_id);
+    if let Some(parent) = to.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    // Windows 下目标目录已存在时 rename 会失败；旧登录态已过期或被替换，先删掉。
+    if to.exists() {
+        let _ = std::fs::remove_dir_all(&to);
+    }
+    for attempt in 0..4 {
+        match std::fs::rename(&from, &to) {
+            Ok(()) => {
+                crate::login::logln(app, "已保存豆包账号的独立登录态");
+                return;
+            }
+            Err(e) if attempt == 3 => {
+                crate::login::logln(
+                    app,
+                    &format!("保存豆包独立登录态失败（下次重登需再输一次密码）：{e}"),
+                );
+                return;
+            }
+            Err(_) => tokio::time::sleep(Duration::from_millis(500)).await,
+        }
     }
 }
 
@@ -173,23 +240,41 @@ fn start(app: AppHandle, target: LoginTarget, config: WebLoginConfig) -> Result<
     // 上一次没关的窗口先关掉，保证 Cookie 来自这一次登录。
     if let Some(old) = app.get_webview_window(WINDOW) {
         let _ = old.close();
+        // 换数据目录时 WebView2 需要一点时间释放旧实例，否则会拒绝建窗。
+        std::thread::sleep(Duration::from_millis(300));
     }
     let url: tauri::Url = config
         .login_url
         .parse()
         .map_err(|e| format!("登录地址不合法：{e}"))?;
-    let window = WebviewWindowBuilder::new(&app, WINDOW, WebviewUrl::External(url.clone()))
+
+    let adding = matches!(&target, LoginTarget::New(_));
+    let keep_login = keeps_login_state(vendor, adding);
+    let mut builder = WebviewWindowBuilder::new(&app, WINDOW, WebviewUrl::External(url.clone()))
         .title(format!("登录 {}{title_suffix}", config.name))
         .inner_size(1120.0, 780.0)
         .min_inner_size(860.0, 600.0)
-        .center()
+        .center();
+    if vendor == Vendor::DoubaoWork {
+        let profile = doubao_profile(
+            &app.state::<SharedState>().data_dir,
+            (!adding).then_some(account_id.as_str()),
+        );
+        if let Err(e) = std::fs::create_dir_all(&profile) {
+            return Err(format!("无法准备登录数据目录：{e}"));
+        }
+        // 重登用账号专属目录；添加账号用干净的临时目录，成功后再认领。
+        builder = builder.data_directory(profile);
+    }
+    let window = builder
         .build()
         .map_err(|e| format!("登录窗口打开失败：{e}"))?;
 
-    // 窗口可能还留着上一次的网页登录态：登错账号时用户点「重新登录」必须能换号，
-    // 所以每次打开都先清掉这个窗口的浏览数据，再回到登录页。
-    if let Err(e) = window.clear_all_browsing_data() {
-        crate::login::logln(&app, &format!("清理网页登录窗口数据失败：{e}"));
+    // 豆包重登保留该账号的专属目录；添加账号与其它平台一样从干净窗口开始。
+    if !keep_login {
+        if let Err(e) = window.clear_all_browsing_data() {
+            crate::login::logln(&app, &format!("清理网页登录窗口数据失败：{e}"));
+        }
     }
     if let Err(e) = window.navigate(url) {
         crate::login::logln(&app, &format!("打开登录页失败：{e}"));
@@ -377,6 +462,18 @@ fn start(app: AppHandle, target: LoginTarget, config: WebLoginConfig) -> Result<
                     announce(&handle, &target_id, true, &message);
                     // 新建账号时主界面还不知道多了这一条：让它重拉一次状态。
                     let _ = handle.emit("ph://changed", ());
+
+                    // 添加账号成功后，把干净窗口的数据认领为该账号的专属目录，
+                    // 下次从明细页重登就不用再输密码。
+                    if adding && vendor == Vendor::DoubaoWork {
+                        let handle = handle.clone();
+                        let id = target_id.clone();
+                        tauri::async_runtime::spawn(async move {
+                            // 等窗口真正关闭、WebView2 释放目录后再改名。
+                            tokio::time::sleep(Duration::from_millis(800)).await;
+                            adopt_doubao_profile(&handle, &id).await;
+                        });
+                    }
                 }
                 Err(e) => {
                     crate::login::logln(
@@ -542,6 +639,7 @@ fn doubao_cookie_header(cookies: &[tauri::webview::Cookie<'static>]) -> Option<S
 #[cfg(all(test, desktop))]
 mod tests {
     use super::*;
+    use std::path::Path;
     use tauri::webview::cookie::{Cookie, SameSite};
 
     fn cookie(name: &'static str, value: &'static str, domain: &'static str) -> Cookie<'static> {
@@ -597,5 +695,42 @@ mod tests {
         assert!(note.contains("tgw_l7_route=至"), "{note}");
         // 只记名字与期限：调用方传进来就只有这两样，值是拿不到的。
         assert_eq!(note.matches('=').count(), 2, "{note}");
+    }
+
+    #[test]
+    fn only_doubao_relogin_keeps_the_login_window_state() {
+        // 豆包重登保留该账号的专属目录，下次不用再输密码。
+        assert!(keeps_login_state(Vendor::DoubaoWork, false));
+        // 但「添加账号」必须从干净窗口开始，否则会直接占用当前已登录的账号、没机会换号。
+        assert!(!keeps_login_state(Vendor::DoubaoWork, true));
+        // 其余平台是给已有账号「补会话」，登错号时必须能清干净重来。
+        for vendor in [
+            Vendor::TraeCn,
+            Vendor::QoderCn,
+            Vendor::HuaweiCodeArts,
+            Vendor::WorkBuddy,
+        ] {
+            assert!(
+                !keeps_login_state(vendor, false),
+                "{} 的网页登录窗口应每次清空",
+                vendor.display()
+            );
+        }
+    }
+
+    #[test]
+    fn doubao_profiles_are_per_account() {
+        let base = Path::new("data");
+        let a = doubao_profile(base, Some("acc-a"));
+        let b = doubao_profile(base, Some("acc-b"));
+        let new = doubao_profile(base, None);
+        // 与三个应用内授权平台同一套目录约定：data/web-login/<平台>/accounts/<账号>。
+        assert!(a.starts_with(base));
+        assert!(a.to_string_lossy().contains("web-login"));
+        assert!(a.to_string_lossy().contains("doubao-work"));
+        assert!(a.ends_with(Path::new("accounts").join("acc-a")));
+        assert_ne!(a, b, "不同豆包账号不能共用窗口数据");
+        assert_ne!(a, new, "添加账号的临时目录不能和已有账号共用");
+        assert!(new.to_string_lossy().ends_with("new"));
     }
 }

@@ -72,7 +72,7 @@ fn progress(app: &AppHandle, vendor: Vendor, phase: &'static str, message: &str)
 ///
 /// 一个平台一个目录：留住登录态的同时，清掉某个平台的换号不会把别的平台踢下线
 /// （`clear_all_browsing_data` 清的是整个数据目录，共享目录会一锅端）。
-fn profile_dir_under(data_dir: &Path, vendor: Vendor) -> PathBuf {
+pub(crate) fn profile_dir_under(data_dir: &Path, vendor: Vendor) -> PathBuf {
     data_dir.join("web-login").join(vendor.id())
 }
 

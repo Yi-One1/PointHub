@@ -6,8 +6,9 @@
 //! | 平台 | 流程 |
 //! |---|---|
 //! | WorkBuddy | 官方插件授权：`auth/state` 换链接 → 轮询 `auth/token` |
-//! | Qoder CN | 已改走应用内窗口：设备码确认与网页会话一起拿 |
-//! | 华为云码道 | PKCE + DPoP + 本地回调：127.0.0.1 收回调 → 用 code 换 IAM 临时凭据 |
+//!
+//! Trae / Qoder / 华为云码道都已改走应用内授权窗口（`auth_window`）：同一次登录
+//! 连官方明细要的网页会话一起拿；系统浏览器路径整段删除，**不保留降级**。
 //!
 //! 不去读浏览器里存的令牌：网页版的登录态是 **HttpOnly 的 session cookie**，
 //! `localStorage` 里只有埋点数据；而 cookie 是短命会话，拷出来用不了几次就失效。
@@ -17,7 +18,6 @@
 //! 只是打开授权页的位置从系统浏览器换成了应用内窗口。
 
 use ph_core::Vendor;
-use ph_providers::codearts::{HuaweiCodeArtsProvider, AUTH_REDIRECT_PATH};
 use ph_providers::workbuddy::{AuthPoll, WorkBuddyProvider};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -61,14 +61,17 @@ fn open_in_browser(url: &str) -> Result<(), String> {
 pub fn start(app: AppHandle, vendor: Vendor) -> Result<(), String> {
     match vendor {
         Vendor::WorkBuddy => start_workbuddy(app),
-        Vendor::HuaweiCodeArts => start_codearts(app),
-        // Trae / Qoder 已改走应用内授权窗口（`auth_window`）：同一次登录连网页会话一起拿。
-        // 留这两条分支只是为了让报错话说清楚，不提供退回系统浏览器的路。
+        // Trae / Qoder / 华为云码道已改走应用内授权窗口（`auth_window`）：
+        // 同一次登录连网页会话一起拿。留这几条分支只是为了让报错话说清楚，
+        // 不提供退回系统浏览器的路。
         Vendor::TraeCn => Err(
             "Trae 请用应用内登录窗口：浏览器授权拿不到官方明细需要的网页会话".into(),
         ),
         Vendor::QoderCn => Err(
             "Qoder 请用应用内登录窗口：浏览器授权拿不到官方明细需要的网页会话".into(),
+        ),
+        Vendor::HuaweiCodeArts => Err(
+            "华为云码道请用应用内登录窗口：浏览器授权拿不到官方明细需要的网页会话".into(),
         ),
         // 豆包工作没有官方 OAuth 授权页：只能网页登录或读本机客户端会话。
         Vendor::DoubaoWork => Err(
@@ -242,153 +245,7 @@ pub(crate) async fn wait_trae_callback(
     }
 }
 
-// ---------------------------------------------------------------- 华为云码道
-
-fn start_codearts(app: AppHandle) -> Result<(), String> {
-    tauri::async_runtime::spawn(async move {
-        let listener = match TcpListener::bind(("127.0.0.1", 0)).await {
-            Ok(l) => l,
-            Err(e) => {
-                crate::login::logln(&app, &format!("无法监听本地回调端口：{e}"));
-                return;
-            }
-        };
-        let port = match listener.local_addr() {
-            Ok(addr) => addr.port(),
-            Err(e) => {
-                crate::login::logln(&app, &format!("读取回调端口失败：{e}"));
-                return;
-            }
-        };
-        let session = match HuaweiCodeArtsProvider::begin_auth(port) {
-            Ok(s) => s,
-            Err(e) => {
-                crate::login::logln(&app, &format!("发起华为云码道授权失败：{}", e.user_message()));
-                return;
-            }
-        };
-
-        crate::login::logln(
-            &app,
-            &format!("华为云码道授权链接已就绪：{}", session.auth_url),
-        );
-        if let Err(e) = open_in_browser(&session.auth_url) {
-            crate::login::logln(&app, &e);
-        }
-        announce(&app, &session.auth_url);
-        crate::login::logln(&app, "已在你平时的浏览器里打开华为云码道授权页，等待确认");
-
-        let callback = match wait_codearts_callback(listener, DEADLINE).await {
-            Ok(v) => v,
-            Err(e) => {
-                crate::login::logln(&app, &e);
-                let _ = tauri::Emitter::emit(&app, "ph://login", "华为云码道授权超时，请重新发起");
-                return;
-            }
-        };
-        if let Some(err) = callback.error {
-            crate::login::logln(&app, &format!("华为云码道授权被拒绝：{err}"));
-            let _ = tauri::Emitter::emit(
-                &app,
-                "ph://login",
-                format!("华为云码道授权失败：{err}"),
-            );
-            return;
-        }
-        let Some(code) = callback.code else {
-            crate::login::logln(&app, "华为云码道回调里没有授权码");
-            let _ = tauri::Emitter::emit(&app, "ph://login", "华为云码道授权失败：回调缺少授权码");
-            return;
-        };
-
-        let provider = HuaweiCodeArtsProvider::new();
-        match provider.exchange_code(&session, &code).await {
-            Ok(cred) => {
-                crate::login::logln(&app, "华为云码道授权完成，拿到凭据，开始导入");
-                let _ = crate::commands::import_credential(&app, Vendor::HuaweiCodeArts, cred)
-                    .await;
-            }
-            Err(e) => {
-                crate::login::logln(
-                    &app,
-                    &format!("华为云码道换取凭据失败：{}", e.user_message()),
-                );
-                let _ = tauri::Emitter::emit(
-                    &app,
-                    "ph://login",
-                    format!("华为云码道授权失败：{}", e.user_message()),
-                );
-            }
-        }
-    });
-
-    Ok(())
-}
-
-struct CodeArtsCallback {
-    code: Option<String>,
-    error: Option<String>,
-}
-
-/// 等华为云码道的本地回调（`/oauth/callback?code=...`）。
-async fn wait_codearts_callback(
-    listener: TcpListener,
-    limit: Duration,
-) -> Result<CodeArtsCallback, String> {
-    let deadline = tokio::time::Instant::now() + limit;
-    loop {
-        let accept = tokio::time::timeout_at(deadline, listener.accept()).await;
-        let (mut stream, _) = match accept {
-            Ok(Ok(pair)) => pair,
-            Ok(Err(e)) => return Err(format!("接收授权回调失败：{e}")),
-            Err(_) => return Err("等待华为云码道授权回调超时（10 分钟），请重新发起".into()),
-        };
-        let mut buf = [0u8; 8192];
-        let read = match tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf)).await
-        {
-            Ok(Ok(n)) => n,
-            _ => continue,
-        };
-        let request = String::from_utf8_lossy(&buf[..read]).to_string();
-        let Some(target) = request
-            .lines()
-            .next()
-            .and_then(|line| line.split_whitespace().nth(1))
-        else {
-            continue;
-        };
-        let (path, query) = target.split_once('?').unwrap_or((target, ""));
-        if path != AUTH_REDIRECT_PATH {
-            respond(&mut stream, "PointHub 已收到请求").await;
-            continue;
-        }
-
-        let params = ph_providers::oauth::parse_query(query);
-        let get = |key: &str| {
-            params
-                .iter()
-                .find(|(k, _)| k == key)
-                .map(|(_, v)| v.clone())
-                .filter(|v| !v.is_empty())
-        };
-        let error = get("error").map(|code| {
-            let msg = get("error_description").unwrap_or_default();
-            if msg.is_empty() {
-                code
-            } else {
-                format!("{code}：{msg}")
-            }
-        });
-
-        respond(&mut stream, "华为云码道授权完成，可以关闭此页面。").await;
-        return Ok(CodeArtsCallback {
-            code: get("code"),
-            error,
-        });
-    }
-}
-
-async fn respond(stream: &mut tokio::net::TcpStream, body: &str) {
+pub(crate) async fn respond(stream: &mut tokio::net::TcpStream, body: &str) {
     let response = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         body.as_bytes().len(),

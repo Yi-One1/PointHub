@@ -15,13 +15,16 @@ export type LoginHost = "system-browser" | "in-app-auth" | "in-app-web";
 export function loginName(vendor: string): string {
   if (vendor === "trae-cn") return "Trae";
   if (vendor === "qoder-cn") return "Qoder";
+  if (vendor === "huawei-codedao") return "华为云码道";
   return "";
 }
 
 export function loginHost(vendor: string): LoginHost {
   // 豆包工作没有 OAuth 授权页：登录网页、拿网页会话，签到仍要客户端点。
   if (vendor === "doubao-work") return "in-app-web";
-  // Trae / Qoder 的应用内授权：窗口里完成授权，令牌与网页会话一起落库。
-  if (vendor === "trae-cn" || vendor === "qoder-cn") return "in-app-auth";
+  // Trae / Qoder / 华为云码道的应用内授权：窗口里完成授权，令牌与网页会话一起落库。
+  if (vendor === "trae-cn" || vendor === "qoder-cn" || vendor === "huawei-codedao") {
+    return "in-app-auth";
+  }
   return "system-browser";
 }

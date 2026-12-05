@@ -136,17 +136,18 @@ test("导入入口的文案对五个平台一致：网页登录 + 登录并添�
 // ---------------------------------------------------------------- 一次登录（G1）
 
 test("登录窗口位置按事实判定，不按平台写分支", () => {
-  // Trae / Qoder：官方授权，窗口开在应用内，一次登录连网页会话一起拿。
+  // Trae / Qoder / 华为云码道：官方授权，窗口开在应用内，一次登录连网页会话一起拿。
   assert.equal(loginHost("trae-cn"), "in-app-auth");
   assert.equal(loginHost("qoder-cn"), "in-app-auth");
-  // 步骤文案里的平台短名跟着平台走，不能再把 Trae 写死给 Qoder。
+  assert.equal(loginHost("huawei-codedao"), "in-app-auth");
+  // 步骤文案里的平台短名跟着平台走，不能再把 Trae 写死给别的平台。
   assert.equal(loginName("trae-cn"), "Trae");
   assert.equal(loginName("qoder-cn"), "Qoder");
+  assert.equal(loginName("huawei-codedao"), "华为云码道");
   // 豆包工作：没有 OAuth，只是应用内登录网页拿会话。
   assert.equal(loginHost("doubao-work"), "in-app-web");
   // 其余平台仍在系统浏览器里授权。
   assert.equal(loginHost("workbuddy"), "system-browser");
-  assert.equal(loginHost("huawei-codedao"), "system-browser");
 });
 
 test("界面只认窗口位置，不再按平台名分叉", () => {
@@ -178,21 +179,24 @@ test("应用内授权的步骤说明只说事实，不承诺额外效果", () =>
   assert.doesNotMatch(APP, /重登一般不用再输密码/);
 });
 
-test("Trae / Qoder 不退回系统浏览器：窗口起不来就报错", () => {
+test("Trae / Qoder / 华为不退回系统浏览器：窗口起不来就报错", () => {
   // 退回浏览器等于又变成「导入一次、明细再登一次」，用户明确不要这条降级路。
   assert.match(
     COMMANDS,
-    /if matches!\(v, Vendor::TraeCn \| Vendor::QoderCn\) \{\s*return crate::auth_window::start\(app, v\);/,
-    "Trae / Qoder 必须直接走应用内窗口",
+    /Vendor::TraeCn\s*\|\s*Vendor::QoderCn\s*\|\s*Vendor::HuaweiCodeArts/,
+    "三个平台都必须直接走应用内窗口",
   );
+  assert.match(COMMANDS, /return crate::auth_window::start\(app, v\);/);
   const BROWSER_LOGIN = readFileSync(
     path.join(UI_DIR, "..", "src-tauri", "src", "browser_login.rs"),
     "utf8",
   );
   assert.doesNotMatch(BROWSER_LOGIN, /fn start_trae/, "系统浏览器的 Trae 流程应已移除");
   assert.doesNotMatch(BROWSER_LOGIN, /fn start_qoder/, "系统浏览器的 Qoder 流程应已移除");
+  assert.doesNotMatch(BROWSER_LOGIN, /fn start_codearts/, "系统浏览器的华为流程应已移除");
   assert.match(BROWSER_LOGIN, /Vendor::TraeCn => Err\(/);
   assert.match(BROWSER_LOGIN, /Vendor::QoderCn => Err\(/);
+  assert.match(BROWSER_LOGIN, /Vendor::HuaweiCodeArts => Err\(/);
 });
 
 test("应用内授权窗口一次登录同时落令牌与网页会话", () => {
@@ -211,5 +215,6 @@ test("应用内授权窗口一次登录同时落令牌与网页会话", () => {
   // 窗口标题只写平台名，不再挂「一次登录，账号与明细一起就位」这类宣传语。
   assert.match(AUTH_WINDOW, /\.title\("登录 Trae"\)/);
   assert.match(AUTH_WINDOW, /\.title\("登录 Qoder"\)/);
+  assert.match(AUTH_WINDOW, /\.title\("登录华为云码道"\)/);
   assert.doesNotMatch(AUTH_WINDOW, /一次登录，账号与明细一起就位/);
 });

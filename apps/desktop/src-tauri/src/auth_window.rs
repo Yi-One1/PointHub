@@ -11,7 +11,7 @@
 //! 3. 换令牌 -> 立刻落库建账号；
 //! 4. **同一个窗口**已经在登录态里了，顺手把 Cookie 取回来存进同一份凭据。
 //!
-//! 已接入：Trae（本地回调）、Qoder（设备码轮询）；华为见 G3。
+//! 已接入：Trae（本地回调）、Qoder（设备码轮询）、华为云码道（PKCE + DPoP）。
 //!
 //! 两个刻意的设计：
 //!
@@ -28,6 +28,7 @@ use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
+use tokio::io::AsyncReadExt;
 use tokio::net::TcpListener;
 
 /// 窗口 id：同一时间只允许一个授权窗口，避免两个流程抢同一个 Cookie 容器。
@@ -38,6 +39,8 @@ const POLL_EVERY: Duration = Duration::from_millis(1500);
 const AUTH_DEADLINE: Duration = Duration::from_secs(300);
 /// Qoder 设备码授权上限：与设备码有效期保持一致（10 分钟）。
 const QODER_AUTH_DEADLINE: Duration = Duration::from_secs(600);
+/// 华为云码道授权上限：与 `AuthSession::is_expired` 的会话有效期一致（10 分钟）。
+const HUAWEI_AUTH_DEADLINE: Duration = Duration::from_secs(600);
 /// Cookie 阶段上限：登录态已经在窗口里了，正常几秒内就能读到；
 /// 留 90 秒是给「明细页要跳几次才肯把会话落地」这种情况的余量。
 const COOKIE_DEADLINE: Duration = Duration::from_secs(90);
@@ -83,6 +86,12 @@ fn cookie_landing(vendor: Vendor) -> Option<(&'static str, &'static str)> {
         // Qoder 的授权页与明细页同域（qoder.com.cn），授权完成后跳一次账号用量页
         // 让会话落地，再连 Cookie 与 CSRF 一起取回。
         Vendor::QoderCn => Some(("https://qoder.com.cn/account/usage", "qoder.com.cn")),
+        // 华为的授权页在门户（codearts.huaweicloud.com/portal/authorize），登录后
+        // 回调到 127.0.0.1；再回到「设置 → 用量」把 huaweicloud.com 下的会话坐实。
+        Vendor::HuaweiCodeArts => Some((
+            "https://codearts.huaweicloud.com/portal/settings/personal-usage?locale=zh-cn",
+            "huaweicloud.com",
+        )),
         _ => None,
     }
 }
@@ -123,7 +132,7 @@ pub fn start(app: AppHandle, vendor: Vendor) -> Result<(), String> {
     match vendor {
         Vendor::TraeCn => start_trae(app),
         Vendor::QoderCn => start_qoder(app),
-        // 华为按同一骨架在 G3 接入。
+        Vendor::HuaweiCodeArts => start_huawei(app),
         _ => Err(format!("{} 的应用内授权还在接入中", vendor.display())),
     }
 }
@@ -439,6 +448,269 @@ fn start_qoder(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+// ---------------------------------------------------------------- 华为云码道
+
+/// 华为云码道的 PKCE + DPoP 授权：同一个窗口里登录，回调拿到授权码后换 IAM 凭据，
+/// 再跳门户明细页把网页会话坐实（官方明细只认门户 Cookie）。
+fn start_huawei(app: AppHandle) -> Result<(), String> {
+    use ph_providers::codearts::HuaweiCodeArtsProvider;
+    use tauri::{WebviewUrl, WebviewWindowBuilder};
+
+    let data_dir = app.state::<SharedState>().data_dir.clone();
+    let profile = profile_dir_under(&data_dir, Vendor::HuaweiCodeArts);
+
+    if let Some(old) = app.get_webview_window(WINDOW) {
+        let _ = old.close();
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    if let Err(e) = std::fs::create_dir_all(&profile) {
+        return Err(format!("无法准备登录数据目录：{e}"));
+    }
+
+    // 先申请回调端口：授权链接里要带这个端口，窗口打开后就没法改了。
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0))
+        .map_err(|e| format!("无法监听本地回调端口：{e}"))?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|e| format!("回调端口无法设为非阻塞：{e}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("读取回调端口失败：{e}"))?
+        .port();
+
+    let session = HuaweiCodeArtsProvider::begin_auth(port)
+        .map_err(|e| format!("发起华为云码道授权失败：{}", e.user_message()))?;
+
+    let url: tauri::Url = session
+        .auth_url
+        .parse()
+        .map_err(|e| format!("授权地址不合法：{e}"))?;
+    let window = WebviewWindowBuilder::new(&app, WINDOW, WebviewUrl::External(url))
+        .title("登录华为云码道")
+        .inner_size(1120.0, 780.0)
+        .min_inner_size(860.0, 600.0)
+        .center()
+        // 登录态要留住：同一个平台下次重登往往一点就过。
+        .data_directory(profile)
+        .build()
+        .map_err(|e| format!("登录窗口打开失败：{e}"))?;
+
+    crate::login::logln(&app, "已打开华为云码道应用内授权窗口（登录态会保留）");
+    progress(&app, Vendor::HuaweiCodeArts, "authorizing", "请在窗口里登录并确认授权");
+
+    tauri::async_runtime::spawn(async move {
+        // 就是上面那个监听器：交给 tokio 接管，端口始终在手里。
+        let listener = match TcpListener::from_std(listener) {
+            Ok(l) => l,
+            Err(e) => {
+                crate::login::logln(&app, &format!("接管回调端口失败：{e}"));
+                finish(
+                    &app,
+                    Vendor::HuaweiCodeArts,
+                    "partial",
+                    "授权窗口已打开，但本地回调失败，请重试",
+                );
+                let _ = window.close();
+                return;
+            }
+        };
+
+        let callback = match wait_codearts_callback(&app, listener, HUAWEI_AUTH_DEADLINE).await {
+            Ok(v) => v,
+            Err(e) => {
+                crate::login::logln(&app, &e);
+                // 用户主动关窗与超时要分开说，否则会让人以为「等一等就能好」。
+                let message = if app.get_webview_window(WINDOW).is_none() {
+                    "已取消登录，账号未导入"
+                } else {
+                    "授权超时，账号未导入"
+                };
+                finish(&app, Vendor::HuaweiCodeArts, "partial", message);
+                let _ = window.close();
+                return;
+            }
+        };
+        if let Some(err) = callback.error {
+            crate::login::logln(&app, &format!("华为云码道授权被拒绝：{err}"));
+            finish(
+                &app,
+                Vendor::HuaweiCodeArts,
+                "partial",
+                &format!("授权被拒绝：{err}"),
+            );
+            let _ = window.close();
+            return;
+        }
+        let Some(code) = callback.code else {
+            crate::login::logln(&app, "华为云码道回调里没有授权码");
+            finish(&app, Vendor::HuaweiCodeArts, "partial", "授权失败：回调缺少授权码");
+            let _ = window.close();
+            return;
+        };
+
+        let provider = HuaweiCodeArtsProvider::new();
+        let cred = match provider.exchange_code(&session, &code).await {
+            Ok(c) => c,
+            Err(e) => {
+                crate::login::logln(
+                    &app,
+                    &format!("华为云码道换取凭据失败：{}", e.user_message()),
+                );
+                finish(
+                    &app,
+                    Vendor::HuaweiCodeArts,
+                    "partial",
+                    &format!("换取凭据失败：{}", e.user_message()),
+                );
+                let _ = window.close();
+                return;
+            }
+        };
+
+        // 令牌先落库：即便后面 Cookie 没拿到，账号也能用来签到、看余额。
+        let account_id =
+            match crate::commands::import_credential(&app, Vendor::HuaweiCodeArts, cred).await {
+                Ok(id) => id,
+                Err(e) => {
+                    crate::login::logln(&app, &format!("华为云码道导入账号失败：{e}"));
+                    finish(
+                        &app,
+                        Vendor::HuaweiCodeArts,
+                        "partial",
+                        &format!("导入账号失败：{e}"),
+                    );
+                    let _ = window.close();
+                    return;
+                }
+            };
+
+        progress(
+            &app,
+            Vendor::HuaweiCodeArts,
+            "cookie",
+            "账号已就位，正在读取官方明细…",
+        );
+
+        // 同窗口打开门户明细页：把 huaweicloud.com 下的会话坐实，再取 Cookie。
+        let landing = cookie_landing(Vendor::HuaweiCodeArts)
+            .map(|(u, _)| u)
+            .unwrap_or_default();
+        if let Ok(u) = landing.parse() {
+            let _ = window.navigate(u);
+        }
+
+        match collect_cookie(&app, &window, Vendor::HuaweiCodeArts, &account_id, landing).await {
+            Ok((name, _uid)) => {
+                crate::login::logln(&app, "已同时保存华为云码道网页登录态");
+                let tail = name.map(|n| format!("（网页账号「{n}」）")).unwrap_or_default();
+                finish(
+                    &app,
+                    Vendor::HuaweiCodeArts,
+                    "done",
+                    &format!("登录完成：账号与官方明细都已就位{tail}"),
+                );
+                let _ = app.emit(
+                    "ph://web-login",
+                    serde_json::json!({
+                        "accountId": account_id,
+                        "ok": true,
+                        "message": "网页登录成功，官方明细已可用",
+                    }),
+                );
+            }
+            Err(e) => {
+                // Cookie 失败不算导入失败：令牌已落库，账号仍能签到、看余额。
+                crate::login::logln(&app, &format!("华为云码道网页会话没取到：{e}"));
+                finish(
+                    &app,
+                    Vendor::HuaweiCodeArts,
+                    "partial",
+                    "账号已导入，但官方明细的网页登录态没取到；再点一次登录即可补上",
+                );
+            }
+        }
+        let _ = app.emit("ph://changed", ());
+        let _ = window.close();
+    });
+
+    Ok(())
+}
+
+struct CodeArtsCallback {
+    code: Option<String>,
+    error: Option<String>,
+}
+
+/// 等华为云码道的本地回调（`/oauth/callback?code=...`）。
+///
+/// 每 500 毫秒看一次窗口是否被关掉，避免关窗后还要空等到 10 分钟上限。
+async fn wait_codearts_callback(
+    app: &AppHandle,
+    listener: TcpListener,
+    limit: Duration,
+) -> Result<CodeArtsCallback, String> {
+    use ph_providers::codearts::AUTH_REDIRECT_PATH;
+
+    let deadline = tokio::time::Instant::now() + limit;
+    loop {
+        if app.get_webview_window(WINDOW).is_none() {
+            return Err("登录窗口已关闭，账号未导入".into());
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return Err("等待华为云码道授权回调超时（10 分钟），请重新发起".into());
+        }
+        let wait = (deadline - now).min(Duration::from_millis(500));
+        let accept = tokio::time::timeout(wait, listener.accept()).await;
+        let (mut stream, _) = match accept {
+            Ok(Ok(pair)) => pair,
+            Ok(Err(e)) => return Err(format!("接收授权回调失败：{e}")),
+            Err(_) => continue,
+        };
+        let mut buf = [0u8; 8192];
+        let read = match tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf)).await {
+            Ok(Ok(n)) => n,
+            _ => continue,
+        };
+        let request = String::from_utf8_lossy(&buf[..read]).to_string();
+        let Some(target) = request
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+        else {
+            continue;
+        };
+        let (path, query) = target.split_once('?').unwrap_or((target, ""));
+        if path != AUTH_REDIRECT_PATH {
+            crate::browser_login::respond(&mut stream, "PointHub 已收到请求").await;
+            continue;
+        }
+
+        let params = ph_providers::oauth::parse_query(query);
+        let get = |key: &str| {
+            params
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.clone())
+                .filter(|v| !v.is_empty())
+        };
+        let error = get("error").map(|code| {
+            let msg = get("error_description").unwrap_or_default();
+            if msg.is_empty() {
+                code
+            } else {
+                format!("{code}：{msg}")
+            }
+        });
+
+        crate::browser_login::respond(&mut stream, "华为云码道授权完成，正在返回…").await;
+        return Ok(CodeArtsCallback {
+            code: get("code"),
+            error,
+        });
+    }
+}
+
 /// 从窗口 Cookie 里取出该平台的会话头。
 ///
 /// 域名片段直接复用 `cookie_landing`，保证「落地页域名」与「读 Cookie 的域名」
@@ -491,23 +763,42 @@ async fn collect_cookie(
         let mut csrf = None;
         let mut probe_ok = false;
         if let Some(cookie) = header.as_deref() {
-            // Qoder 的网页接口还要求 CSRF；没有它 Cookie 会被网关直接拒绝。
-            if vendor == Vendor::QoderCn {
-                csrf = ph_providers::qoder::web_csrf(cookie).await.ok();
-            }
-            if vendor != Vendor::QoderCn || csrf.is_some() {
-                let candidate = Credential {
-                    cookie: Some(cookie.to_string()),
-                    web_csrf: csrf.clone(),
-                    ..Default::default()
-                };
-                probe_ok = !matches!(
-                    provider_for(vendor)
-                        .usage_page(&probe, &candidate, from, today, 1, 10)
-                        .await,
-                    Err(ph_core::Error::Auth(_))
-                );
-            }
+            probe_ok = match vendor {
+                // Qoder 的网页接口还要求 CSRF；没有它 Cookie 会被网关直接拒绝。
+                Vendor::QoderCn => {
+                    csrf = ph_providers::qoder::web_csrf(cookie).await.ok();
+                    match csrf.as_deref() {
+                        Some(token) => {
+                            let candidate = Credential {
+                                cookie: Some(cookie.to_string()),
+                                web_csrf: Some(token.to_string()),
+                                ..Default::default()
+                            };
+                            !matches!(
+                                provider_for(vendor)
+                                    .usage_page(&probe, &candidate, from, today, 1, 10)
+                                    .await,
+                                Err(ph_core::Error::Auth(_))
+                            )
+                        }
+                        None => false,
+                    }
+                }
+                // 华为门户未登录时返回跳转页；有内容才算登录成功（与网页登录同一口径）。
+                Vendor::HuaweiCodeArts => ph_providers::codearts::web_session_ok(cookie).await,
+                _ => {
+                    let candidate = Credential {
+                        cookie: Some(cookie.to_string()),
+                        ..Default::default()
+                    };
+                    !matches!(
+                        provider_for(vendor)
+                            .usage_page(&probe, &candidate, from, today, 1, 10)
+                            .await,
+                        Err(ph_core::Error::Auth(_))
+                    )
+                }
+            };
         }
 
         match verdict(header.is_some(), probe_ok, expired) {
@@ -524,13 +815,23 @@ async fn collect_cookie(
                             _ => (None, None),
                         }
                     }
+                    Vendor::HuaweiCodeArts => {
+                        match ph_providers::codearts::web_user_info(&cookie).await {
+                            Ok(Some(u)) => (u.name, u.uid),
+                            _ => (None, None),
+                        }
+                    }
                     _ => (None, None),
                 };
                 let state = app.state::<SharedState>();
                 let mut engine = state.engine.lock().await;
-                engine
+                let matched = engine
                     .set_web_cookie(account_id, cookie, name.clone(), uid.clone(), csrf)
                     .map_err(|e| e.user_message())?;
+                // 身份校验由引擎按平台唯一 id 完成；不一致不阻塞保存，但要留痕。
+                if matched == Some(false) {
+                    crate::login::logln(app, "网页账号与导入账号不一致，请确认是否登错号");
+                }
                 return Ok((name, uid));
             }
             Verdict::GiveUp => {
@@ -576,12 +877,16 @@ mod tests {
         let base = Path::new("D:\\data");
         let trae = profile_dir_under(base, Vendor::TraeCn);
         let qoder = profile_dir_under(base, Vendor::QoderCn);
+        let huawei = profile_dir_under(base, Vendor::HuaweiCodeArts);
         let doubao = profile_dir_under(base, Vendor::DoubaoWork);
         assert_ne!(trae, qoder, "不同平台不能共用网页数据目录");
+        assert_ne!(trae, huawei, "不同平台不能共用网页数据目录");
+        assert_ne!(qoder, huawei, "不同平台不能共用网页数据目录");
         assert_ne!(trae, doubao, "不同平台不能共用网页数据目录");
         assert!(trae.starts_with(base));
         assert!(trae.to_string_lossy().ends_with("trae-cn"));
         assert!(qoder.to_string_lossy().ends_with("qoder-cn"));
+        assert!(huawei.to_string_lossy().ends_with("huawei-codedao"));
     }
 
     #[test]
@@ -590,15 +895,15 @@ mod tests {
         for (vendor, expected) in [
             (Vendor::TraeCn, "trae.cn"),
             (Vendor::QoderCn, "qoder.com.cn"),
+            (Vendor::HuaweiCodeArts, "huaweicloud.com"),
         ] {
             let (url, marker) = cookie_landing(vendor).expect("已接入的平台必须有落地页");
             assert_eq!(marker, expected);
             assert!(url.starts_with("https://"), "{url}");
             assert!(url.contains(marker), "落地页 {url} 不含域名片段 {marker}");
         }
-        // 豆包没有 OAuth 授权页；华为的应用内授权在 G3 接入。
+        // 豆包没有 OAuth 授权页，走的是应用内网页登录（`web_login`），没有落地页。
         assert!(cookie_landing(Vendor::DoubaoWork).is_none());
-        assert!(cookie_landing(Vendor::HuaweiCodeArts).is_none());
     }
 
     #[test]
@@ -609,6 +914,35 @@ mod tests {
         assert!(
             !src.contains("fn start_qoder("),
             "系统浏览器授权路径不能留后门"
+        );
+    }
+
+    #[test]
+    fn huawei_is_not_sent_back_to_the_system_browser() {
+        // 与 Trae / Qoder 同一口径：旧系统浏览器授权整段删除，只留一句明确的报错。
+        let src = include_str!("browser_login.rs");
+        assert!(src.contains("华为云码道请用应用内登录窗口"));
+        assert!(
+            !src.contains("fn start_codearts("),
+            "系统浏览器授权路径不能留后门"
+        );
+        assert!(
+            !src.contains("fn wait_codearts_callback("),
+            "回调解析只留在应用内授权窗口里"
+        );
+    }
+
+    #[test]
+    fn huawei_landing_and_cookie_use_the_same_domain() {
+        // 授权在门户、回调在 127.0.0.1，会话却落在 huaweicloud.com；
+        // 落地页与取 Cookie 的域名片段必须是同一个，否则永远读不到。
+        let (url, marker) = cookie_landing(Vendor::HuaweiCodeArts).unwrap();
+        assert_eq!(marker, "huaweicloud.com");
+        assert!(url.contains("/portal/settings/personal-usage"), "{url}");
+        let src = include_str!("auth_window.rs");
+        assert!(
+            src.contains("Vendor::HuaweiCodeArts => ph_providers::codearts::web_session_ok"),
+            "华为的 Cookie 判决必须和网页登录同一口径"
         );
     }
 

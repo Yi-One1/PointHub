@@ -1,11 +1,11 @@
 # 项目进展交接（progress）
 
 > 给新对话看的**当前快照**：只写结论与可验证事实，过程细节见 `CHANGELOG.md`、
-> `docs/SPEC.md`、`DECISIONS.md`。最后更新：2026-12-05（G2 验收后），当前版本 **v0.25.0**
+> `docs/SPEC.md`、`DECISIONS.md`。最后更新：2026-12-05（G3 验收后），当前版本 **v0.25.0**
 >（进行中的「一次登录改造」尚未发版，见下）。
 > 测试基线（报数必须带命令，判据是「0 failed」）：
 > `cargo test --workspace` **289**（另 2 条 perf 探针 `#[ignore]`）/
-> `apps/desktop/src-tauri` **45** / `apps/desktop/ui` `npm test` **264**；
+> `apps/desktop/src-tauri` **48** / `apps/desktop/ui` `npm test` **264**；
 > `tsc --noEmit`、`vite build` 通过。
 
 仓库：<https://github.com/Yi-One1/PointHub>（`main`）
@@ -15,7 +15,7 @@
 
 - 0.25.0 已收尾并发布（豆包官方明细、通知噪音修复、图标统一 256、导入文案统一）。
 - **正在做**：用户需求「导入账号时一次登录，连网页会话一起拿」。分 4 组（G1 Trae →
-  G2 Qoder → G3 华为 → G4 收口）。**G1、G2 均已验收通过**，下一步 G3（华为）。
+  G2 Qoder → G3 华为 → G4 收口）。**G1、G2、G3 均已验收通过**，下一步 G4（收口）。
 - 本轮新增提交都只在本地，尚未推送；推送走 SSH（显式 SSH 地址推送不会更新
   `origin/main` 跟踪引用，数「领先几个提交」以 GitHub 实际状态为准）。
 - `Cargo.lock` 版本已跟上 0.25.0；`AGENTS.md`（本机规则）已加入 `.gitignore`。
@@ -63,6 +63,22 @@
 - 文档漂移一并修正（`4fe0972`）：README 不再用旧称「浏览器授权」，
   SPEC 的 vendor 列表补 `doubao-work`。
 - 测试：桌面端 45→46、前端 264（数量不变，断言更新）；`npm run build` 通过。
+
+### 一次登录改造 G3/4（2026-12-05，已验收）
+
+- **华为云码道 PKCE + DPoP 授权搬进应用内窗口**（`7eeb05c`）：
+  - 窗口打开门户授权页，本地 `127.0.0.1` 回调收 `code`，换 IAM 临时凭据并先落库；
+  - 同窗口跳「设置 → 用量」（`portal/settings/personal-usage`），读取并校验
+    `huaweicloud.com` 下的网页会话，官方使用/获取明细导入后即可用。
+- **Cookie 判决与网页登录同一口径**：华为用 `codearts::web_session_ok` 探活；
+  网页账号与导入账号仍按平台唯一 id 比对，不一致只留日志、不阻塞保存。
+- **删除旧路径**：系统浏览器的华为授权整段从 `browser_login.rs` 移除；
+  导入入口与 `--login huawei-codedao` 同步改走应用内窗口，**不降级**。
+- **界面**：`loginEntry.ts` 里华为归入 `in-app-auth`，`loginName` 显示「华为云码道」，
+  步骤文案自动变成「在窗口里登录 华为云码道」。
+- **关窗即停**：等待回调时每 500ms 检查窗口；用户关窗立即提示「已取消登录，账号未导入」，
+  不空等到 10 分钟上限。
+- 测试：桌面端 46→48、前端 264（断言更新）；workspace 289 与 `npm run build` 均通过。
 
 ### 0.25.0（2026-12-05，MINOR）
 
@@ -169,10 +185,10 @@
 
 - [x] **G1 Trae**：已验收通过（2026-12-05）。
 - [x] **G2 Qoder**：已验收通过（2026-12-05，含 2 轮验收修正）。
-- [ ] **G3 华为云码道**：PKCE+DPoP 窗口化 + 授权后自动跳门户拿 Cookie（最难，两域名二次跳转）。
-  下一步就是这一组；按用户已确认的「可以开始下一步」推进。
+- [x] **G3 华为云码道**：已验收通过（2026-12-05，`7eeb05c`）。
+  PKCE+DPoP 窗口化，授权后自动跳门户读取网页会话；旧系统浏览器路径已删除。
 - [ ] **G4 收口**：导入面板「一次登录」文案、明细页去重登按钮改跳转指引、
-  README/CHANGELOG/SPEC/DECISIONS 更新、SemVer 版本判定。
+  README/CHANGELOG/SPEC/DECISIONS 更新、SemVer 版本判定。**下一步就是这一组**。
 
 **既有欠账**
 
@@ -193,7 +209,7 @@
 - [ ] **托盘单击 / 开机静默的实机验证**：只做了单测与接线断言，真实点击托盘、
   真实重启后的开机自启仍需手动验一次。
 - [ ] **`docs/SPEC.md` 数据模型缺 `doubao-work`**：vendor 列表只列了四个，文档漂移（小）。
-- [ ] **本地 6 个提交未推送**：下次推送用 SSH（见「推送」一节）。
+- [ ] **G1–G3 的本地提交未推送**：下次推送用 SSH（见「推送」一节），全部收口后统一推。
 - [ ] **Windows 静默自替换**：需接 Tauri updater 签名链，暂不做（D08）；仍由安装向导确认。
 - [ ] **`snapshot_all` 仍在锁内**：手动刷新（`commands.rs`）与手机代刷（`lan.rs`）仍在持有
   引擎锁时 `await` 全量网络采样；启动路径已不持锁（D47）。仍感卡顿时再拆。
@@ -223,7 +239,7 @@
 | 版本同步 | `powershell -File scripts\sync-version.ps1` |
 | 前端测试 | `cd apps\desktop\ui; npm test`（264 项） |
 | Rust 测试 | `cargo test --workspace`（289 项，另 2 条 perf 探针需 `--ignored`） |
-| 桌面端测试 | `cd apps\desktop\src-tauri; cargo test`（45 项） |
+| 桌面端测试 | `cd apps\desktop\src-tauri; cargo test`（48 项） |
 | 前端构建 | `cd apps\desktop\ui; npm run build` |
 | 发布自检 | `powershell -File scripts\verify-release.ps1`（加 `-Remote` 比对 Release 资产哈希） |
 | CI | `.github/workflows/test.yml`：`Rust workspace` + `前端测试与构建`，推送 `main` 即跑 |
@@ -248,8 +264,8 @@
 
 ## 六、接手时的第一件事
 
-1. **先看「当前状态」与「未完成的待办」开头**：一次登录改造 G1、G2 已验收，
-   正在做 G3（华为云码道）；仍按组推进，每组做完测试、提交并等用户回「没问题」。
+1. **先看「当前状态」与「未完成的待办」开头**：一次登录改造 G1、G2、G3 已验收，
+   下一步 G4（收口）；仍按组推进，全部完成后才统一测试、升版本与推送。
 2. 没有新需求时保持现状；改代码前跑 `phctl doctor` 与 `cargo test --workspace`
    确认环境；按 SemVer 判定版本。
 3. 改完界面用 `1. 一键启动预览.bat` 看效果；数据相关缺陷要同时验预览与安装版。

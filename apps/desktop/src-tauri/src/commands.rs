@@ -2405,11 +2405,6 @@ mod schedule_text_tests {
 
 #[cfg(test)]
 mod bootstrap_tests {
-    use super::*;
-    use crate::AppState;
-    use std::sync::atomic::AtomicBool;
-    use std::sync::Arc;
-
     const SRC: &str = include_str!("commands.rs");
 
     /// 接线断言：`bootstrap` 里不能再出现「等明细跑完」的调用。

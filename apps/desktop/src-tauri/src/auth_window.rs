@@ -420,7 +420,7 @@ mod tests {
             .expect("start_trae 应该存在");
         assert!(
             !body.contains("clear_all_browsing_data"),
-            "保留登录态：只有 switch_account 时才清，不能每次都清"
+            "保留登录态：不能每次都清浏览数据，换账号交给网页自带的「切换账号」"
         );
     }
 }

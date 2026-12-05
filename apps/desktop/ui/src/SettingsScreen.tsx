@@ -26,6 +26,7 @@ import type {
   StateView,
   ThemeMode,
   UpdateCheck,
+  UpdateProgress,
 } from "./types";
 
 const SECTION_ICONS: Record<SettingsSectionId, () => ReactElement> = {
@@ -106,6 +107,13 @@ function samePath(a: string, b: string): boolean {
   return norm(a) === norm(b);
 }
 
+/** 进度文案里的字节数：1.3 MB / 480 KB。 */
+function formatBytes(n: number): string {
+  if (n >= 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  if (n >= 1024) return `${Math.round(n / 1024)} KB`;
+  return `${n} B`;
+}
+
 /**
  * 独立设置页：左侧分类、右侧分区卡片（参考 Trae / QQ 电脑端）。
  *
@@ -174,25 +182,89 @@ export default function SettingsScreen({
   // 下载/安装状态；检查结果本身在 App 层。
   const [applying, setApplying] = useState(false);
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
+  const [progress, setProgress] = useState<UpdateProgress | null>(null);
+  const [installerPath, setInstallerPath] = useState<string | null>(null);
+  const [runningInstaller, setRunningInstaller] = useState(false);
+  // 旧后端没有这个字段时按安装版处理，保持原有行为。
+  const installForm = update?.install_form ?? "installed";
+  const isSetupAsset =
+    update?.latest?.asset?.name.toLowerCase().endsWith("_setup.exe") ?? false;
 
   const applyUpdate = async () => {
     setApplying(true);
     setUpdateMsg(null);
+    setInstallerPath(null);
+    setProgress(null);
+    notify("开始下载更新…", "ok");
     try {
       const r = await api.updateApply();
       setUpdateMsg(r.detail);
-      if (r.action === "latest") onUpdateApplied();
+      if (r.action === "latest") {
+        notify("已经是最新版本", "ok");
+        onUpdateApplied();
+      } else if (r.action === "installing") {
+        notify("安装包已启动，应用即将重新打开", "ok");
+      } else if (r.action === "downloaded") {
+        // 只有安装包可以「运行」；便携版 exe 需要用户自己替换文件。
+        if (isSetupAsset) setInstallerPath(r.path);
+        notify(isSetupAsset ? "更新包已下载" : "便携版已下载", "ok");
+      } else if (r.action === "permission") {
+        notify("需要先允许安装未知应用", "warn");
+      } else {
+        notify("安装器已打开，请按提示完成安装", "ok");
+      }
       // 静默安装会结束当前进程：先保持「更新中」；万一安装器没起来，超时后再放开。
       if (r.action === "installing") {
         window.setTimeout(() => setApplying(false), 15000);
       } else {
         setApplying(false);
+        setProgress(null);
       }
     } catch (e) {
-      setUpdateMsg(String(e));
+      const msg = String(e);
+      setUpdateMsg(msg);
+      notify(`更新失败：${msg}`, "warn");
       setApplying(false);
+      setProgress(null);
     }
   };
+
+  /** 拉起已下载的安装包（安装向导由用户自己点）。 */
+  const runInstaller = async () => {
+    if (!installerPath) return;
+    setRunningInstaller(true);
+    try {
+      const path = await api.updateRunInstaller(installerPath);
+      setUpdateMsg(`安装包已启动：${path}`);
+      notify("安装包已启动，按提示完成安装", "ok");
+    } catch (e) {
+      notify(String(e), "warn");
+    } finally {
+      setRunningInstaller(false);
+    }
+  };
+
+  // 后端下载时逐块发进度；浏览器预览没有 Tauri 事件，忽略即可。
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let alive = true;
+    (async () => {
+      try {
+        const { listen } = await import("@tauri-apps/api/event");
+        const un = await listen<UpdateProgress>("ph://update-progress", (e) => {
+          if (alive) setProgress(e.payload);
+        });
+        if (alive) unlisten = un;
+        else un();
+      } catch {
+        /* 纯浏览器预览时没有 tauri 事件 */
+      }
+    })();
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, []);
 
   useEffect(() => {
     if (!isPhone) return;
@@ -1079,9 +1151,19 @@ export default function SettingsScreen({
                         : "这个版本没有本平台的安装包，请用「手动下载」"}
                     </div>
                   )}
-                  {update?.latest?.asset?.name.toLowerCase().endsWith("_setup.exe") && (
+                  {update?.latest && installForm === "installed" && isSetupAsset && (
                     <div className="row-desc">
                       安装版点「更新」后会自动下载、静默安装并重新打开，不再弹出安装向导。
+                    </div>
+                  )}
+                  {update?.latest && installForm === "preview" && (
+                    <div className="row-desc">
+                      当前是预览版，不会自动覆盖安装；下载后用「运行安装包」按提示安装。
+                    </div>
+                  )}
+                  {update?.latest && installForm === "portable" && (
+                    <div className="row-desc">
+                      当前是便携版，不会自动覆盖安装；下载后用「运行安装包」按提示安装。
                     </div>
                   )}
                   {updateMsg && <div className="row-desc">{updateMsg}</div>}
@@ -1115,6 +1197,55 @@ export default function SettingsScreen({
                   )}
                 </div>
               </div>
+
+              {(applying || progress) && (
+                <div className="row row-block">
+                  <div className="row-title">
+                    正在下载{update?.latest ? ` v${update.latest.version}` : "更新"}
+                  </div>
+                  <div className="update-progress">
+                    <div className="update-progress-track">
+                      <div
+                        className={`update-progress-fill${
+                          progress?.percent == null ? " is-indeterminate" : ""
+                        }`}
+                        style={
+                          progress?.percent == null
+                            ? undefined
+                            : { width: `${progress.percent}%` }
+                        }
+                      />
+                    </div>
+                    <div className="update-progress-meta">
+                      {progress?.percent != null
+                        ? `${progress.percent}% · ${formatBytes(progress.downloaded)}${
+                            progress.total
+                              ? ` / ${formatBytes(progress.total)}`
+                              : ""
+                          }`
+                        : "正在连接更新源…"}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {installerPath && (
+                <div className="row row-block">
+                  <div className="row-title">安装包已下载</div>
+                  <div className="row-desc mono" title={installerPath}>
+                    {installerPath}
+                  </div>
+                  <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+                    <button
+                      className="btn primary"
+                      onClick={runInstaller}
+                      disabled={runningInstaller}
+                    >
+                      {runningInstaller ? "启动中…" : "运行安装包"}
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {update?.latest && update.latest.notes.trim() !== "" && (
                 <div className="row row-block">

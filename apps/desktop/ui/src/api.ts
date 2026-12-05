@@ -121,6 +121,9 @@ export const api = {
   updateCheck: () => invoke<UpdateCheck>("update_check"),
   /** 下载并安装更新（Windows 安装版静默安装并自动重启；安卓走应用内安装器） */
   updateApply: () => invoke<UpdateApply>("update_apply"),
+  /** 运行已下载的安装包（只允许 updates 目录内的文件） */
+  updateRunInstaller: (path?: string | null) =>
+    invoke<string>("update_run_installer", { path: path ?? null }),
   /** 手动下载兜底：打开 Releases 页面 */
   updateOpenPage: () => invoke<void>("update_open_page"),
   openProjectLink: (link: "repo" | "issues") =>

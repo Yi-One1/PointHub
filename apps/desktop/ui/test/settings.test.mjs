@@ -249,6 +249,31 @@ test("安装版更新：静默安装、自动重启，不再让人点向导", ()
   assert.match(COMMANDS, /\/D=/);
 });
 
+test("预览版/便携版更新：先说明形态，再给「运行安装包」出口", () => {
+  // 后端把运行形态传给界面；预览版与便携版不再只丢一行灰色小字。
+  assert.match(TYPES, /install_form: "preview" \| "installed" \| "portable"/);
+  assert.match(SCREEN, /installForm === "preview"/);
+  assert.match(SCREEN, /当前是预览版/);
+  assert.match(SCREEN, /当前是便携版/);
+  assert.match(SCREEN, /installForm === "installed"/);
+  assert.match(SCREEN, /运行安装包/);
+  // 「运行安装包」只调专用命令，不从前端传任意程序路径给系统。
+  assert.match(API, /updateRunInstaller/);
+  assert.match(COMMANDS, /pub async fn update_run_installer/);
+  assert.match(LIB, /commands::update_run_installer/);
+});
+
+test("更新下载有进度条、百分比和开始/成功/失败提示", () => {
+  assert.match(TYPES, /interface UpdateProgress/);
+  assert.match(SCREEN, /ph:\/\/update-progress/);
+  assert.match(SCREEN, /update-progress-fill/);
+  assert.match(SCREEN, /formatBytes/);
+  assert.match(SCREEN, /开始下载更新/);
+  assert.match(SCREEN, /更新失败/);
+  assert.match(SCREEN, /安装包已下载/);
+  assert.match(CSS, /\.update-progress-fill/);
+});
+
 test("设置页去掉重复解释，只保留必要状态", () => {
   for (const text of [
     "写入当前用户启动项",

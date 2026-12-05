@@ -52,6 +52,16 @@ export interface UpdateCheck {
   /** null = 已是最新 */
   latest: ReleaseInfo | null;
   source: UpdateSource;
+  /** 当前运行形态：预览版 / 安装版 / 便携版 */
+  install_form: "preview" | "installed" | "portable";
+}
+
+/** `ph://update-progress` 事件的载荷 */
+export interface UpdateProgress {
+  version: string;
+  downloaded: number;
+  total: number | null;
+  percent: number | null;
 }
 
 export interface UpdateApply {

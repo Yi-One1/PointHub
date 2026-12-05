@@ -44,7 +44,7 @@
 ```
 Account            账号元数据（不含令牌）
 ├─ id              不可变 uuid
-├─ vendor          workbuddy | trae-cn | qoder-cn | huawei-codedao
+├─ vendor          workbuddy | trae-cn | qoder-cn | huawei-codedao | doubao-work
 ├─ label           用户起的别名
 ├─ hint            脱敏标识（前 6 后 4）
 ├─ schedule        { hour, minute, jitter_minutes }

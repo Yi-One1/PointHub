@@ -86,7 +86,8 @@ pwsh -NoProfile -File scripts/build-windows.ps1 -Installer -Replace
 
 版本号在四处出现（workspace `Cargo.toml`、桌面端 `Cargo.toml`、`tauri.conf.json`、
 `ui/package.json`），脚本以 workspace `Cargo.toml` 为准自动同步其余三处；
-程序内显示的版本取自 `CARGO_PKG_VERSION`，不会各说各话。
+两处 `Cargo.lock` 由构建自动刷新，`package-lock.json` 的根版本需随 `npm install`
+或手动同步。程序内显示的版本取自 `CARGO_PKG_VERSION`，不会各说各话。
 
 ## 不打包也能验收：`1. 一键启动预览.bat`
 

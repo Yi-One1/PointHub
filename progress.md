@@ -1,11 +1,11 @@
 # 项目进展交接（progress）
 
 > 给新对话看的**当前快照**：只写结论与可验证事实，过程细节见 `CHANGELOG.md`、
-> `docs/SPEC.md`、`DECISIONS.md`。最后更新：2026-12-05（G3 验收后），当前版本 **v0.25.0**
+> `docs/SPEC.md`、`DECISIONS.md`。最后更新：2026-12-05（G5 待验收），当前版本 **v0.25.0**
 >（进行中的「一次登录改造」尚未发版，见下）。
 > 测试基线（报数必须带命令，判据是「0 failed」）：
 > `cargo test --workspace` **289**（另 2 条 perf 探针 `#[ignore]`）/
-> `apps/desktop/src-tauri` **48** / `apps/desktop/ui` `npm test` **264**；
+> `apps/desktop/src-tauri` **50** / `apps/desktop/ui` `npm test` **264**；
 > `tsc --noEmit`、`vite build` 通过。
 
 仓库：<https://github.com/Yi-One1/PointHub>（`main`）
@@ -14,8 +14,8 @@
 **当前状态**
 
 - 0.25.0 已收尾并发布（豆包官方明细、通知噪音修复、图标统一 256、导入文案统一）。
-- **正在做**：用户需求「导入账号时一次登录，连网页会话一起拿」。分 4 组（G1 Trae →
-  G2 Qoder → G3 华为 → G4 收口）。**G1、G2、G3 均已验收通过**，下一步 G4（收口）。
+- **正在做**：一次登录改造的平台同步。G1 / G2 / G3 已验收通过；**G5 WorkBuddy 已实现、
+  待验收**；G6 豆包工作（窗口登录态保留）待做。原 G4 收口等全部平台同步完成后由用户安排。
 - 本轮新增提交都只在本地，尚未推送；推送走 SSH（显式 SSH 地址推送不会更新
   `origin/main` 跟踪引用，数「领先几个提交」以 GitHub 实际状态为准）。
 - `Cargo.lock` 版本已跟上 0.25.0；`AGENTS.md`（本机规则）已加入 `.gitignore`。
@@ -187,8 +187,11 @@
 - [x] **G2 Qoder**：已验收通过（2026-12-05，含 2 轮验收修正）。
 - [x] **G3 华为云码道**：已验收通过（2026-12-05，`7eeb05c`）。
   PKCE+DPoP 窗口化，授权后自动跳门户读取网页会话；旧系统浏览器路径已删除。
+- [ ] **G5 WorkBuddy**：授权页搬进应用内窗口（2026-12-05 已实现，**待验收**）。
+  它只用令牌、不需要网页 Cookie，所以没有 Cookie 阶段；系统浏览器路径已删除。
+- [ ] **G6 豆包工作**：窗口登录态保留（独立数据目录、不再每次清浏览数据），待 G5 验收后开始。
 - [ ] **G4 收口**：导入面板「一次登录」文案、明细页去重登按钮改跳转指引、
-  README/CHANGELOG/SPEC/DECISIONS 更新、SemVer 版本判定。**下一步就是这一组**。
+  README/CHANGELOG/SPEC/DECISIONS 更新、SemVer 版本判定。**等全部平台同步完成后由用户安排**。
 
 **既有欠账**
 
@@ -239,7 +242,7 @@
 | 版本同步 | `powershell -File scripts\sync-version.ps1` |
 | 前端测试 | `cd apps\desktop\ui; npm test`（264 项） |
 | Rust 测试 | `cargo test --workspace`（289 项，另 2 条 perf 探针需 `--ignored`） |
-| 桌面端测试 | `cd apps\desktop\src-tauri; cargo test`（48 项） |
+| 桌面端测试 | `cd apps\desktop\src-tauri; cargo test`（50 项） |
 | 前端构建 | `cd apps\desktop\ui; npm run build` |
 | 发布自检 | `powershell -File scripts\verify-release.ps1`（加 `-Remote` 比对 Release 资产哈希） |
 | CI | `.github/workflows/test.yml`：`Rust workspace` + `前端测试与构建`，推送 `main` 即跑 |
@@ -264,8 +267,8 @@
 
 ## 六、接手时的第一件事
 
-1. **先看「当前状态」与「未完成的待办」开头**：一次登录改造 G1、G2、G3 已验收，
-   下一步 G4（收口）；仍按组推进，全部完成后才统一测试、升版本与推送。
+1. **先看「当前状态」与「未完成的待办」开头**：一次登录改造 G1–G3 已验收；
+   G5 WorkBuddy 待验收、G6 豆包待做；G4 收口等用户安排。仍按组推进，全部完成后才升版本与推送。
 2. 没有新需求时保持现状；改代码前跑 `phctl doctor` 与 `cargo test --workspace`
    确认环境；按 SemVer 判定版本。
 3. 改完界面用 `1. 一键启动预览.bat` 看效果；数据相关缺陷要同时验预览与安装版。

@@ -272,7 +272,7 @@ pub fn run() {
                 // 调试入口：`--login <平台>` 启动即发起授权。
                 // 界面自动化要按坐标点按钮，窗口位置一变就会点空；直接给个入口，
                 // 排查「授权到底卡在哪一步」时不必先跟坐标较劲。
-                // 走哪条路必须与导入面板一致：Trae / Qoder / 华为是应用内窗口，不能还指回系统浏览器。
+                // 走哪条路必须与导入面板一致：除豆包外四个平台都是应用内窗口，不能还指回系统浏览器。
                 if let Some(v) = login_arg() {
                     #[cfg(desktop)]
                     if matches!(
@@ -280,6 +280,7 @@ pub fn run() {
                         ph_core::Vendor::TraeCn
                             | ph_core::Vendor::QoderCn
                             | ph_core::Vendor::HuaweiCodeArts
+                            | ph_core::Vendor::WorkBuddy
                     ) {
                         if let Err(e) = auth_window::start(app.handle().clone(), v) {
                             eprintln!("打开应用内登录窗口失败：{e}");

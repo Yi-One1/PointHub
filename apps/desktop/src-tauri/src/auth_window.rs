@@ -11,7 +11,8 @@
 //! 3. 换令牌 -> 立刻落库建账号；
 //! 4. **同一个窗口**已经在登录态里了，顺手把 Cookie 取回来存进同一份凭据。
 //!
-//! 已接入：Trae（本地回调）、Qoder（设备码轮询）、华为云码道（PKCE + DPoP）。
+//! 已接入：Trae（本地回调）、Qoder（设备码轮询）、华为云码道（PKCE + DPoP）、
+//! WorkBuddy（插件授权轮询，只拿令牌、不需要网页 Cookie）。
 //!
 //! 两个刻意的设计：
 //!
@@ -41,6 +42,8 @@ const AUTH_DEADLINE: Duration = Duration::from_secs(300);
 const QODER_AUTH_DEADLINE: Duration = Duration::from_secs(600);
 /// 华为云码道授权上限：与 `AuthSession::is_expired` 的会话有效期一致（10 分钟）。
 const HUAWEI_AUTH_DEADLINE: Duration = Duration::from_secs(600);
+/// WorkBuddy 插件授权上限：与旧系统浏览器流程保持一致（10 分钟）。
+const WORKBUDDY_AUTH_DEADLINE: Duration = Duration::from_secs(600);
 /// Cookie 阶段上限：登录态已经在窗口里了，正常几秒内就能读到；
 /// 留 90 秒是给「明细页要跳几次才肯把会话落地」这种情况的余量。
 const COOKIE_DEADLINE: Duration = Duration::from_secs(90);
@@ -126,14 +129,12 @@ pub(crate) fn verdict(cookie_ready: bool, probe_ok: bool, expired: bool) -> Verd
 /// 界面直接把它显示成错误——**不退回系统浏览器**：这条路径存在的意义就是
 /// 让用户在一次登录里把账号和明细都办完，退回浏览器等于又变回登两次。
 pub fn start(app: AppHandle, vendor: Vendor) -> Result<(), String> {
-    if cookie_landing(vendor).is_none() {
-        return Err(format!("{} 暂不支持应用内授权", vendor.display()));
-    }
     match vendor {
         Vendor::TraeCn => start_trae(app),
         Vendor::QoderCn => start_qoder(app),
         Vendor::HuaweiCodeArts => start_huawei(app),
-        _ => Err(format!("{} 的应用内授权还在接入中", vendor.display())),
+        Vendor::WorkBuddy => start_workbuddy(app),
+        _ => Err(format!("{} 暂不支持应用内授权", vendor.display())),
     }
 }
 
@@ -711,6 +712,164 @@ async fn wait_codearts_callback(
     }
 }
 
+// ---------------------------------------------------------------- WorkBuddy
+
+/// WorkBuddy 的官方插件授权：授权页搬进应用内窗口，后台轮询 `state` 拿令牌。
+///
+/// 它没有本地回调，也没有网页明细要求（官方明细直接用令牌），所以**没有 Cookie 阶段**：
+/// 一次授权只落令牌，签到、余额、明细都走令牌接口。
+fn start_workbuddy(app: AppHandle) -> Result<(), String> {
+    use ph_providers::workbuddy::{AuthPoll, WorkBuddyProvider};
+    use tauri::{WebviewUrl, WebviewWindowBuilder};
+
+    let data_dir = app.state::<SharedState>().data_dir.clone();
+    let profile = profile_dir_under(&data_dir, Vendor::WorkBuddy);
+
+    if let Some(old) = app.get_webview_window(WINDOW) {
+        let _ = old.close();
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    if let Err(e) = std::fs::create_dir_all(&profile) {
+        return Err(format!("无法准备登录数据目录：{e}"));
+    }
+
+    // `begin_auth` 要先请求平台换授权链接，是异步的；窗口只能拿到链接后再建，
+    // 所以整段放进后台任务。返回 `Ok` 只代表流程已启动，失败会通过事件与日志说明。
+    tauri::async_runtime::spawn(async move {
+        let provider = WorkBuddyProvider::new();
+        let start = match provider.begin_auth().await {
+            Ok(v) => v,
+            Err(e) => {
+                crate::login::logln(
+                    &app,
+                    &format!("发起 WorkBuddy 授权失败：{}", e.user_message()),
+                );
+                finish(
+                    &app,
+                    Vendor::WorkBuddy,
+                    "partial",
+                    &format!("发起授权失败：{}", e.user_message()),
+                );
+                return;
+            }
+        };
+
+        let url: tauri::Url = match start.auth_url.parse() {
+            Ok(u) => u,
+            Err(e) => {
+                crate::login::logln(&app, &format!("WorkBuddy 授权地址不合法：{e}"));
+                finish(&app, Vendor::WorkBuddy, "partial", "授权地址不合法，请重试");
+                return;
+            }
+        };
+        let window = match WebviewWindowBuilder::new(&app, WINDOW, WebviewUrl::External(url))
+            .title("登录 WorkBuddy")
+            .inner_size(1120.0, 780.0)
+            .min_inner_size(860.0, 600.0)
+            .center()
+            // 登录态要留住：同一个平台下次重登往往一点就过。
+            .data_directory(profile)
+            .build()
+        {
+            Ok(w) => w,
+            Err(e) => {
+                crate::login::logln(&app, &format!("登录窗口打开失败：{e}"));
+                finish(&app, Vendor::WorkBuddy, "partial", "登录窗口打开失败，请重试");
+                return;
+            }
+        };
+
+        crate::login::logln(&app, "已打开 WorkBuddy 应用内授权窗口（登录态会保留）");
+        progress(&app, Vendor::WorkBuddy, "authorizing", "请在窗口里登录并确认授权");
+
+        let deadline = Instant::now() + WORKBUDDY_AUTH_DEADLINE;
+        loop {
+            if app.get_webview_window(WINDOW).is_none() {
+                crate::login::logln(&app, "WorkBuddy 授权窗口已关闭，账号未导入");
+                finish(&app, Vendor::WorkBuddy, "partial", "已取消登录，账号未导入");
+                return;
+            }
+            if Instant::now() > deadline {
+                crate::login::logln(&app, "等待 WorkBuddy 授权超时（10 分钟）");
+                finish(&app, Vendor::WorkBuddy, "partial", "授权超时，账号未导入");
+                let _ = window.close();
+                return;
+            }
+            tokio::time::sleep(POLL_EVERY).await;
+
+            match provider.poll_auth(&start.state).await {
+                Ok(AuthPoll::Pending) => {}
+                Ok(AuthPoll::Expired) => {
+                    crate::login::logln(&app, "WorkBuddy 授权会话已失效");
+                    finish(
+                        &app,
+                        Vendor::WorkBuddy,
+                        "partial",
+                        "授权链接已失效，请重新发起",
+                    );
+                    let _ = window.close();
+                    return;
+                }
+                Ok(AuthPoll::Ready(cred)) => {
+                    crate::login::logln(&app, "WorkBuddy 授权完成，拿到令牌，开始导入");
+                    let auth = crate::login::CapturedAuth {
+                        v: 2,
+                        token: cred.access_token,
+                        refresh_token: cred.refresh_token,
+                        expires_at: cred.expires_at,
+                        ua: String::new(),
+                        origin: cred
+                            .domain
+                            .map(|d| format!("https://{d}"))
+                            .unwrap_or_default(),
+                    };
+                    let credential =
+                        crate::login::build_credential(Vendor::WorkBuddy, &auth);
+                    match crate::commands::import_credential(
+                        &app,
+                        Vendor::WorkBuddy,
+                        credential,
+                    )
+                    .await
+                    {
+                        Ok(_) => finish(
+                            &app,
+                            Vendor::WorkBuddy,
+                            "done",
+                            "登录完成：账号已就位",
+                        ),
+                        Err(e) => {
+                            crate::login::logln(
+                                &app,
+                                &format!("WorkBuddy 导入账号失败：{e}"),
+                            );
+                            finish(
+                                &app,
+                                Vendor::WorkBuddy,
+                                "partial",
+                                &format!("导入账号失败：{e}"),
+                            );
+                        }
+                    }
+                    let _ = window.close();
+                    return;
+                }
+                Err(e) => {
+                    crate::login::logln(
+                        &app,
+                        &format!(
+                            "轮询 WorkBuddy 授权结果出错（会继续重试）：{}",
+                            e.user_message()
+                        ),
+                    );
+                }
+            }
+        }
+    });
+
+    Ok(())
+}
+
 /// 从窗口 Cookie 里取出该平台的会话头。
 ///
 /// 域名片段直接复用 `cookie_landing`，保证「落地页域名」与「读 Cookie 的域名」
@@ -878,15 +1037,18 @@ mod tests {
         let trae = profile_dir_under(base, Vendor::TraeCn);
         let qoder = profile_dir_under(base, Vendor::QoderCn);
         let huawei = profile_dir_under(base, Vendor::HuaweiCodeArts);
+        let workbuddy = profile_dir_under(base, Vendor::WorkBuddy);
         let doubao = profile_dir_under(base, Vendor::DoubaoWork);
         assert_ne!(trae, qoder, "不同平台不能共用网页数据目录");
         assert_ne!(trae, huawei, "不同平台不能共用网页数据目录");
         assert_ne!(qoder, huawei, "不同平台不能共用网页数据目录");
+        assert_ne!(trae, workbuddy, "不同平台不能共用网页数据目录");
         assert_ne!(trae, doubao, "不同平台不能共用网页数据目录");
         assert!(trae.starts_with(base));
         assert!(trae.to_string_lossy().ends_with("trae-cn"));
         assert!(qoder.to_string_lossy().ends_with("qoder-cn"));
         assert!(huawei.to_string_lossy().ends_with("huawei-codedao"));
+        assert!(workbuddy.to_string_lossy().ends_with("workbuddy"));
     }
 
     #[test]
@@ -904,6 +1066,8 @@ mod tests {
         }
         // 豆包没有 OAuth 授权页，走的是应用内网页登录（`web_login`），没有落地页。
         assert!(cookie_landing(Vendor::DoubaoWork).is_none());
+        // WorkBuddy 的官方明细用令牌，不需要网页会话，所以没有 Cookie 落地页。
+        assert!(cookie_landing(Vendor::WorkBuddy).is_none());
     }
 
     #[test]
@@ -929,6 +1093,35 @@ mod tests {
         assert!(
             !src.contains("fn wait_codearts_callback("),
             "回调解析只留在应用内授权窗口里"
+        );
+    }
+
+    #[test]
+    fn workbuddy_is_not_sent_back_to_the_system_browser() {
+        // WorkBuddy 的授权页也必须搬进应用内窗口；系统浏览器路径整段删除。
+        let src = include_str!("browser_login.rs");
+        assert!(src.contains("WorkBuddy 请用应用内登录窗口"));
+        assert!(
+            !src.contains("fn start_workbuddy("),
+            "系统浏览器授权路径不能留后门"
+        );
+        assert!(!src.contains("open_in_browser"), "调起系统浏览器的工具应已删除");
+    }
+
+    #[test]
+    fn workbuddy_has_no_cookie_stage() {
+        // 它的官方明细用令牌，不需要网页会话；别为了「统一」硬塞一段 Cookie 流程。
+        let src = include_str!("auth_window.rs");
+        assert!(src.contains("Vendor::WorkBuddy => start_workbuddy(app)"));
+        assert!(src.contains(".title(\"登录 WorkBuddy\")"));
+        let body = src
+            .split("fn start_workbuddy(")
+            .nth(1)
+            .and_then(|s| s.split("/// 从窗口 Cookie 里取出该平台的会话头。").next())
+            .expect("start_workbuddy 应该存在");
+        assert!(
+            !body.contains("collect_cookie"),
+            "WorkBuddy 没有网页明细要求，不该有 Cookie 阶段"
         );
     }
 

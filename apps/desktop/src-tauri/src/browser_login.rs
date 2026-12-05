@@ -1,14 +1,7 @@
 //! 用**你自己的浏览器**完成登录授权，再回到软件里用。
 //!
-//! 这里是还没搬到应用内窗口的平台在用；Trae / Qoder 已经改走 `auth_window`
-//! （同一次登录连官方明细要的网页会话一起拿）。
-//!
-//! | 平台 | 流程 |
-//! |---|---|
-//! | WorkBuddy | 官方插件授权：`auth/state` 换链接 → 轮询 `auth/token` |
-//!
-//! Trae / Qoder / 华为云码道都已改走应用内授权窗口（`auth_window`）：同一次登录
-//! 连官方明细要的网页会话一起拿；系统浏览器路径整段删除，**不保留降级**。
+//! 五个平台都已改走应用内授权窗口（`auth_window`）：系统浏览器授权路径整段删除，
+//! **不保留降级**。这里只剩应用内窗口复用的本地回调工具。
 //!
 //! 不去读浏览器里存的令牌：网页版的登录态是 **HttpOnly 的 session cookie**，
 //! `localStorage` 里只有埋点数据；而 cookie 是短命会话，拷出来用不了几次就失效。
@@ -18,52 +11,19 @@
 //! 只是打开授权页的位置从系统浏览器换成了应用内窗口。
 
 use ph_core::Vendor;
-use ph_providers::workbuddy::{AuthPoll, WorkBuddyProvider};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tauri::AppHandle;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-use crate::login::CapturedAuth;
-
-/// 授权链接有效期有限，等太久也没意义。
-const DEADLINE: Duration = Duration::from_secs(600);
-/// 轮询间隔：太密没必要，太疏用户会觉得「点完没反应」。
-const POLL_EVERY: Duration = Duration::from_secs(2);
-
-/// 用系统默认浏览器打开一个链接。
-///
-/// 不走 `cmd /C start`：URL 里的 `&`、`?` 会被 cmd 当成命令分隔符，得自己加引号，
-/// 而且引号里再嵌引号很容易翻车。这几个协议处理器都不经过 shell，参数是原样的。
-fn open_in_browser(url: &str) -> Result<(), String> {
-    let (cmd, args): (&str, Vec<&str>) = if cfg!(target_os = "windows") {
-        ("rundll32.exe", vec!["url.dll,FileProtocolHandler", url])
-    } else if cfg!(target_os = "macos") {
-        ("open", vec![url])
-    } else {
-        ("xdg-open", vec![url])
-    };
-    let status = Command::new(cmd)
-        .args(&args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map_err(|e| format!("没能调起浏览器（{cmd}）：{e}"))?;
-    if !status.success() {
-        return Err("没能调起浏览器，可以手动复制授权链接打开".into());
-    }
-    Ok(())
-}
-
 /// 发起一次授权登录。立刻返回，真正的等待在后台任务里。
-pub fn start(app: AppHandle, vendor: Vendor) -> Result<(), String> {
+pub fn start(_app: AppHandle, vendor: Vendor) -> Result<(), String> {
     match vendor {
-        Vendor::WorkBuddy => start_workbuddy(app),
-        // Trae / Qoder / 华为云码道已改走应用内授权窗口（`auth_window`）：
-        // 同一次登录连网页会话一起拿。留这几条分支只是为了让报错话说清楚，
-        // 不提供退回系统浏览器的路。
+        // 五个平台都已改走应用内授权窗口（`auth_window`）：留这几条分支只是
+        // 为了让报错话说清楚，不提供退回系统浏览器的路。
+        Vendor::WorkBuddy => Err(
+            "WorkBuddy 请用应用内登录窗口：系统浏览器授权已移除".into(),
+        ),
         Vendor::TraeCn => Err(
             "Trae 请用应用内登录窗口：浏览器授权拿不到官方明细需要的网页会话".into(),
         ),
@@ -79,87 +39,6 @@ pub fn start(app: AppHandle, vendor: Vendor) -> Result<(), String> {
                 .into(),
         ),
     }
-}
-
-fn announce(app: &AppHandle, url: &str) {
-    let _ = tauri::Emitter::emit(app, "ph://auth-url", url);
-}
-
-// ---------------------------------------------------------------- WorkBuddy
-
-fn start_workbuddy(app: AppHandle) -> Result<(), String> {
-    tauri::async_runtime::spawn(async move {
-        let vendor = Vendor::WorkBuddy;
-        let provider = WorkBuddyProvider::new();
-        let start = match provider.begin_auth().await {
-            Ok(v) => v,
-            Err(e) => {
-                crate::login::logln(&app, &format!("发起授权失败：{}", e.user_message()));
-                return;
-            }
-        };
-
-        crate::login::logln(&app, &format!("授权链接已就绪：{}", start.auth_url));
-        if let Err(e) = open_in_browser(&start.auth_url) {
-            crate::login::logln(&app, &e);
-            announce(&app, &start.auth_url);
-            return;
-        }
-        announce(&app, &start.auth_url);
-        crate::login::logln(&app, "已在你平时的浏览器里打开授权页，等待确认");
-
-        let deadline = Instant::now() + DEADLINE;
-        let mut last_note = String::new();
-        loop {
-            if Instant::now() > deadline {
-                crate::login::logln(&app, "等待授权超时（10 分钟），未拿到令牌");
-                return;
-            }
-            tokio::time::sleep(POLL_EVERY).await;
-
-            match provider.poll_auth(&start.state).await {
-                Ok(AuthPoll::Pending) => {
-                    if last_note.is_empty() {
-                        last_note = "等待你在浏览器里确认授权".into();
-                        crate::login::logln(&app, &last_note);
-                    }
-                }
-                Ok(AuthPoll::Expired) => {
-                    crate::login::logln(&app, "授权会话已失效，请重新发起");
-                    let _ = tauri::Emitter::emit(
-                        &app,
-                        "ph://login",
-                        "授权链接已失效，请重新点一次登录",
-                    );
-                    return;
-                }
-                Ok(AuthPoll::Ready(cred)) => {
-                    crate::login::logln(&app, "浏览器已确认授权，拿到令牌，开始导入");
-                    let auth = CapturedAuth {
-                        v: 2,
-                        token: cred.access_token,
-                        refresh_token: cred.refresh_token,
-                        expires_at: cred.expires_at,
-                        ua: String::new(),
-                        origin: cred
-                            .domain
-                            .map(|d| format!("https://{d}"))
-                            .unwrap_or_default(),
-                    };
-                    let _ = crate::commands::import_from_browser(&app, vendor, auth).await;
-                    return;
-                }
-                Err(e) => {
-                    crate::login::logln(
-                        &app,
-                        &format!("轮询授权结果出错（会继续重试）：{}", e.user_message()),
-                    );
-                }
-            }
-        }
-    });
-
-    Ok(())
 }
 
 pub(crate) struct TraeCallback {

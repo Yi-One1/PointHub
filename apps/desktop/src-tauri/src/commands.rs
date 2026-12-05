@@ -1391,9 +1391,9 @@ pub async fn set_account_enabled(
 
 /// 打开某平台的官方登录页。拿到令牌后会自动建账号并回一条 `ph://login` 事件。
 ///
-/// Trae / Qoder / 华为云码道只走应用内授权窗口：一次登录同时拿到令牌与网页会话，
-/// 导入完就能看官方明细。**不退回系统浏览器**——退回去就又变成「导入一次、明细再登一次」。
-/// 其余平台仍走系统浏览器授权，等各自接入应用内窗口后再切换。
+/// Trae / Qoder / 华为云码道 / WorkBuddy 只走应用内授权窗口：一次登录同时拿到令牌
+/// 与需要的网页会话，导入完就能看官方明细。**不退回系统浏览器**——退回去就又变成
+/// 「导入一次、明细再登一次」。
 #[tauri::command]
 pub async fn browser_login(
     app: AppHandle,
@@ -1405,7 +1405,7 @@ pub async fn browser_login(
     #[cfg(desktop)]
     if matches!(
         v,
-        Vendor::TraeCn | Vendor::QoderCn | Vendor::HuaweiCodeArts
+        Vendor::TraeCn | Vendor::QoderCn | Vendor::HuaweiCodeArts | Vendor::WorkBuddy
     ) {
         return crate::auth_window::start(app, v);
     }

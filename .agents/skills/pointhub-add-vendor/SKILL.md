@@ -45,7 +45,7 @@ Trae（`.trae/skills`）与 WorkBuddy（`.workbuddy/skills`）只放薄入口，
 | 适配器 | `crates/ph-providers/src/<vendor>.rs` | `Provider` 实现、签名/鉴权、明细解析、单测 |
 | 本机导入 | `crates/ph-providers/src/local_import.rs` | 定位登录文件、解密、`platform_uid`、过期/切号校验 |
 | 身份推断 | `crates/ph-providers/src/identity.rs` | 仅 JWT `sub` / 已有 `platform_uid`，不得按令牌片段猜 |
-| 浏览器授权 | `apps/desktop/src-tauri/src/browser_login.rs` | PKCE / DPoP / 本地回调（如平台支持） |
+| 应用内授权 | `apps/desktop/src-tauri/src/auth_window.rs` | 授权页开在应用内窗口；本地回调 / 设备码 / 插件轮询；系统浏览器路径已全部删除 |
 | 登录元数据 | `apps/desktop/src-tauri/src/login.rs` | 登录地址、允许的 api host |
 | 网页登录 | `apps/desktop/src-tauri/src/web_login.rs` | `config_for`、Cookie 提取、会话校验、网页身份比对；无 OAuth 平台用 `web_login_new` 建号 |
 | 调度 | `crates/ph-engine/src/lib.rs` `due_accounts` | 只选「本机执行 + 能代签」的账号；不能代签的平台不进调度 |

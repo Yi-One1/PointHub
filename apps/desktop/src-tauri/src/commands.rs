@@ -12,6 +12,8 @@ use ph_engine::Aggregate;
 use ph_providers::{provider_for, TravelAction};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+#[cfg(windows)]
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -1996,7 +1998,7 @@ pub struct UpdateCheckView {
 
 #[derive(Serialize)]
 pub struct UpdateApplyView {
-    /// `latest` | `installer` | `downloaded` | `permission`
+    /// `latest` | `installing` | `installer` | `downloaded` | `permission`
     pub action: String,
     pub detail: String,
     pub version: String,
@@ -2044,9 +2046,80 @@ pub async fn update_check(state: State<'_, SharedState>) -> Result<UpdateCheckVi
     })
 }
 
-/// 下载并交给系统安装。
+/// Windows 更新计划：只有从安装目录运行时才静默覆盖。
+#[cfg(windows)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum WindowsUpdatePlan {
+    /// 静默安装到该目录；安装器会结束旧进程、覆盖文件并用 `/R` 拉起新版本。
+    Silent(PathBuf),
+    /// 便携版、安装目录不明或没有安装包：只下载，交给用户手动处理。
+    Manual,
+}
+
+/// 当前 exe 是否就装在安装器记录的目录里。
 ///
-/// Windows：下载 NSIS 安装包并启动它（没有安装包时退回便携版，提示手动替换）。
+/// 只认「目录完全一致」：便携副本即使碰到旧的注册表记录，也不会被误装到系统目录。
+#[cfg(windows)]
+fn windows_update_plan(
+    asset_name: &str,
+    current_exe: Option<&Path>,
+    recorded_install_dir: Option<&Path>,
+) -> WindowsUpdatePlan {
+    if !asset_name.to_ascii_lowercase().ends_with("_setup.exe") {
+        return WindowsUpdatePlan::Manual;
+    }
+    let (Some(exe), Some(install_dir)) = (current_exe, recorded_install_dir) else {
+        return WindowsUpdatePlan::Manual;
+    };
+    let Some(exe_dir) = exe.parent() else {
+        return WindowsUpdatePlan::Manual;
+    };
+    if norm_dir(exe_dir) == norm_dir(install_dir) {
+        WindowsUpdatePlan::Silent(install_dir.to_path_buf())
+    } else {
+        WindowsUpdatePlan::Manual
+    }
+}
+
+/// Windows 路径不区分大小写，结尾斜杠也不算差异。
+#[cfg(windows)]
+fn norm_dir(p: &Path) -> String {
+    p.to_string_lossy()
+        .trim_end_matches(['\\', '/'])
+        .to_ascii_lowercase()
+}
+
+/// 安装器把安装目录写在 `HKCU\Software\pointhub\PointHub` 的默认值里。
+#[cfg(windows)]
+fn recorded_install_dir() -> Option<PathBuf> {
+    let key = windows_registry::CURRENT_USER
+        .open(r"Software\pointhub\PointHub")
+        .ok()?;
+    let dir: String = key.get_string("").ok()?;
+    let dir = dir.trim().trim_matches('"');
+    (!dir.is_empty()).then(|| PathBuf::from(dir))
+}
+
+/// 静默安装，并让安装器在完成后拉起新版本。
+///
+/// - `/S`：不显示安装向导；
+/// - `/UPDATE`：不新建或改动快捷方式；
+/// - `/R`：安装完成后启动新版本；
+/// - `/D=`：必须最后、且不能加引号（NSIS 规定），所以用 `raw_arg` 原样拼接。
+#[cfg(windows)]
+fn spawn_silent_install(setup: &Path, install_dir: &Path) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+
+    let mut cmd = std::process::Command::new(setup);
+    cmd.arg("/S").arg("/UPDATE").arg("/R");
+    cmd.raw_arg(format!("/D={}", install_dir.display()));
+    cmd.spawn().map(|_| ())
+}
+
+/// 下载并安装更新。
+///
+/// Windows 安装版：下载 NSIS 安装包后静默覆盖安装，安装完成后自动重新打开；
+/// 便携版（或读不到安装目录）只下载，提示手动替换。
 /// 安卓：下载到应用私有目录后交给系统安装器；缺少「安装未知应用」授权时
 /// 打开系统设置页，用户回来会自动继续。
 #[tauri::command]
@@ -2119,24 +2192,90 @@ pub async fn update_apply(
         let path = ph_update::download(&asset, &dir)
             .await
             .map_err(|e| e.user_message())?;
-        if asset.name.to_ascii_lowercase().ends_with("_setup.exe") {
-            std::process::Command::new(&path)
-                .spawn()
-                .map_err(|e| format!("安装程序启动失败：{e}"))?;
-            Ok(UpdateApplyView {
-                action: "installer".into(),
-                detail: "安装程序已打开；按向导完成后重新启动应用".into(),
-                version: release.version,
-                path: Some(path.display().to_string()),
-            })
-        } else {
+
+        #[cfg(windows)]
+        {
+            let current_exe = std::env::current_exe().ok();
+            let recorded = recorded_install_dir();
+            match windows_update_plan(&asset.name, current_exe.as_deref(), recorded.as_deref()) {
+                WindowsUpdatePlan::Silent(install_dir) => {
+                    spawn_silent_install(&path, &install_dir)
+                        .map_err(|e| format!("安装程序启动失败：{e}"))?;
+                    Ok(UpdateApplyView {
+                        action: "installing".into(),
+                        detail: "正在安装更新，应用会自动重新打开，请稍候。".into(),
+                        version: release.version,
+                        path: Some(path.display().to_string()),
+                    })
+                }
+                WindowsUpdatePlan::Manual => Ok(UpdateApplyView {
+                    action: "downloaded".into(),
+                    detail: if asset.name.to_ascii_lowercase().ends_with("_setup.exe") {
+                        "已下载安装包；当前不是安装版运行，请退出本程序后运行它完成更新".into()
+                    } else {
+                        "已下载便携版；请退出本程序后用它替换旧文件".into()
+                    },
+                    version: release.version,
+                    path: Some(path.display().to_string()),
+                }),
+            }
+        }
+
+        #[cfg(not(windows))]
+        {
             Ok(UpdateApplyView {
                 action: "downloaded".into(),
-                detail: "已下载便携版；请退出本程序后用它替换旧文件".into(),
+                detail: "已下载安装包；请退出本程序后手动安装".into(),
                 version: release.version,
                 path: Some(path.display().to_string()),
             })
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod update_plan_tests {
+    use super::*;
+
+    #[test]
+    fn installed_build_updates_in_place_silently() {
+        let exe = Path::new(r"C:\Users\me\AppData\Local\PointHub\pointhub.exe");
+        let install = Path::new(r"C:\Users\me\AppData\Local\PointHub");
+        assert_eq!(
+            windows_update_plan("PointHub_0.26.0_x64_Setup.exe", Some(exe), Some(install)),
+            WindowsUpdatePlan::Silent(install.to_path_buf())
+        );
+        // 大小写与结尾斜杠不影响判断。
+        let install_other = Path::new(r"c:\users\me\appdata\local\pointHub\");
+        assert!(matches!(
+            windows_update_plan("PointHub_0.26.0_x64_Setup.exe", Some(exe), Some(install_other)),
+            WindowsUpdatePlan::Silent(_)
+        ));
+    }
+
+    #[test]
+    fn portable_or_unknown_install_falls_back_to_manual() {
+        let exe = Path::new(r"D:\Tools\PointHub\pointhub.exe");
+        let install = Path::new(r"C:\Users\me\AppData\Local\PointHub");
+        // 便携运行：目录与安装记录不一致。
+        assert_eq!(
+            windows_update_plan("PointHub_0.26.0_x64_Setup.exe", Some(exe), Some(install)),
+            WindowsUpdatePlan::Manual
+        );
+        // 没有安装记录（从未装过）。
+        assert_eq!(
+            windows_update_plan("PointHub_0.26.0_x64_Setup.exe", Some(exe), None),
+            WindowsUpdatePlan::Manual
+        );
+        // 没有安装包（只有便携 exe）不能静默覆盖。
+        assert_eq!(
+            windows_update_plan(
+                "PointHub_0.26.0_x64.exe",
+                Some(exe),
+                Some(exe.parent().unwrap())
+            ),
+            WindowsUpdatePlan::Manual
+        );
     }
 }
 

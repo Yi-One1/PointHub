@@ -182,9 +182,14 @@ export default function SettingsScreen({
       const r = await api.updateApply();
       setUpdateMsg(r.detail);
       if (r.action === "latest") onUpdateApplied();
+      // 静默安装会结束当前进程：先保持「更新中」；万一安装器没起来，超时后再放开。
+      if (r.action === "installing") {
+        window.setTimeout(() => setApplying(false), 15000);
+      } else {
+        setApplying(false);
+      }
     } catch (e) {
       setUpdateMsg(String(e));
-    } finally {
       setApplying(false);
     }
   };
@@ -1072,6 +1077,11 @@ export default function SettingsScreen({
                       {update.latest.asset
                         ? `安装包：${update.latest.asset.name}`
                         : "这个版本没有本平台的安装包，请用「手动下载」"}
+                    </div>
+                  )}
+                  {update?.latest?.asset?.name.toLowerCase().endsWith("_setup.exe") && (
+                    <div className="row-desc">
+                      安装版点「更新」后会自动下载、静默安装并重新打开，不再弹出安装向导。
                     </div>
                   )}
                   {updateMsg && <div className="row-desc">{updateMsg}</div>}

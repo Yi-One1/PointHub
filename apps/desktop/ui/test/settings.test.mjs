@@ -237,6 +237,18 @@ test("检查到新版本时原地变「更新」，总览提示可跳转", () =>
   assert.match(APP, /settings\.update\.enabled/);
 });
 
+test("安装版更新：静默安装、自动重启，不再让人点向导", () => {
+  // installing = 进程马上会被安装器结束，不能立刻把按钮恢复成可点。
+  assert.match(SCREEN, /r\.action === "installing"/);
+  assert.match(SCREEN, /自动下载、静默安装并重新打开/);
+  assert.match(TYPES, /latest \| installing \| installer \| downloaded \| permission/);
+  // 后端只对 _Setup.exe 走静默安装；便携版仍提示手动替换。
+  assert.match(COMMANDS, /windows_update_plan/);
+  assert.match(COMMANDS, /spawn_silent_install/);
+  assert.match(COMMANDS, /raw_arg/);
+  assert.match(COMMANDS, /\/D=/);
+});
+
 test("设置页去掉重复解释，只保留必要状态", () => {
   for (const text of [
     "写入当前用户启动项",

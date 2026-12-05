@@ -2,7 +2,7 @@
 //!
 //! 豆包工作的每日签到只能在官方客户端点「立即签到」，本程序不代签。
 //! 总览页的「客户端签到」按钮因此做的是**把客户端打开**，而不是发签到请求；
-//! 找不到安装时由命令层退回打开官网，提示用户先装客户端。
+//! 找不到安装时只返回提示，不替用户打开官网。
 //!
 //! 探测顺序：卸载注册表（HKCU/HKLM × 32/64 位视图）→ 常见安装目录。
 //! 注册表里能拿到 `InstallLocation` / `DisplayIcon` / `UninstallString` 三个线索，
@@ -12,9 +12,6 @@ use std::path::{Path, PathBuf};
 
 /// 豆包工作客户端可执行文件名。
 pub const DOUBAO_WORK_EXE: &str = "DoubaoWork.exe";
-
-/// 官网地址：未安装客户端时由命令层打开，让用户先装。
-pub const DOUBAO_WORK_HOME: &str = "https://www.doubao.com/";
 
 /// 「客户端签到」命令的返回：`opened=false` 表示没找到客户端、已退回官网。
 #[derive(Debug, Clone, serde::Serialize)]

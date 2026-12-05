@@ -297,20 +297,18 @@ test("G8 豆包工作的「客户端签到」按钮可点击，点击后打开�
   assert.match(TYPES, /interface ClientLaunch \{[\s\S]*?opened: boolean;[\s\S]*?detail: string;/);
 });
 
-test("G8 后端按注册表线索找客户端，找不到时退回官网", () => {
+test("G8 后端按注册表线索找客户端，找不到时只提示、不开官网", () => {
   assert.match(COMMANDS, /pub async fn open_client_checkin/);
   assert.ok(COMMANDS.includes("crate::client_app::find_doubao_work_exe()"));
   assert.ok(COMMANDS.includes("crate::client_app::spawn_doubao_work(&exe)"));
-  assert.ok(
-    COMMANDS.includes("crate::client_app::DOUBAO_WORK_HOME"),
-    "找不到客户端时要打开官网",
-  );
   // 连接电脑模式不能打开本机客户端，也不能替电脑点。
   const start = COMMANDS.indexOf("pub async fn open_client_checkin(");
   const end = COMMANDS.indexOf("pub async fn open_data_dir(", start);
   const body = COMMANDS.slice(start, end);
   assert.ok(body.includes("AppMode::Remote"), "远程模式要单独处理");
   assert.ok(body.includes("请在电脑上打开豆包工作客户端签到"));
+  assert.ok(body.includes("未检测到豆包工作客户端，请先安装客户端后再签到"));
+  assert.ok(!body.includes("open_url"), "未安装时不应打开官网");
   const LIB = readFileSync(
     path.resolve(UI_DIR, "..", "src-tauri", "src", "lib.rs"),
     "utf8",

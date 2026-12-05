@@ -125,9 +125,25 @@ fn start_trae(app: AppHandle, switch_account: bool) -> Result<(), String> {
     let data_dir = app.state::<SharedState>().data_dir.clone();
     let profile = profile_dir_under(&data_dir, Vendor::TraeCn);
 
+    // 先关掉上一次没关的窗口：它占着数据目录，不关就删不掉（删不掉就换不了号）。
+    if let Some(old) = app.get_webview_window(WINDOW) {
+        let _ = old.close();
+        // WebView2 释放目录要一点时间，等一拍再删；删不掉要留痕，不能静默失败。
+        std::thread::sleep(Duration::from_millis(400));
+    }
     if switch_account {
         // 换号：只清这一个平台，别的平台的登录态不受影响。
-        let _ = std::fs::remove_dir_all(&profile);
+        if profile.exists() {
+            if let Err(e) = std::fs::remove_dir_all(&profile) {
+                crate::login::logln(
+                    &app,
+                    &format!(
+                        "清理 {} 登录态失败（可能仍会认成上一个账号）：{e}",
+                        Vendor::TraeCn.display()
+                    ),
+                );
+            }
+        }
     }
     if let Err(e) = std::fs::create_dir_all(&profile) {
         return Err(format!("无法准备登录数据目录：{e}"));
@@ -149,9 +165,6 @@ fn start_trae(app: AppHandle, switch_account: bool) -> Result<(), String> {
     let session = ph_providers::trae::TraeCnProvider::begin_auth(&callback)
         .map_err(|e| format!("发起 Trae 授权失败：{}", e.user_message()))?;
 
-    if let Some(old) = app.get_webview_window(WINDOW) {
-        let _ = old.close();
-    }
     let url: tauri::Url = session
         .auth_url
         .parse()

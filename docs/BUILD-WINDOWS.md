@@ -89,9 +89,14 @@ pwsh -NoProfile -File scripts/build-windows.ps1 -Installer -Replace
 两处 `Cargo.lock` 由构建自动刷新，`package-lock.json` 的根版本需随 `npm install`
 或手动同步。程序内显示的版本取自 `CARGO_PKG_VERSION`，不会各说各话。
 
-## 不打包也能验收：`1. 一键启动预览.bat`
+## 不打包也能验收：`1. 一键启动预览.ps1`
 
-项目根目录下双击即可。`.bat` 只是几行壳，真正逻辑在 `scripts/preview.ps1`。
+项目根目录下运行即可。Windows 默认双击 `.ps1` 会用记事本打开，请右键选择
+「使用 PowerShell 运行」，或在终端执行：
+
+```powershell
+pwsh -NoProfile -File ".\1. 一键启动预览.ps1"
+```
 
 它按**文件时间**决定编不编，不是每次都全跑：
 
@@ -105,11 +110,12 @@ pwsh -NoProfile -File scripts/build-windows.ps1 -Installer -Replace
 不是运行时读目录。
 
 - **不产出发布包**，看的是当前源码
+- 启动前会关闭正在运行的 PointHub，避免单实例抢占旧窗口
 - 默认带 `-CloneData`：从注册表找到已安装版本，把它的 `data` 复制到
   `dist\preview-clone\data` 再运行，安装目录只读不写；副本会复用，
   加 `-Refresh` 才会重新克隆
 - 没有安装版时退回项目内 `dist\data`；也可 `-DataDir <目录>` 指定来源
-- 那个黑窗口是日志窗口，**关掉窗口 = 退出程序**
+- 终端窗口会实时输出软件日志：**关掉终端 = 退出程序；在软件里退出 = 终端自动关闭**
 
 ## 脚本文件必须是纯 ASCII（或带 BOM）
 
@@ -121,6 +127,9 @@ UTF-8 的中文注释会被解成乱码，进而吃掉引号，报一堆莫名�
 ```
 
 `.bat` 同理（cmd.exe 按 GBK 读）。三条应对：
+
+> 根目录的 `1. 一键启动预览.ps1` 含中文提示，已保存为 UTF-8 BOM；
+> `scripts/preview.ps1` 仍保持纯 ASCII。
 
 1. **首选纯 ASCII**：脚本里的中文一律挪进文档；确实需要中文（比如产物文件名）用码点拼：
 

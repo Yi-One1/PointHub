@@ -222,9 +222,16 @@ PointHub/
 跑前端测试另需 **Python 3 + Pillow**（`pip install pillow`）：其中 3 条图标断言会调用
 `scripts/gen-app-icons.py`，缺 Pillow 时报 `No module named 'PIL'`，是环境依赖而非代码回归。
 
-### 只想验收、还不打包：双击 `1. 一键启动预览.bat`
+### 只想验收、还不打包：运行 `1. 一键启动预览.ps1`
 
-项目根目录下的 `1. 一键启动预览.bat` 用**当前源码**启动，不产出发布包。
+项目根目录下的 `1. 一键启动预览.ps1` 用**当前源码**启动，不产出发布包。
+Windows 默认双击 `.ps1` 会用记事本打开，不会执行；请右键选择「使用 PowerShell 运行」，
+或在终端里执行：
+
+```powershell
+pwsh -NoProfile -File ".\1. 一键启动预览.ps1"
+```
+
 它默认拿**已安装版本的数据副本**来跑：首次从注册表找到安装目录，把 `data` 复制到项目内
 `dist\preview-clone\data`，之后复用这份副本（预览里改的排序、设置、历史会保留）；
 安装目录只读不写，你看到的账号、历史、稀疏程度与正式版完全一致。
@@ -232,7 +239,7 @@ PointHub/
 想重新对齐正式版数据时加 `-Refresh` 重克隆：
 
 ```powershell
-pwsh -NoProfile -File scripts/preview.ps1 -CloneData -Refresh
+pwsh -NoProfile -File ".\1. 一键启动预览.ps1" -Refresh
 ```
 
 没有安装版时退回项目内 `dist\data`（与正式版隔离），也可用 `-DataDir <目录>` 指定来源。
@@ -240,7 +247,7 @@ pwsh -NoProfile -File scripts/preview.ps1 -CloneData -Refresh
 它会先比对文件时间：**没改动的部分直接跳过编译**——什么都没改时是秒开；
 改了界面才跑前端构建（约 2 秒），改了 Rust 才编译（约 22 秒）。
 
-它的黑窗口是日志窗口，**关掉窗口 = 退出程序**。
+终端窗口会实时显示软件日志：**关掉终端 = 退出程序；在软件里退出 = 终端自动关闭**。
 
 为什么需要这一步：历史数据和打包是两个独立的坑。0.18.0 的统计页缺陷只在「账号流水
 起点晚于所选月份」时触发，预览那份旧数据天天有流水，所以预览一路正常、安装版整月空白。

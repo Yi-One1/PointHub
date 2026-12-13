@@ -19,6 +19,9 @@ param(
     # Throw away the reused preview clone and copy the installed data again.
     # Use when you want the preview to mirror the installed build's current data.
     [switch]$Refresh,
+    # Build and prepare the data clone, then return without launching the exe.
+    # The root one-click launcher uses this so it can supervise the app itself.
+    [switch]$NoRun,
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$AppArgs
 )
@@ -121,7 +124,6 @@ if ($needRs) {
 }
 
 Write-Host ""
-Write-Host "Starting PointHub (close this window to quit)..." -ForegroundColor Green
 
 # Preview keeps its data next to the build output (a software path, not
 # %LOCALAPPDATA%), so the data directory shown in Settings matches a real
@@ -175,4 +177,7 @@ if ($CloneData -or $DataDir) {
     $env:POINTHUB_POINTER_DIR = Join-Path $root "dist"
     $env:POINTHUB_DEFAULT_DATA_DIR = Join-Path $root "dist\data"
 }
+
+if ($NoRun) { return }
+Write-Host "Starting PointHub (close this window to quit)..." -ForegroundColor Green
 & $exe @AppArgs

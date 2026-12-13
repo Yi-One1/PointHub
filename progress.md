@@ -2,7 +2,7 @@
 
 > 给新对话看的当前快照：只写结论与可验证事实，过程细节见 `CHANGELOG.md` /
 > `docs/SPEC.md` / `DECISIONS.md`。
-> 最后更新：2026-12-06，当前版本 **v0.27.1**（已收尾）。
+> 最后更新：2026-12-13（开发工具改动），当前版本 **v0.27.1**（已收尾）。
 > 测试基线：`cargo test --workspace` **291**（另 2 条 perf 探针 `#[ignore]`）/
 > `apps/desktop/src-tauri` **68** / `apps/desktop/ui` `npm test` **271**；
 > `npm run build` 通过。
@@ -12,6 +12,8 @@
 
 ## 当前状态
 
+- **预览入口改为 PowerShell（2026-12-13，开发工具）**：`1. 一键启动预览.ps1` 取代 `.bat`；
+  中文提示、启动前关闭旧实例、终端实时显示日志、关终端即退软件、软件退出即关终端。
 - **0.27.1 已收尾**：修复「设置-更新点更新没反应」——按运行形态分流、下载流式进度、
   预览版不静默覆盖、下载后可「运行安装包」（D59）。只发 Windows 包。
 - **一次登录改造 G1–G7 全部完成并验收通过**：五个平台都用应用内登录窗口，导入账号时
@@ -128,7 +130,7 @@
 | 数据目录 | 发行版 `<exe 所在目录>\data`；预览默认复制已安装数据到 `dist\preview-clone\data`（D20） |
 | 网页登录数据 | `data/web-login/<vendor>/`（每个平台独立） |
 | 局域网地址 | `http://<PC 内网 IP>:47821`，配对码见设置页 |
-| 预览启动 | 双击 `1. 一键启动预览.bat`（默认已安装数据副本；`-Refresh` 重克隆） |
+| 预览启动 | 运行 `1. 一键启动预览.ps1`（默认已安装数据副本；`-Refresh` 重克隆；关终端即退软件） |
 | Windows 打包 | `pwsh -File scripts/build-windows.ps1 -Installer`；`-SkipTests` 跳过重复测试 |
 | 版本同步 | `pwsh -File scripts/sync-version.ps1` |
 | 前端测试 | `cd apps\desktop\ui; npm test`（271 项） |

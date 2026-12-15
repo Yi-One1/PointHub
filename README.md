@@ -62,8 +62,9 @@ Windows 桌面端 + Android 手机端，数据只在本机。
 - 系统要求：Windows 10/11（自带 WebView2），x64。
 - 便携 zip 内是 `pointhub.exe`、`README.txt`、`LICENSE`，没有外层文件夹；
   `data/` 由程序首次运行在 exe 同目录生成。
-- Release 资产就是 `dist/` 里的中文名文件原样上传；GitHub 可能把下载 URL 里的中文
-  转成百分号编码，属正常现象，API 里的资产名不变。
+- `dist/` 里的文件名带中文前缀；上传到 Release 时 GitHub 会过滤资产名里的非 ASCII
+  字符，线上名变成 `PointHub-v<版本>-x64-setup.exe` / `…-portable.zip`。本地文件不变，
+  更新器按 `-<架构>-setup.exe` 后缀匹配，不影响下载与升级。
 - 安卓包不随每次发布提供：最新正式包仍是
   [v0.18.1](https://github.com/Yi-One1/PointHub/releases/tag/v0.18.1)；0.28.x 只在本机
   试打过 arm64 包（0.28.0），未上传。

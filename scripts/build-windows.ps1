@@ -9,9 +9,10 @@
       dist\<cn>PointHub-v<version>-<arch>-portable.zip
       dist\<cn>PointHub-v<version>-<arch>-setup.exe
 
-    Upload these files as-is. GitHub may percent-encode the Chinese prefix in
-    download URLs; the asset name in the API stays intact, so no ASCII copy is
-    produced.
+    Upload these files as-is. GitHub drops non-ASCII characters from the
+    uploaded asset name (the Chinese prefix becomes PointHub-...), which is
+    expected: the updater matches the -<arch>-<type> suffix, so no ASCII copy
+    is produced.
 
     Artifacts in dist\ are treated as shipped history: this script NEVER
     overwrites or deletes them. To ship again, bump the version first

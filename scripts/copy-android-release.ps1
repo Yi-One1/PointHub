@@ -2,8 +2,9 @@
 # (scripts\lib\artifact-names.ps1):
 #   dist\<cn>PointHub-v<version>-arm64.apk
 # Artifacts in dist\ are shipped history: never overwrite an existing one.
-# Upload this file as-is; GitHub may percent-encode the Chinese prefix in the
-# download URL, which is expected and harmless.
+# Upload this file as-is; GitHub drops the Chinese prefix from the uploaded
+# asset name, which is harmless because the updater matches the -arm64.apk
+# suffix.
 #
 # Keep this file pure ASCII (PowerShell 5.1 reads .ps1 with the ANSI code page).
 

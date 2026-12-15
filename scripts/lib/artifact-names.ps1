@@ -7,8 +7,9 @@
 # Naming rule (dist\): <cn>PointHub-v<version>-<arch>-setup.exe
 #                     <cn>PointHub-v<version>-<arch>-portable.zip
 #                     <cn>PointHub-v<version>-<arch>.apk
-# GitHub release assets use the same files; GitHub may percent-encode the
-# Chinese prefix in download URLs, which is expected and harmless.
+# GitHub drops the non-ASCII prefix when uploading release assets (the name in
+# dist\ keeps the Chinese prefix); the updater matches the ASCII suffix, so this
+# is expected and harmless.
 #
 # Keep this file pure ASCII: Windows PowerShell 5.1 parses .ps1 with the ANSI
 # code page unless a BOM is present, and the Chinese product name is assembled

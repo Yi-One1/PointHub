@@ -102,8 +102,9 @@ pwsh -NoProfile -File scripts/build-windows.ps1 -Installer -Replace
 
 - **架构**按构建机推导：x86_64 → `x64`，aarch64 → `arm64`；其它架构直接报错，不出包。
 - **只有一份文件**：`dist/` 里的中文名产物就是上传到 GitHub Release 的资产，不再复制
-  ASCII 名副本。GitHub 可能把下载 URL 里的中文转成百分号编码，这是正常现象；
-  API 返回的资产名不变，更新器只匹配 `-<架构>-setup.exe` / `-<架构>.apk` 后缀。
+  ASCII 名副本。上传时 GitHub 会过滤资产名里的非 ASCII 字符，线上名变成
+  `PointHub-v<版本>-<架构>-setup.exe` / `…-portable.zip`；本地文件名仍保留中文前缀。
+  更新器只匹配 `-<架构>-setup.exe` / `-<架构>.apk` 后缀，过滤不影响下载与升级。
 - **便携包是 zip**，里面固定三个文件：`pointhub.exe`、`README.txt`（版本与架构已填好）、
   `LICENSE`。没有外层文件夹，解压即用；`data/` 由程序首次运行生成。
   说明模板在 `packaging/README-portable.txt`，打包时替换 `{version}` / `{arch}`。

@@ -80,7 +80,9 @@ scripts\build-android.bat --target aarch64
 
 release 构建成功后会自动复制到 `dist\积分枢纽PointHub-v<版本>-arm64.apk`，
 命名规则与 Windows 包同一出处（`scripts/lib/artifact-names.ps1`）。这个文件就是
-上传 Release 的资产，GitHub 可能把下载 URL 里的中文转成百分号编码，属正常现象。
+上传 Release 时 GitHub 会过滤资产名里的中文前缀，线上名变成
+`PointHub-v<版本>-arm64.apk`；本地 `dist/` 文件名不变，更新器按 `-arm64.apk`
+后缀匹配，过滤不影响下载与升级。
 已存在的产物不会被覆盖。
 
 `gen/` 整个目录被 git 忽略，`tauri android init` 也会重新生成

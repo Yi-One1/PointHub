@@ -38,8 +38,8 @@
 
 ### 0.28.1（2026-12-15，PATCH）
 
-- **取消 ASCII 发布副本**：GitHub 只对下载 URL 做百分号编码，资产名不变；
-  更新器只认后缀，中文前缀无影响。`dist\` 里的文件直接上传。
+- **取消 ASCII 发布副本**：GitHub 上传时会过滤资产名里的中文前缀，线上名变成
+  `PointHub-v…`；更新器按后缀匹配，下载与升级不受影响。`dist\` 里的文件直接上传。
 - **删除一次性兼容逻辑**：`-LegacySetup` / `-LegacyAlias` 移除，0.28.0 的旧名包
   已发过，不再生成。
 - **自检改后缀匹配**：`verify-release.ps1 -Remote` 按 `-<架构>-<类型>` 找远端资产。
@@ -167,7 +167,7 @@
 | 项 | 值 |
 |---|---|
 | Windows 正式包 | `dist/积分枢纽PointHub-v<版本>-x64-setup.exe`（安装）+ `…-portable.zip`（便携） |
-| Release 资产 | 直接上传 `dist/` 里的中文名文件；GitHub 可能只对下载 URL 做百分号编码。0.28.0 当时另发过 ASCII 名与 `PointHub_v0.28.0_Setup.exe`（历史） |
+| Release 资产 | 直接上传 `dist/` 中文名文件；GitHub 过滤中文前缀后线上名为 `PointHub-v…`。0.28.0 当时另发过 ASCII 名与 `PointHub_v0.28.0_Setup.exe`（历史） |
 | 命名规则 | `scripts/lib/artifact-names.ps1`（打包、自检、安卓复制共用） |
 | 数据目录 | 发行版 `<exe 所在目录>\data`；预览默认复制已安装数据到 `dist\preview-clone\data`（D20） |
 | 网页登录数据 | `data/web-login/<vendor>/`（每个平台独立） |

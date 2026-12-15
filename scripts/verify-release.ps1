@@ -8,8 +8,8 @@
 #      LICENSE, and the exe inside the zip also carries the version
 #   4. the artifacts are newer than every source file
 #   5. with -Remote: the GitHub release asset matches the local file. Assets are
-#      matched by the "-<arch>-setup.exe" / "-<arch>-portable.zip" suffix, so a
-#      Chinese or percent-encoded prefix does not matter.
+#      matched by the "-<arch>-setup.exe" / "-<arch>-portable.zip" suffix, so the
+#      Chinese prefix GitHub drops on upload does not matter.
 #
 # Pure ASCII on purpose: Windows PowerShell 5.1 parses .ps1 files with the ANSI
 # code page unless a BOM is present, so non-ASCII text can break the script.
@@ -122,8 +122,8 @@ if ($Remote) {
         foreach ($localPath in @($setupPath, $zipPath)) {
             if (-not (Test-Path $localPath)) { continue }
             $leaf = Split-Path $localPath -Leaf
-            # "-x64-setup.exe" / "-x64-portable.zip": the Chinese prefix may be
-            # kept, percent-encoded or dropped by the release; the suffix is stable.
+            # "-x64-setup.exe" / "-x64-portable.zip": GitHub may keep the
+            # Chinese prefix or drop it; the suffix is stable.
             $idx = $leaf.IndexOf("-$arch-")
             if ($idx -lt 0) {
                 Add-Check ("remote has " + $leaf) $false "unexpected file name"

@@ -13,7 +13,8 @@
 **变更**
 
 - Release 直接上传 `dist\` 里的中文名产物，取消 `dist\release\` ASCII 副本；
-  GitHub 对下载 URL 的百分号编码属正常，资产名与后缀匹配不受影响。
+  GitHub 上传时会过滤资产名里的中文前缀（线上名变成 `PointHub-…`），更新器按后缀
+  匹配，下载与升级不受影响。
 - 删除 `-LegacySetup` / `-LegacyAlias`：0.28.0 的旧名兼容包已完成使命。
 - `verify-release.ps1 -Remote` 改按 `-<架构>-<类型>` 后缀匹配远端资产。
 - README 按 GitHub 常见结构重排：徽章、功能、下载安装、快速开始、构建、文档、许可。

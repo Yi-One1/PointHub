@@ -41,15 +41,15 @@ Assert-Throws { ConvertTo-ArtifactArch "X86" } "X86 is rejected"
 $n = Get-PointHubNames -Version "1.2.3" -Arch "x64"
 Assert-Equal "${cn}PointHub-v1.2.3-x64-setup.exe" $n.LocalSetup "local setup"
 Assert-Equal "${cn}PointHub-v1.2.3-x64-portable.zip" $n.LocalPortable "local portable"
-Assert-Equal "PointHub-v1.2.3-x64-setup.exe" $n.ReleaseSetup "release setup"
-Assert-Equal "PointHub-v1.2.3-x64-portable.zip" $n.ReleasePortable "release portable"
-Assert-Equal "PointHub_v1.2.3_Setup.exe" $n.LegacySetup "legacy alias"
 
 # --- Android names ----------------------------------------------------------
 $a = Get-PointHubNames -Version "1.2.3" -Arch "arm64"
 Assert-Equal "${cn}PointHub-v1.2.3-arm64.apk" $a.LocalApk "local apk"
-Assert-Equal "PointHub-v1.2.3-arm64.apk" $a.ReleaseApk "release apk"
-Assert-Equal $true ($a.ReleaseApk -match '^[A-Za-z0-9._-]+$') "release apk is pure ASCII"
+
+# --- no extra release-only names -------------------------------------------
+Assert-Equal $null ($n.PSObject.Properties['ReleaseSetup']) "no release setup field"
+Assert-Equal $null ($n.PSObject.Properties['LegacySetup']) "no legacy alias field"
+Assert-Equal $true ($a.LocalApk.EndsWith("-arm64.apk")) "apk keeps the updater suffix"
 
 # --- version comes from Cargo.toml ------------------------------------------
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path

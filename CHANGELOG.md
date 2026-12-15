@@ -6,6 +6,16 @@
 > **产物不覆盖**：`dist/` 里已出的包视为交付历史，构建脚本拒绝覆盖或删除。
 > 要再出一版，先升 `Cargo.toml` 的 `[workspace.package] version`。
 
+## [未发布]
+
+**变更**
+
+- Release 直接上传 `dist\` 里的中文名产物，取消 `dist\release\` ASCII 副本；
+  GitHub 对下载 URL 的百分号编码属正常，资产名与后缀匹配不受影响。
+- 删除 `-LegacySetup` / `-LegacyAlias`：0.28.0 的旧名兼容包已完成使命。
+- `verify-release.ps1 -Remote` 改按 `-<架构>-<类型>` 后缀匹配远端资产。
+- README 按 GitHub 常见结构重排：徽章、功能、下载安装、快速开始、构建、文档、许可。
+
 ## [0.28.0] - 2026-12-15
 
 > **MINOR**：产物命名与更新器识别规则变更（0.x 阶段按 MINOR），便携版改为便携 zip。
@@ -36,7 +46,8 @@
 **兼容**
 
 - 0.28.0 的 Release 额外提供 `PointHub_v0.28.0_Setup.exe`，供 0.28.0 之前出厂、
-  只认 `_Setup.exe` 的更新器升级；仅此一次。构建时加 `-LegacySetup` 生成。
+  只认 `_Setup.exe` 的更新器升级；仅此一次。当时用 `-LegacySetup` 生成，
+  该开关已在收尾中移除。
 
 ## [0.27.1] - 2026-12-06
 

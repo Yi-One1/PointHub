@@ -89,50 +89,42 @@ pwsh -NoProfile -File scripts/build-windows.ps1 -Installer -Replace
 `package-lock.json` 的根版本也由 `scripts/sync-version.ps1` 一并同步，两处
 `Cargo.lock` 由构建自动刷新。程序内显示的版本取自 `CARGO_PKG_VERSION`，不会各说各话。
 
-## 产物命名与发布副本
+## 产物命名与发布
 
 命名规则只有一份：`scripts/lib/artifact-names.ps1`。打包、自检、安卓复制都从那里取名字，
 不要在脚本里再拼一遍。
 
 | 用途 | 文件名 |
 |---|---|
-| 本地交付（`dist/`） | `积分枢纽PointHub-v<版本>-<架构>-setup.exe` |
-| 本地交付（`dist/`） | `积分枢纽PointHub-v<版本>-<架构>-portable.zip` |
-| 本地交付（`dist/`） | `积分枢纽PointHub-v<版本>-<架构>.apk` |
-| GitHub 发布（`dist/release/`） | `PointHub-v<版本>-<架构>-setup.exe` |
-| GitHub 发布（`dist/release/`） | `PointHub-v<版本>-<架构>-portable.zip` |
-| GitHub 发布（`dist/release/`） | `PointHub-v<版本>-<架构>.apk` |
+| 交付与上传（`dist/`） | `积分枢纽PointHub-v<版本>-<架构>-setup.exe` |
+| 交付与上传（`dist/`） | `积分枢纽PointHub-v<版本>-<架构>-portable.zip` |
+| 交付与上传（`dist/`） | `积分枢纽PointHub-v<版本>-<架构>.apk` |
 
 - **架构**按构建机推导：x86_64 → `x64`，aarch64 → `arm64`；其它架构直接报错，不出包。
-- **两套名字是同一份字节**：`dist/` 放中文名给本地交付；上传 GitHub 前从
-  `dist/release/` 取 ASCII 名，避开中文资产名被过滤或改写的问题。`verify-release.ps1`
-  会逐字节比对，不一致就失败。
+- **只有一份文件**：`dist/` 里的中文名产物就是上传到 GitHub Release 的资产，不再复制
+  ASCII 名副本。GitHub 可能把下载 URL 里的中文转成百分号编码，这是正常现象；
+  API 返回的资产名不变，更新器只匹配 `-<架构>-setup.exe` / `-<架构>.apk` 后缀。
 - **便携包是 zip**，里面固定三个文件：`pointhub.exe`、`README.txt`（版本与架构已填好）、
   `LICENSE`。没有外层文件夹，解压即用；`data/` 由程序首次运行生成。
   说明模板在 `packaging/README-portable.txt`，打包时替换 `{version}` / `{arch}`。
-- **旧名兼容包只发一次**：0.28.0 的 Release 额外带一个
-  `PointHub_v0.28.0_Setup.exe`，给 0.28.0 之前出厂、只认 `_Setup.exe` 的更新器用。
-  构建时加 `-LegacySetup` 生成，之后各版本都不要再加。
+- **0.28.0 的旧名兼容包是历史**：那一次额外发了
+  `PointHub_v0.28.0_Setup.exe`，给只认 `_Setup.exe` 的旧更新器；从 0.28.1 起不再生成。
 
 ```powershell
-# 0.28.0 发布用：新名两个包 + ASCII 副本 + 一次性旧名安装包
-pwsh -NoProfile -File scripts/build-windows.ps1 -Installer -LegacySetup
-
-# 之后各版本：只要新名
+# 便携 zip + 安装包
 pwsh -NoProfile -File scripts/build-windows.ps1 -Installer
 ```
 
-自检同时看本地包与发布副本：
+自检直接看 `dist/` 里的中文名产物：
 
 ```powershell
-pwsh -NoProfile -File scripts/verify-release.ps1              # 0.28.0 之前/之后的通用检查
-pwsh -NoProfile -File scripts/verify-release.ps1 -LegacyAlias # 0.28.0：要求旧名兼容包存在
-pwsh -NoProfile -File scripts/verify-release.ps1 -Remote      # 再比对 GitHub 资产的哈希
+pwsh -NoProfile -File scripts/verify-release.ps1          # 版本、产物、zip 内容、新鲜度
+pwsh -NoProfile -File scripts/verify-release.ps1 -Remote  # 按后缀匹配远端资产并比哈希
 ```
 
-它核对：版本五处一致（含 `package-lock.json`）；两个新名产物存在；安装包与 zip 内 exe
-的 `FileVersion` 等于版本号；zip 只有根级三个文件；产物比最新源码新；`dist/release/`
-的副本与本地区字节一致；`-LegacyAlias` 时旧名包与安装包一致。
+它核对：版本五处一致（含 `package-lock.json`）；两个产物存在；安装包与 zip 内 exe
+的 `FileVersion` 等于版本号；zip 只有根级三个文件；产物比最新源码新；加 `-Remote` 时
+按 `-<架构>-<类型>` 后缀找到 Release 资产，比对 SHA-256 与大小。
 
 命名规则本身有单元测试，改完脚本先跑它：
 

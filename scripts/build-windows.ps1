@@ -8,31 +8,24 @@
     Names come from scripts\lib\artifact-names.ps1:
       dist\<cn>PointHub-v<version>-<arch>-portable.zip
       dist\<cn>PointHub-v<version>-<arch>-setup.exe
-      dist\release\PointHub-v<version>-<arch>-portable.zip   (upload copies)
-      dist\release\PointHub-v<version>-<arch>-setup.exe
+
+    Upload these files as-is. GitHub may percent-encode the Chinese prefix in
+    download URLs; the asset name in the API stays intact, so no ASCII copy is
+    produced.
 
     Artifacts in dist\ are treated as shipped history: this script NEVER
     overwrites or deletes them. To ship again, bump the version first
     (Cargo.toml -> [workspace.package] version), then re-run.
-
-    -LegacySetup also writes dist\release\PointHub_v<version>_Setup.exe, the
-    old name that updaters shipped before 0.28.0 still look for. That is a
-    one-off bridge for 0.28.0; do not pass it for later releases.
 
     NOTE: keep this file pure ASCII. Windows PowerShell 5.1 reads .ps1 files
     with the system ANSI code page unless a BOM is present, so non-ASCII
     comments can corrupt parsing (quotes get eaten by mangled multibyte pairs).
 
 .EXAMPLE
-    powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1
+    pwsh -NoProfile -File scripts/build-windows.ps1
 
 .EXAMPLE
-    powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1 -Installer
-
-.EXAMPLE
-    # 0.28.0 only: next to the new-name upload copies, add the old-name setup
-    # so updaters shipped before 0.28.0 can still find a package.
-    powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1 -Installer -LegacySetup
+    pwsh -NoProfile -File scripts/build-windows.ps1 -Installer
 #>
 param(
     [switch]$Installer,
@@ -41,9 +34,7 @@ param(
     # Same-version re-cut. Off by default: dist\ is released history and must not
     # be silently replaced. With -Replace the existing files are moved to
     # dist\_superseded\ (never deleted), then the fresh build takes their place.
-    [switch]$Replace,
-    # One-off: also emit the pre-0.28.0 setup name for old updaters.
-    [switch]$LegacySetup
+    [switch]$Replace
 )
 
 $ErrorActionPreference = "Stop"
@@ -62,15 +53,15 @@ Write-Host "Version: $version ($arch)" -ForegroundColor Cyan
 
 # --- 1. tests ---------------------------------------------------------------
 if (-not $SkipTests) {
-    Write-Host "[1/5] Running tests..." -ForegroundColor Cyan
+    Write-Host "[1/4] Running tests..." -ForegroundColor Cyan
     cargo test --workspace --quiet
     if ($LASTEXITCODE -ne 0) { throw "Tests failed, build aborted" }
 } else {
-    Write-Host "[1/5] Tests skipped (-SkipTests)" -ForegroundColor Yellow
+    Write-Host "[1/4] Tests skipped (-SkipTests)" -ForegroundColor Yellow
 }
 
 # --- 2. frontend ------------------------------------------------------------
-Write-Host "[2/5] Building frontend..." -ForegroundColor Cyan
+Write-Host "[2/4] Building frontend..." -ForegroundColor Cyan
 Push-Location (Join-Path $root "apps/desktop/ui")
 if (-not (Test-Path "node_modules")) { npm install --no-audit --no-fund }
 npm run build
@@ -78,13 +69,12 @@ if ($LASTEXITCODE -ne 0) { Pop-Location; throw "Frontend build failed" }
 Pop-Location
 
 # --- 3. rust release build --------------------------------------------------
-Write-Host "[3/5] Compiling release..." -ForegroundColor Cyan
+Write-Host "[3/4] Compiling release..." -ForegroundColor Cyan
 cargo build --release --manifest-path (Join-Path $root "apps/desktop/src-tauri/Cargo.toml")
 if ($LASTEXITCODE -ne 0) { throw "Rust build failed" }
 
 $distDir = Join-Path $root "dist"
-$releaseDir = Join-Path $distDir "release"
-New-Item -ItemType Directory -Force -Path $distDir, $releaseDir | Out-Null
+New-Item -ItemType Directory -Force -Path $distDir | Out-Null
 
 # -Replace keeps the old artifact instead of destroying it: dist\_superseded\.
 function Move-Aside([string]$Path) {
@@ -120,9 +110,9 @@ $srcExe = Join-Path $root "apps/desktop/src-tauri/target/release/pointhub.exe"
 if (-not (Test-Path $srcExe)) { throw "Build output not found: $srcExe" }
 
 if ($InstallerOnly) {
-    Write-Host "[4/5] Portable zip skipped (-InstallerOnly)" -ForegroundColor Yellow
+    Write-Host "[4/4] Portable zip skipped (-InstallerOnly)" -ForegroundColor Yellow
 } else {
-    Write-Host "[4/5] Packing portable zip..." -ForegroundColor Cyan
+    Write-Host "[4/4] Packing portable zip..." -ForegroundColor Cyan
     $zipPath = Join-Path $distDir $names.LocalPortable
     Assert-DistSlot $zipPath
 
@@ -148,7 +138,7 @@ if ($InstallerOnly) {
 }
 
 if ($Installer -or $InstallerOnly) {
-    Write-Host "[4/5] Building installer..." -ForegroundColor Cyan
+    Write-Host "[4/4] Building installer..." -ForegroundColor Cyan
     Push-Location (Join-Path $root "apps/desktop/src-tauri")
     npx --yes @tauri-apps/cli build --bundles nsis
     if ($LASTEXITCODE -ne 0) { Pop-Location; throw "Installer build failed" }
@@ -162,36 +152,10 @@ if ($Installer -or $InstallerOnly) {
     Copy-Item $setup.FullName $destSetup
     Write-Host "  installer: $destSetup" -ForegroundColor Green
 } else {
-    Write-Host "[4/5] Installer skipped (add -Installer when needed)" -ForegroundColor Yellow
+    Write-Host "[4/4] Installer skipped (add -Installer when needed)" -ForegroundColor Yellow
 }
 
-# --- 5. ASCII copies for the GitHub release ---------------------------------
-# Chinese asset names get filtered / mangled by the release upload, so the
-# upload set lives in dist\release\ with ASCII names and identical bytes.
-Write-Host "[5/5] Writing release copies..." -ForegroundColor Cyan
-$pairs = @(
-    @{ Local = $names.LocalSetup; Release = $names.ReleaseSetup },
-    @{ Local = $names.LocalPortable; Release = $names.ReleasePortable }
-)
-foreach ($p in $pairs) {
-    $src = Join-Path $distDir $p.Local
-    if (-not (Test-Path $src)) {
-        Write-Host "  skip (not built): $($p.Release)" -ForegroundColor DarkGray
-        continue
-    }
-    Copy-Item -LiteralPath $src -Destination (Join-Path $releaseDir $p.Release) -Force
-    Write-Host "  release copy: $($p.Release)" -ForegroundColor Green
-}
-
-if ($LegacySetup) {
-    $src = Join-Path $distDir $names.LocalSetup
-    if (-not (Test-Path $src)) { throw "-LegacySetup needs the setup: add -Installer" }
-    Copy-Item -LiteralPath $src -Destination (Join-Path $releaseDir $names.LegacySetup) -Force
-    Write-Host "  legacy alias: $($names.LegacySetup) (0.28.0 only, do not repeat)" -ForegroundColor Yellow
-}
-
+# --- 5. summary -------------------------------------------------------------
 Write-Host ""
 Write-Host "Done. Output directory: $distDir" -ForegroundColor Cyan
 Get-ChildItem $distDir -File | Format-Table Name, @{N = "MB"; E = { [math]::Round($_.Length / 1MB, 1) } }
-Write-Host "Release upload set: $releaseDir" -ForegroundColor Cyan
-Get-ChildItem $releaseDir -File | Format-Table Name, @{N = "MB"; E = { [math]::Round($_.Length / 1MB, 1) } }

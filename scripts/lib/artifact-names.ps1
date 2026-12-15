@@ -4,10 +4,11 @@
 # copy-android-release) must import this file instead of rebuilding names by
 # hand; a drifted name is exactly the bug this file exists to prevent.
 #
-# Naming rules:
-#   local delivery (dist\)     <cn>PointHub-v<version>-<arch>-setup.exe / -portable.zip / .apk
-#   GitHub release (dist\release\)  PointHub-v<version>-<arch>-setup.exe / -portable.zip / .apk
-#   one-off legacy alias        PointHub_v<version>_Setup.exe  (0.28.0 only)
+# Naming rule (dist\): <cn>PointHub-v<version>-<arch>-setup.exe
+#                     <cn>PointHub-v<version>-<arch>-portable.zip
+#                     <cn>PointHub-v<version>-<arch>.apk
+# GitHub release assets use the same files; GitHub may percent-encode the
+# Chinese prefix in download URLs, which is expected and harmless.
 #
 # Keep this file pure ASCII: Windows PowerShell 5.1 parses .ps1 with the ANSI
 # code page unless a BOM is present, and the Chinese product name is assembled
@@ -39,16 +40,11 @@ function Get-ArtifactArch {
 
 function Get-PointHubNames([string]$Version, [string]$Arch) {
     $cn = "$script:PointHubCnName" + "PointHub-v$Version-$Arch"
-    $en = "PointHub-v$Version-$Arch"
     return [pscustomobject]@{
-        Version         = $Version
-        Arch            = $Arch
-        LocalSetup      = "$cn-setup.exe"
-        LocalPortable   = "$cn-portable.zip"
-        LocalApk        = "$cn.apk"
-        ReleaseSetup    = "$en-setup.exe"
-        ReleasePortable = "$en-portable.zip"
-        ReleaseApk      = "$en.apk"
-        LegacySetup     = "PointHub_v$Version" + "_Setup.exe"
+        Version       = $Version
+        Arch          = $Arch
+        LocalSetup    = "$cn-setup.exe"
+        LocalPortable = "$cn-portable.zip"
+        LocalApk      = "$cn.apk"
     }
 }

@@ -20,8 +20,7 @@ scripts\build-android.bat release --target aarch64
 ```
 
 脚本依次：检查环境 → 构建前端 → 打 Gradle 补丁 → 调 Tauri CLI 出 APK →
-复制到 `dist\积分枢纽PointHub-v<版本>-arm64.apk`，并同步一份 ASCII 名副本到
-`dist\release\PointHub-v<版本>-arm64.apk`（已存在则跳过）。
+复制到 `dist\积分枢纽PointHub-v<版本>-arm64.apk`（已存在则跳过）。
 原始产物仍在 `apps/desktop/src-tauri/gen/android/app/build/outputs/apk/`。
 
 ## 环境变量
@@ -80,8 +79,9 @@ scripts\build-android.bat --target aarch64
 ```
 
 release 构建成功后会自动复制到 `dist\积分枢纽PointHub-v<版本>-arm64.apk`，
-命名规则与 Windows 包同一出处（`scripts/lib/artifact-names.ps1`）；发布用 ASCII 名
-`PointHub-v<版本>-arm64.apk` 在 `dist\release\`。已存在的产物不会被覆盖。
+命名规则与 Windows 包同一出处（`scripts/lib/artifact-names.ps1`）。这个文件就是
+上传 Release 的资产，GitHub 可能把下载 URL 里的中文转成百分号编码，属正常现象。
+已存在的产物不会被覆盖。
 
 `gen/` 整个目录被 git 忽略，`tauri android init` 也会重新生成
 `app/build.gradle.kts`。构建脚本会在编译前调用

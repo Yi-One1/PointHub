@@ -27,7 +27,7 @@
 | 13 | Windows 浅色 / 深色 | 已落地 | 三态主题（浅色 / 深色 / 跟随系统），CSS 变量整套切换 |
 | 14 | 安卓正常 / 深色 + 跟随系统 | 已落地 | 主题跟随系统；≤760px 走移动端布局：侧栏收成底部标签栏、单列、触控区 ≥40px、`safe-area` 留白。已在 390×844 / 360×640 / 844×390 三档实测无横向溢出 |
 | 15 | 签到后系统弹窗提示 | 已落地 | Windows 接 `tauri-plugin-notification`；安卓新增「签到结果」通知渠道，首次进入前台申请 Android 13+ 通知权限，后台任务直接发系统通知 |
-| 16 | 包名 `中文名英文名-v版本-架构-类型` + 语义化版本 | 已落地 | 本地 `积分枢纽PointHub-v<版本>-<架构>-setup.exe` / `…-portable.zip` / `…-arm64.apk`；发布副本 ASCII 名在 `dist\release\`；架构按构建机推导（D60）；版本号单点来自 `Cargo.toml` 的 `workspace.package.version` |
+| 16 | 包名 `中文名英文名-v版本-架构-类型` + 语义化版本 | 已落地 | 本地 `积分枢纽PointHub-v<版本>-<架构>-setup.exe` / `…-portable.zip` / `…-arm64.apk`，直接上传 Release（中文名可能被 URL 编码，属正常）；架构按构建机推导（D60）；版本号单点来自 `Cargo.toml` 的 `workspace.package.version` |
 | 17 | 体积小、占用少 | 已落地 | 便携 zip **3.1 MB**（0.28.0 实测，内含 6.1 MB exe；安装包 2.6 MB）、安卓 release APK **9.3 MB**（0.18.1）；`opt-level=z` + LTO + strip 已启用 |
 | 18 | 语言选型（Rust 可行性） | 已落地 | 结论与取舍见 `DECISIONS.md` D02 |
 | 19 | 中文名「积分枢纽」/ 英文名 PointHub | 已落地 | 产品名、窗口标题、安装包名、托盘提示均已统一 |
@@ -367,6 +367,10 @@ VendorSnapshot     一次采样
       `-<架构>-setup.exe` / `-<架构>.apk`；0.28.0 的 Release 额外带旧名
       `PointHub_v0.28.0_Setup.exe` 兼容旧更新器（仅一次）。
       workspace 293 / 桌面端 69 / 前端 271 / 命名 12；Windows 便携 zip + 安装包，不出 APK。
+
+- [x] 收尾简化（2026-12-15）：Release 直接上传 `dist\` 的中文名资产，取消
+      `dist\release\` ASCII 副本与 `-LegacySetup` / `-LegacyAlias`；自检按
+      `-<架构>-<类型>` 后缀匹配远端资产。命名测试精简为 10 项。
 
 ---
 

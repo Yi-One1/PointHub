@@ -1,8 +1,9 @@
 # Copy the release APK into dist\ with the shared naming rules
 # (scripts\lib\artifact-names.ps1):
 #   dist\<cn>PointHub-v<version>-arm64.apk
-#   dist\release\PointHub-v<version>-arm64.apk   (ASCII copy for GitHub)
 # Artifacts in dist\ are shipped history: never overwrite an existing one.
+# Upload this file as-is; GitHub may percent-encode the Chinese prefix in the
+# download URL, which is expected and harmless.
 #
 # Keep this file pure ASCII (PowerShell 5.1 reads .ps1 with the ANSI code page).
 
@@ -24,8 +25,7 @@ if (-not (Test-Path $src)) {
 $version = Read-PointHubVersion $root
 $names = Get-PointHubNames -Version $version -Arch 'arm64'
 $dist = Join-Path $root 'dist'
-$releaseDir = Join-Path $dist 'release'
-New-Item -ItemType Directory -Force -Path $dist, $releaseDir | Out-Null
+New-Item -ItemType Directory -Force -Path $dist | Out-Null
 
 $dst = Join-Path $dist $names.LocalApk
 if (Test-Path $dst) {
@@ -34,7 +34,5 @@ if (Test-Path $dst) {
 }
 
 Copy-Item -LiteralPath $src -Destination $dst
-Copy-Item -LiteralPath $dst -Destination (Join-Path $releaseDir $names.ReleaseApk) -Force
 $sizeMb = [math]::Round((Get-Item -LiteralPath $dst).Length / 1MB, 1)
 Write-Host "  copied -> dist\$($names.LocalApk)  ($sizeMb MB)"
-Write-Host "  release copy: $($names.ReleaseApk)"

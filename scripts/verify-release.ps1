@@ -7,10 +7,9 @@
 #   3. the setup carries the version; the zip holds pointhub.exe + README.txt +
 #      LICENSE, and the exe inside the zip also carries the version
 #   4. the artifacts are newer than every source file
-#   5. dist\release\ has the ASCII upload copies and their bytes match the local ones
-#   6. the one-off legacy alias (when present, or required by -LegacyAlias)
-#      is byte-identical to the setup
-#   7. with -Remote: the GitHub release asset digest equals the local file
+#   5. with -Remote: the GitHub release asset matches the local file. Assets are
+#      matched by the "-<arch>-setup.exe" / "-<arch>-portable.zip" suffix, so a
+#      Chinese or percent-encoded prefix does not matter.
 #
 # Pure ASCII on purpose: Windows PowerShell 5.1 parses .ps1 files with the ANSI
 # code page unless a BOM is present, so non-ASCII text can break the script.
@@ -19,15 +18,12 @@ param(
     # Version to check. Defaults to [workspace.package] version in Cargo.toml.
     [string]$Version,
     # Also compare against the GitHub release assets (needs gh + network).
-    [switch]$Remote,
-    # Require the one-off old-name setup for 0.28.0 (skipped on later releases).
-    [switch]$LegacyAlias
+    [switch]$Remote
 )
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $dist = Join-Path $root "dist"
-$releaseDir = Join-Path $dist "release"
 . (Join-Path $root "scripts\lib\artifact-names.ps1")
 
 $failures = New-Object System.Collections.ArrayList
@@ -106,37 +102,7 @@ foreach ($a in @($setupPath, $zipPath) | Where-Object { Test-Path $_ } | ForEach
             $a.LastWriteTime, $newest.Name, $newest.LastWriteTime)
 }
 
-# --- 5. ASCII release copies match the local bytes --------------------------
-$pairs = @(
-    @{ Local = $names.LocalSetup; Release = $names.ReleaseSetup },
-    @{ Local = $names.LocalPortable; Release = $names.ReleasePortable }
-)
-foreach ($p in $pairs) {
-    $localPath = Join-Path $dist $p.Local
-    $relPath = Join-Path $releaseDir $p.Release
-    if (-not (Test-Path $localPath)) { continue }
-    $copied = Test-Path $relPath
-    Add-Check ("release copy: " + $p.Release) $copied ""
-    if ($copied) {
-        $h1 = (Get-FileHash $localPath -Algorithm SHA256).Hash.ToLower()
-        $h2 = (Get-FileHash $relPath -Algorithm SHA256).Hash.ToLower()
-        Add-Check ("release bytes match: " + $p.Release) ($h1 -eq $h2) ("local={0}  release={1}" -f $h1.Substring(0, 12), $h2.Substring(0, 12))
-    }
-}
-
-# --- 6. one-off legacy alias ------------------------------------------------
-$legacyPath = Join-Path $releaseDir $names.LegacySetup
-$legacy = Test-Path $legacyPath
-if ($LegacyAlias) {
-    Add-Check ("legacy alias: " + $names.LegacySetup) $legacy "0.28.0 only; rebuild with -LegacySetup"
-}
-if ($legacy -and (Test-Path $setupPath)) {
-    $h1 = (Get-FileHash $setupPath -Algorithm SHA256).Hash.ToLower()
-    $h2 = (Get-FileHash $legacyPath -Algorithm SHA256).Hash.ToLower()
-    Add-Check "legacy alias bytes match setup" ($h1 -eq $h2) $names.LegacySetup
-}
-
-# --- 7. optional: remote assets match the local bytes -----------------------
+# --- 5. optional: remote assets match the local bytes -----------------------
 if ($Remote) {
     # Read gh output as UTF-8: PS 5.1 decodes child-process stdout with the ANSI
     # code page, so a Chinese asset label turned into mojibake and broke JSON
@@ -153,18 +119,29 @@ if ($Remote) {
     if (-not $remoteAssets) {
         Add-Check "remote release v$Version" $false "release not found or gh not available"
     } else {
-        foreach ($p in $pairs) {
-            $localPath = Join-Path $dist $p.Local
+        foreach ($localPath in @($setupPath, $zipPath)) {
             if (-not (Test-Path $localPath)) { continue }
-            $remoteAsset = $remoteAssets | Where-Object { $_.name -eq $p.Release }
+            $leaf = Split-Path $localPath -Leaf
+            # "-x64-setup.exe" / "-x64-portable.zip": the Chinese prefix may be
+            # kept, percent-encoded or dropped by the release; the suffix is stable.
+            $idx = $leaf.IndexOf("-$arch-")
+            if ($idx -lt 0) {
+                Add-Check ("remote has " + $leaf) $false "unexpected file name"
+                continue
+            }
+            $suffix = $leaf.Substring($idx)
+            $remoteAsset = $remoteAssets |
+                Where-Object { $_.name.EndsWith($suffix, [System.StringComparison]::OrdinalIgnoreCase) } |
+                Select-Object -First 1
             if (-not $remoteAsset) {
-                Add-Check ("remote has " + $p.Release) $false "asset missing on the release"
+                Add-Check ("remote has " + $leaf) $false ("no asset ends with " + $suffix)
                 continue
             }
             $localHash = (Get-FileHash $localPath -Algorithm SHA256).Hash.ToLower()
             $digest = ($remoteAsset.digest -replace "^sha256:", "").ToLower()
             $hit = ($digest -and ($localHash -eq $digest) -and ($remoteAsset.size -eq (Get-Item $localPath).Length))
-            Add-Check ("remote bytes match: " + $p.Release) $hit ("local={0}  remote={1}  size={2}" -f $localHash.Substring(0, 12), $digest.Substring(0, [Math]::Min(12, $digest.Length)), $remoteAsset.size)
+            Add-Check ("remote bytes match: " + $remoteAsset.name) $hit (
+                "matched={0}  local={1}  remote={2}  size={3}" -f $suffix, $localHash.Substring(0, 12), $digest.Substring(0, [Math]::Min(12, $digest.Length)), $remoteAsset.size)
         }
     }
 }

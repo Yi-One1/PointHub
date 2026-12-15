@@ -37,3 +37,14 @@ if ($new -ne $raw) {
     [System.IO.File]::WriteAllText($desktopToml, $new, $utf8)
     Write-Host '  synced apps/desktop/src-tauri/Cargo.toml'
 }
+
+# The lockfile repeats the package version twice (root and packages[""]).
+# Match the name/version pair, not every "version" field: dependency versions
+# must stay as resolved.
+$lock = Join-Path $root 'apps/desktop/ui/package-lock.json'
+$raw = [System.IO.File]::ReadAllText($lock)
+$new = [regex]::Replace($raw, '("name"\s*:\s*"pointhub-ui"\s*,\s*"version"\s*:\s*")[^"]+(")', ('${1}' + $version + '${2}'))
+if ($new -ne $raw) {
+    [System.IO.File]::WriteAllText($lock, $new, $utf8)
+    Write-Host '  synced apps/desktop/ui/package-lock.json'
+}

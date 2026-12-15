@@ -65,8 +65,8 @@ Windows 桌面端 + Android 手机端，数据只在本机。
 - Release 资产就是 `dist/` 里的中文名文件原样上传；GitHub 可能把下载 URL 里的中文
   转成百分号编码，属正常现象，API 里的资产名不变。
 - 安卓包不随每次发布提供：最新正式包仍是
-  [v0.18.1](https://github.com/Yi-One1/PointHub/releases/tag/v0.18.1)；0.28.0 只在本机
-  试打过 arm64 包，未上传。
+  [v0.18.1](https://github.com/Yi-One1/PointHub/releases/tag/v0.18.1)；0.28.x 只在本机
+  试打过 arm64 包（0.28.0），未上传。
 
 ## 快速开始
 
@@ -94,7 +94,7 @@ Windows 桌面端 + Android 手机端，数据只在本机。
 - 下载有进度条、百分比与总大小；更新源可配镜像。
 
 0.28.0 曾额外提供一个旧名 `PointHub_v0.28.0_Setup.exe` 给更早版本的更新器，仅此一次；
-后续版本只发中文名新包。
+0.28.0 之前的安装版需先升到 0.28.0，再升 0.28.1。
 
 </details>
 

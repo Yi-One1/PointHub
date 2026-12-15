@@ -1,4 +1,4 @@
-﻿[workspace]
+[workspace]
 resolver = "2"
 members = [
     "crates/ph-core",
@@ -20,7 +20,7 @@ exclude = [
 ]
 
 [workspace.package]
-version = "0.28.0"
+version = "0.28.1"
 edition = "2021"
 rust-version = "1.80"
 license = "MIT"

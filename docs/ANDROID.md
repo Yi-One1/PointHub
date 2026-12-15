@@ -20,7 +20,8 @@ scripts\build-android.bat release --target aarch64
 ```
 
 脚本依次：检查环境 → 构建前端 → 打 Gradle 补丁 → 调 Tauri CLI 出 APK →
-复制到 `dist\积分枢纽PointHub_v<版本>.apk`（已存在则跳过）。
+复制到 `dist\积分枢纽PointHub-v<版本>-arm64.apk`，并同步一份 ASCII 名副本到
+`dist\release\PointHub-v<版本>-arm64.apk`（已存在则跳过）。
 原始产物仍在 `apps/desktop/src-tauri/gen/android/app/build/outputs/apk/`。
 
 ## 环境变量
@@ -54,7 +55,8 @@ scripts\build-android.bat release --target aarch64
 
 - 正式包：release + `aarch64` 单架构，**实测 8.5 MB**（`Cargo.toml` 已开
   `strip = true` + `lto = true`，AGP 默认剥离 native 符号）。不带 `--target` 时
-  会出 universal（4 个 ABI，约 27 MB）；复制脚本优先取 arm64 产物。
+  会出 universal（4 个 ABI，约 27 MB）；universal 不叫 `-arm64`，复制脚本不会拿它
+  冒充单架构包，只复制 `arm64\release\` 下的产物。
 - 调试包：默认 universal（4 个 ABI）并保留调试符号，约 150–180 MB，仅排障用。
 
 ## 界面适配
@@ -76,8 +78,9 @@ REM  debug 大包（约 150–180 MB，带调试信息，排障时用）
 scripts\build-android.bat --target aarch64
 ```
 
-release 构建成功后会自动复制到 `dist\积分枢纽PointHub_v<版本>.apk`，
-和 Windows 包同名同版本（只是扩展名不同）；已存在的产物不会被覆盖。
+release 构建成功后会自动复制到 `dist\积分枢纽PointHub-v<版本>-arm64.apk`，
+命名规则与 Windows 包同一出处（`scripts/lib/artifact-names.ps1`）；发布用 ASCII 名
+`PointHub-v<版本>-arm64.apk` 在 `dist\release\`。已存在的产物不会被覆盖。
 
 `gen/` 整个目录被 git 忽略，`tauri android init` 也会重新生成
 `app/build.gradle.kts`。构建脚本会在编译前调用

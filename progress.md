@@ -2,16 +2,21 @@
 
 > 给新对话看的当前快照：只写结论与可验证事实，过程细节见 `CHANGELOG.md` /
 > `docs/SPEC.md` / `DECISIONS.md`。
-> 最后更新：2026-12-13（开发工具改动），当前版本 **v0.27.1**（已收尾）。
-> 测试基线：`cargo test --workspace` **291**（另 2 条 perf 探针 `#[ignore]`）/
-> `apps/desktop/src-tauri` **68** / `apps/desktop/ui` `npm test` **271**；
-> `npm run build` 通过。
+> 最后更新：2026-12-15（0.28.0 打包改名），当前版本 **v0.28.0**（已提交，待发布）。
+> 测试基线：`cargo test --workspace` **293**（另 2 条 perf 探针 `#[ignore]`）/
+> `apps/desktop/src-tauri` **69** / `apps/desktop/ui` `npm test` **271**；
+> `npm run build` 通过；命名测试 `scripts/tests/artifact-names.tests.ps1` 12 项。
 
 - 仓库：<https://github.com/Yi-One1/PointHub>
 - 最新发布：<https://github.com/Yi-One1/PointHub/releases/tag/v0.27.1>
 
 ## 当前状态
 
+- **0.28.0 打包改名（2026-12-15，待验收）**：本地产物改为
+  `积分枢纽PointHub-v<版本>-<架构>-setup.exe` / `…-portable.zip`；便携版从单 exe
+  改为 zip（exe + README + LICENSE）；发布副本 ASCII 名集中到 `dist\release\`；
+  更新器只认 `-<架构>-setup.exe` / `-<架构>.apk`；0.28.0 的 Release 额外带一个
+  旧名 `PointHub_v0.28.0_Setup.exe` 兼容旧更新器（仅一次）。
 - **预览入口改为 PowerShell（2026-12-13，开发工具）**：`1. 一键启动预览.ps1` 取代 `.bat`；
   中文提示、启动前关闭旧实例、终端实时显示日志、关终端即退软件、软件退出即关终端。
 - **0.27.1 已收尾**：修复「设置-更新点更新没反应」——按运行形态分流、下载流式进度、
@@ -26,6 +31,22 @@
 - 没有其它已知的用户可感知缺陷；下面是「已完成」「关键决策」「未完成的待办」。
 
 ## 一、已完成的事项
+
+### 0.28.0（2026-12-15，MINOR）
+
+- **产物改名**：本地 `积分枢纽PointHub-v<版本>-<架构>-setup.exe` /
+  `…-portable.zip`，发布副本 `PointHub-v<版本>-<架构>-setup.exe` / `…-portable.zip`
+  放在 `dist\release\`；命名只在 `scripts/lib/artifact-names.ps1` 一处维护，
+  架构按构建机推导（x64 / arm64）。旧名 `积分枢纽PointHub_v<版本>.exe` 与
+  `_Setup.exe` 不再产出。
+- **便携版改 zip**：内含 `pointhub.exe`、`README.txt`（版本与架构已填）、`LICENSE`，
+  无外层目录；首次运行仍在同目录生成 `data\`。
+- **更新器只认新名**：Windows 取 `-<架构>-setup.exe`，安卓取 `-<架构>.apk`；
+  便携 zip 与一次性旧名包都不参与自动更新；旧名安装包不会被静默安装。
+- **一次性兼容包**：0.28.0 的 Release 额外上传 `PointHub_v0.28.0_Setup.exe`，
+  给 0.28.0 之前出厂、只认 `_Setup.exe` 的更新器；后续版本不再提供。
+- **自检与测试**：`verify-release.ps1` 增加 zip 内容、发布副本哈希、旧名兼容包检查；
+  新增命名单元测试；workspace 293 / 桌面端 69 / 前端 271 全通过。
 
 ### 0.27.1（2026-12-06，PATCH）
 
@@ -69,6 +90,7 @@
 
 1. **更新按运行形态分流**（D59）：预览版只下载不静默安装；安装版静默覆盖 + 自动重开；
    便携版手动替换。下载流式推送进度，运行安装包白名单限定 updates 目录。
+   更新器只认 `PointHub-v<版本>-<架构>-setup.exe` / `-<架构>.apk`（D60）。
 2. **一次登录 = 应用内窗口，不退回系统浏览器**（D56）：四个 OAuth 平台拿令牌，豆包直接
    登录网页拿会话；导入时一次完成，明细区不再二次登录。
 3. **登录入口只在「账号导入」**（D55）；重复导入同一账号先询问，未回答按保留旧凭据（D54）。
@@ -88,12 +110,15 @@
 16. **图标两套**：完整底板用于桌面 / 安装包，透明标记用于侧栏 / 托盘（D22）。
 17. **版本**：SemVer 2.0.0；不兼容 MAJOR、向下兼容新功能 MINOR、修 bug PATCH。
     发版前先跑全量测试与 `verify-release.ps1`。
+18. **产物命名**（D60）：本地中文名 `…-v<版本>-<架构>-setup.exe` / `-portable.zip`，
+    发布副本 ASCII 名在 `dist/release/`；命名只在 `scripts/lib/artifact-names.ps1` 维护。
 
 ## 三、未完成的待办
 
-- [ ] **验证完整更新链路（0.27.1 发布后第一件事）**：在已安装 0.27.0 的机器上检查更新，
-      确认能看到进度条、安装版静默覆盖并自动重开；再用便携版确认「运行安装包」可用。
-      这次修复只有跨版本才能真实验证。
+- [ ] **验证完整更新链路（发布 0.28.0 后第一件事）**：在已安装 0.27.1 的机器上检查更新，
+      确认能拿到 `PointHub-v0.28.0-x64-setup.exe`、看到进度条、静默覆盖并自动重开；
+      再用 0.27.0 之前的旧版确认它会从 Release 取到 `PointHub_v0.28.0_Setup.exe`。
+      这一步只有跨版本才能真实验证。
 - [ ] **Android 0.19.0–0.27.1 未出包**：最新正式 APK 仍是 0.18.1；下次发安卓先升版本、
       按 `docs/ANDROID.md` 重打、补真机验证。
 - [ ] **真机 / 双机验证欠账**：安卓真机安装与连续多日签到、断网补签、跨设备
@@ -125,19 +150,21 @@
 
 | 项 | 值 |
 |---|---|
-| Windows 正式包 | `dist/积分枢纽PointHub_v0.27.1.exe`（便携）+ `_Setup.exe`（安装） |
-| Release 资产 | ASCII 名副本 `PointHub_v0.27.1.exe` / `_Setup.exe`（与中文名逐字节相同） |
+| Windows 正式包 | `dist/积分枢纽PointHub-v<版本>-x64-setup.exe`（安装）+ `…-portable.zip`（便携） |
+| Release 资产 | `dist/release/PointHub-v<版本>-x64-setup.exe` / `…-portable.zip`（ASCII 名，逐字节相同）；0.28.0 另加 `PointHub_v0.28.0_Setup.exe` |
+| 命名规则 | `scripts/lib/artifact-names.ps1`（打包、自检、安卓复制共用） |
 | 数据目录 | 发行版 `<exe 所在目录>\data`；预览默认复制已安装数据到 `dist\preview-clone\data`（D20） |
 | 网页登录数据 | `data/web-login/<vendor>/`（每个平台独立） |
 | 局域网地址 | `http://<PC 内网 IP>:47821`，配对码见设置页 |
 | 预览启动 | 运行 `1. 一键启动预览.ps1`（默认已安装数据副本；`-Refresh` 重克隆；关终端即退软件） |
-| Windows 打包 | `pwsh -File scripts/build-windows.ps1 -Installer`；`-SkipTests` 跳过重复测试 |
-| 版本同步 | `pwsh -File scripts/sync-version.ps1` |
+| Windows 打包 | `pwsh -File scripts/build-windows.ps1 -Installer`；`-SkipTests` 跳过重复测试；0.28.0 再加 `-LegacySetup` |
+| 版本同步 | `pwsh -File scripts/sync-version.ps1`（含 package-lock.json） |
 | 前端测试 | `cd apps\desktop\ui; npm test`（271 项） |
-| Rust 测试 | `cargo test --workspace`（291 项，另 2 条 perf 探针需 `--ignored`） |
-| 桌面端测试 | `cd apps\desktop\src-tauri; cargo test`（68 项） |
+| Rust 测试 | `cargo test --workspace`（293 项，另 2 条 perf 探针需 `--ignored`） |
+| 桌面端测试 | `cd apps\desktop\src-tauri; cargo test`（69 项） |
+| 命名测试 | `pwsh -File scripts/tests/artifact-names.tests.ps1`（12 项） |
 | 前端构建 | `cd apps\desktop\ui; npm run build` |
-| 发布自检 | `pwsh -File scripts/verify-release.ps1`（加 `-Remote` 比对 Release 资产哈希） |
+| 发布自检 | `pwsh -File scripts/verify-release.ps1`（0.28.0 加 `-LegacyAlias`；`-Remote` 比对 Release 资产哈希） |
 | CI | `.github/workflows/test.yml`：workspace + 桌面端 + 前端 + build，推送 `main` 即跑 |
 | 排障 | `phctl doctor` / `phctl status --data-dir <目录>`；日志在 `logs/` |
 | 推送 | `git push origin main`；若 HTTPS 代理拦截，用 SSH：`git push git@github.com:Yi-One1/PointHub.git main` |

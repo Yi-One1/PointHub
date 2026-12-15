@@ -99,7 +99,7 @@ Qoder 问 `userinfo`，WorkBuddy 读 JWT `sub`，华为云码道问 `caller-iden
 
 ### 手机上也能用（Android App）
 
-装 `积分枢纽PointHub_v<版本>.apk` 后，设置页「连接方式」里有两种运行模式：
+装 `积分枢纽PointHub-v<版本>-arm64.apk` 后，设置页「连接方式」里有两种运行模式：
 
 - **本机模式**：账号导入、签到、历史都在手机上，自己管自己；
 - **连接电脑**：手机只做遥控器——看电脑上的账号与积分、请求电脑代签；
@@ -165,7 +165,8 @@ Qoder 问 `userinfo`，WorkBuddy 读 JWT `sub`，华为云码道问 `caller-iden
 - **更新（安装版）**：下载完成后**静默覆盖安装并自动重新打开**，不再弹出安装向导。
   安装过程中窗口会关闭，这是正常现象；
 - **预览版 / 便携版**：不会自动覆盖安装；下载完成后出现「运行安装包」按钮，
-  点它拉起安装向导，按提示完成。便携 exe 仍需退出后手动替换；
+  点它拉起安装向导，按提示完成。便携包是 zip，不参与自动更新，想继续用便携版
+  请到 Release 手动下载 zip、退出程序后解压覆盖；
 - **安卓**：应用内下载 APK 并打开系统安装器（首次需允许「安装未知应用」，返回后自动续装）；
 - **手动下载**：始终可点，直接打开 GitHub Releases；
 - **总览提示**：有新版本时总览右侧显示「有新版本 vX.X.X 可更新」，点击跳到
@@ -176,9 +177,11 @@ Qoder 问 `userinfo`，WorkBuddy 读 JWT `sub`，华为云码道问 `caller-iden
 装不装、什么时候装，由你决定；安装版点下「更新」后不需要你再操作，
 预览版与便携版会多一步安装向导。
 
-> 两个边界：① 无感更新从**包含本功能的版本**开始生效，从更旧的版本第一次升级到
-> 本版本时仍会走一次安装向导；② Release 需要同时上传 `_Setup.exe`，只发便携包的
-> 版本会退回手动替换。
+> 三个边界：① 无感更新从**包含本功能的版本**开始生效，从更旧的版本第一次升级到
+> 本版本时仍会走一次安装向导；② Release 必须上传
+> `PointHub-v<版本>-<架构>-setup.exe`，只发便携 zip 的版本会退回手动替换；
+> ③ 0.28.0 额外带了一个旧名 `PointHub_v0.28.0_Setup.exe`，只给 0.28.0 之前出厂、
+> 只认 `_Setup.exe` 的更新器用，后续版本不再提供。
 
 ### Qoder CN 的现状（重要）
 
@@ -207,7 +210,8 @@ PointHub/
 │   ├── src-tauri/           Tauri 2 外壳：托盘、悬浮球、开机自启、通知
 │   └── ui/                  React + TypeScript 界面（双端复用）
 ├── docs/                    SPEC / 架构 / ADR
-├── scripts/                 构建与打包脚本
+├── packaging/               便携 zip 里的说明模板
+├── scripts/                 构建与打包脚本（lib/artifact-names.ps1 是命名唯一来源）
 ├── progress.md              当前进展交接（新对话先看）
 ├── DECISIONS.md             决策台账
 └── CONTEXT.md               术语表
@@ -267,29 +271,44 @@ cd ../src-tauri && npx @tauri-apps/cli dev
 ### 打包
 
 ```powershell
-# 便携 exe（日常只要这个）
-pwsh -NoProfile -File scripts/build-windows.ps1
-
-# 便携 exe + 安装包（发版默认带上；安装版才能无感更新）
+# 便携 zip + 安装包（发版默认两个都出）
 pwsh -NoProfile -File scripts/build-windows.ps1 -Installer
+
+# 0.28.0 发布用：额外补一个旧名安装包，给旧版更新器
+pwsh -NoProfile -File scripts/build-windows.ps1 -Installer -LegacySetup
 ```
 
-产物在 `dist/`，命名格式 `积分枢纽PointHub_v<版本>.exe`（便携）与
-`积分枢纽PointHub_v<版本>_Setup.exe`（安装）；安卓包见 `docs/ANDROID.md`
-（targetSdk 固定 36，绕开 Android 17 本地网络保护）。
+产物在 `dist/`：
 
-上传 GitHub Release 时另存一份 ASCII 名副本（`PointHub_v<版本>.exe` / `.apk`），
-与中文名文件**逐字节相同**，只为避开下载链接的 URL 编码问题；两套并存不是命名漂移。
+| 文件 | 说明 |
+|---|---|
+| `积分枢纽PointHub-v<版本>-<架构>-setup.exe` | 安装包，安装版才能无感更新 |
+| `积分枢纽PointHub-v<版本>-<架构>-portable.zip` | 便携包，解压即用 |
+
+上传 GitHub 用的 ASCII 名副本在 `dist/release/`（`PointHub-v<版本>-<架构>-setup.exe`
+与 `…-portable.zip`），与本地区文件**逐字节相同**，只为避开中文资产名被过滤或改写；
+两套并存不是命名漂移。命名规则只在 `scripts/lib/artifact-names.ps1` 一处维护，
+架构按构建机推导（x64 / arm64）。安卓包见 `docs/ANDROID.md`
+（`积分枢纽PointHub-v<版本>-arm64.apk`；targetSdk 固定 36，绕开 Android 17 本地网络保护）。
+
+便携 zip 里是 `pointhub.exe`、`README.txt`（版本与架构已填好）和 `LICENSE`，
+没有外层文件夹；`data/` 由程序首次运行生成。
 
 打包后先自检，再上传：
 
 ```powershell
-pwsh -NoProfile -File scripts/verify-release.ps1
+pwsh -NoProfile -File scripts/verify-release.ps1              # 通用检查
+pwsh -NoProfile -File scripts/verify-release.ps1 -LegacyAlias # 0.28.0：要求旧名包存在
 ```
 
-它核对三件事：版本在 Cargo / package.json / tauri.conf / 产物 FileVersion 四处一致；
-**产物比最新源码新**（这一条专门抓「拿昨天的包当今天的发」）；加 `-Remote` 时还比对
-GitHub Release 资产与本地的 SHA-256。任何一项不通过就以非 0 退出。
+它核对：版本在 Cargo / package.json / package-lock / tauri.conf / 产物 FileVersion
+五处一致；**产物比最新源码新**（这一条专门抓「拿昨天的包当今天的发」）；zip 里只有
+根级三个文件且 exe 版本对得上；`dist/release/` 副本与本地区字节一致；加 `-Remote`
+时还比对 GitHub Release 资产与本地的 SHA-256。任何一项不通过都以非 0 退出。
+
+**0.28.0 是一次性过渡**：Release 除两个新名资产外，再传一个
+`PointHub_v0.28.0_Setup.exe`，给只认 `_Setup.exe` 的旧更新器。之后的版本只发新名，
+`-LegacySetup` 不要再用。
 
 ### 图标
 
@@ -321,7 +340,7 @@ GitHub Release 资产与本地的 SHA-256。任何一项不通过就以非 0 退
 
 | 指标 | 数值 |
 |---|---|
-| 便携 exe 体积 | 6.1 MB（0.27.1 实测，安装包 2.6 MB） |
+| 便携 zip 体积 | 3.1 MB（0.28.0 实测，内含 6.1 MB 的 exe；安装包 2.6 MB） |
 | 空闲内存 | 约 78 MB |
 | 冷启动到可见界面 | 1 秒内 |
 
@@ -432,9 +451,14 @@ phctl plan                                    # 每个账号下次执行时间
       下载显示进度条、百分比与总大小，开始 / 完成 / 失败都有提示；预览版不再静默覆盖，
       下载后可点「运行安装包」；安装版仍静默覆盖并自动重启
       （Windows 便携 + 安装包；不出 APK）
+- [x] **v0.28.0**：打包改名为 `中文名PointHub-v<版本>-<架构>-setup.exe` /
+      `…-portable.zip`，便携版从单 exe 改为 zip（exe + 说明 + LICENSE）；发布副本
+      ASCII 名集中在 `dist/release/`，更新器只认新名；0.28.0 的 Release 额外带一个
+      旧名 `PointHub_v0.28.0_Setup.exe` 兼容旧更新器（仅此一次）
+      （Windows 便携 zip + 安装包；APK 命名同步改，但本次不出 APK）
 - 更早版本（v0.16–v0.21.1）的逐版说明见 `CHANGELOG.md`
 
-最新发布：<https://github.com/Yi-One1/PointHub/releases/tag/v0.27.1>
+最新发布：<https://github.com/Yi-One1/PointHub/releases/tag/v0.28.0>
 
 当前状态与新对话接手说明见 `progress.md`；需求逐条对照见 `docs/SPEC.md`，
 重大取舍见 `DECISIONS.md`。

@@ -6,6 +6,32 @@
 > **产物不覆盖**：`dist/` 里已出的包视为交付历史，构建脚本拒绝覆盖或删除。
 > 要再出一版，先升 `Cargo.toml` 的 `[workspace.package] version`。
 
+## [0.28.0] - 2026-12-15
+
+> **MINOR**：产物命名与更新器识别规则变更（0.x 阶段按 MINOR），便携版改为便携 zip。
+
+**新增**
+
+- 便携版改为 zip：`积分枢纽PointHub-v<版本>-<架构>-portable.zip`，内含
+  `pointhub.exe`、`README.txt`（版本与架构已填好）与 `LICENSE`，解压即用；
+  `data\` 仍由程序首次运行在 exe 同目录生成。
+- 发布副本集中到 `dist\release\`：`PointHub-v<版本>-<架构>-setup.exe` 与
+  `…-portable.zip`，与中文名文件逐字节相同，避免中文资产名被过滤或改写。
+- 命名规则集中在 `scripts/lib/artifact-names.ps1`，架构按构建机推导（x64 / arm64）；
+  新增命名单元测试。
+
+**变更**
+
+- 本地产物改名为 `积分枢纽PointHub-v<版本>-<架构>-setup.exe` 与
+  `…-portable.zip`；旧的 `积分枢纽PointHub_v<版本>.exe`、`_Setup.exe` 不再产出。
+- 更新器只认新名：Windows 取 `-<架构>-setup.exe`，安卓取 `-<架构>.apk`；
+  便携 zip 与旧名安装包都不参与自动更新，旧名安装包也不会触发静默安装。
+
+**兼容**
+
+- 0.28.0 的 Release 额外提供 `PointHub_v0.28.0_Setup.exe`，供 0.28.0 之前出厂、
+  只认 `_Setup.exe` 的更新器升级；仅此一次。构建时加 `-LegacySetup` 生成。
+
 ## [0.27.1] - 2026-12-06
 
 > **PATCH**：全部为向下兼容的问题修正与界面反馈补齐，接口与数据结构未破坏。

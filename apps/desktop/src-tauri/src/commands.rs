@@ -1465,6 +1465,8 @@ pub(crate) async fn ask_reimport(app: &AppHandle, vendor: Vendor, label: &str) -
         return false;
     }
     // 授权窗口可能盖在主窗口上面：先把主窗口叫到前面，弹窗才看得见。
+    // 手机上没有最小化概念，unminimize 也是桌面端专有 API。
+    #[cfg(desktop)]
     let _ = main.unminimize();
     let _ = main.set_focus();
     let request_id = format!(

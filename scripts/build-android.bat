@@ -38,7 +38,7 @@ echo   NDK_HOME=%NDK_HOME%
 echo   TARGET_DIR=%CARGO_TARGET_DIR%
 
 echo [1/3] sync version
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0sync-version.ps1"
+pwsh -NoProfile -File "%~dp0sync-version.ps1"
 if errorlevel 1 ( echo   ERROR: version sync failed & exit /b 1 )
 
 echo [2/3] build frontend
@@ -48,11 +48,11 @@ if errorlevel 1 ( popd & echo   ERROR: frontend build failed & exit /b 1 )
 popd
 
 echo [2/3] gradle patch (tracked; gen/ is gitignored)
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0patch-android-gradle.ps1"
+pwsh -NoProfile -File "%~dp0patch-android-gradle.ps1"
 if errorlevel 1 ( echo   ERROR: gradle patch failed & exit /b 1 )
 
 echo [2/3] android sources patch (WorkManager worker + notification)
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0patch-android-sources.ps1"
+pwsh -NoProfile -File "%~dp0patch-android-sources.ps1"
 if errorlevel 1 ( echo   ERROR: android sources patch failed & exit /b 1 )
 
 echo [2/3] app icons (Windows bundle + Android mipmaps)
@@ -86,7 +86,7 @@ if not "%RC%"=="0" (
 echo.
 echo BUILD OK
 if "%IS_RELEASE%"=="1" (
-  powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0copy-android-release.ps1"
+  pwsh -NoProfile -File "%~dp0copy-android-release.ps1"
 )
 for /r "%APP_DIR%\src-tauri\gen\android\app\build\outputs\apk" %%f in (*.apk) do echo   %%f
 endlocal

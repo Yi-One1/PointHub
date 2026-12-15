@@ -26,17 +26,18 @@ scripts\build-android.bat release --target aarch64
 
 ## 环境变量
 
-脚本里有默认值，都可以用同名环境变量覆盖：
+`ANDROID_HOME` 与 `JAVA_HOME` 必须自己设置（用户环境变量即可），脚本不再内置本机路径：
 
-| 变量 | 默认值 |
+| 变量 | 说明 |
 |---|---|
-| `ANDROID_HOME` | `D:\APP\Android\AndroidSDK` |
-| `JAVA_HOME` | `D:\APP\Android\Android Studio\jbr` |
-| `NDK_HOME` | `%ANDROID_HOME%\ndk\30.0.16248370` |
-| `CARGO_TARGET_DIR` | `E:\Cache\Android_Build\target` |
+| `ANDROID_HOME` | Android SDK 根目录（含 `platform-tools\`、`ndk\`） |
+| `JAVA_HOME` | JDK 根目录（含 `bin\java.exe`） |
+| `NDK_HOME` | 可选，默认 `%ANDROID_HOME%\ndk\30.0.16248370` |
+| `CARGO_TARGET_DIR` | 可选，默认 `E:\Cache\Android_Build\target` |
 
-`CARGO_TARGET_DIR` 必须是**纯英文、无空格**路径（当前默认
-`E:\Cache\Android_Build\target`），这是坑 1 的绕法，不是可选项。
+`CARGO_TARGET_DIR` 必须是**纯英文、无空格**路径，这是坑 1 的绕法，不是可选项。
+构建脚本用 **PowerShell 7（`pwsh`）** 调用补丁脚本，Windows PowerShell 5.1 会因模块路径
+继承问题找不到 `Get-FileHash`。
 
 ## 关于 `src-tauri/package.json`
 

@@ -27,6 +27,12 @@
 - 更新器只认新名：Windows 取 `-<架构>-setup.exe`，安卓取 `-<架构>.apk`；
   便携 zip 与旧名安装包都不参与自动更新，旧名安装包也不会触发静默安装。
 
+**修复**
+
+- 安卓构建脚本里的 PowerShell 调用改用 `pwsh`（PowerShell 7）：从 pwsh 7 派生的
+  Windows PowerShell 5.1 会继承 PS7 的模块路径，导致补丁脚本找不到 `Get-FileHash`。
+- 移动端编译不再调用桌面专用的 `unminimize()`，安卓目标可正常编译。
+
 **兼容**
 
 - 0.28.0 的 Release 额外提供 `PointHub_v0.28.0_Setup.exe`，供 0.28.0 之前出厂、

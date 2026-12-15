@@ -2,17 +2,17 @@
 
 > 给新对话看的当前快照：只写结论与可验证事实，过程细节见 `CHANGELOG.md` /
 > `docs/SPEC.md` / `DECISIONS.md`。
-> 最后更新：2026-12-15（0.28.0 打包改名），当前版本 **v0.28.0**（已提交，待发布）。
+> 最后更新：2026-12-15（0.28.0 发布），当前版本 **v0.28.0**（已发布）。
 > 测试基线：`cargo test --workspace` **293**（另 2 条 perf 探针 `#[ignore]`）/
 > `apps/desktop/src-tauri` **69** / `apps/desktop/ui` `npm test` **271**；
 > `npm run build` 通过；命名测试 `scripts/tests/artifact-names.tests.ps1` 12 项。
 
 - 仓库：<https://github.com/Yi-One1/PointHub>
-- 最新发布：<https://github.com/Yi-One1/PointHub/releases/tag/v0.27.1>
+- 最新发布：<https://github.com/Yi-One1/PointHub/releases/tag/v0.28.0>
 
 ## 当前状态
 
-- **0.28.0 打包改名（2026-12-15，待验收）**：本地产物改为
+- **0.28.0 打包改名（2026-12-15，已发布）**：本地产物改为
   `积分枢纽PointHub-v<版本>-<架构>-setup.exe` / `…-portable.zip`；便携版从单 exe
   改为 zip（exe + README + LICENSE）；发布副本 ASCII 名集中到 `dist\release\`；
   更新器只认 `-<架构>-setup.exe` / `-<架构>.apk`；0.28.0 的 Release 额外带一个
@@ -26,7 +26,8 @@
 - **0.27.0 的 G8 / G9 已完成并验收通过**：豆包「客户端签到」打开官方客户端；
   桌面与开始菜单快捷方式改用中文名。
 - **千问办公不接入**：已确认官方没有每日积分签到，无代码改动。
-- **Android 最新正式 APK 仍是 0.18.1**；0.19.0–0.27.1 只发 Windows。下次发安卓前先升版本、
+- **Android 最新正式 APK 仍是 0.18.1**；0.19.0–0.27.1 只发 Windows。0.28.0 在本机
+  试打了 arm64 APK（仅验收，不进 Release）。下次发安卓前先升版本、
   按 `docs/ANDROID.md` 重打并补真机验证。
 - 没有其它已知的用户可感知缺陷；下面是「已完成」「关键决策」「未完成的待办」。
 
@@ -47,6 +48,9 @@
   给 0.28.0 之前出厂、只认 `_Setup.exe` 的更新器；后续版本不再提供。
 - **自检与测试**：`verify-release.ps1` 增加 zip 内容、发布副本哈希、旧名兼容包检查；
   新增命名单元测试；workspace 293 / 桌面端 69 / 前端 271 全通过。
+- **安卓构建链修复**：`build-android.bat` 改用 `pwsh`（5.1 会继承 PS7 模块路径、
+  找不到 `Get-FileHash`）；`unminimize()` 加 `#[cfg(desktop)]`，移动端可编译。
+  本机试打 `arm64` APK 通过（18.2 MB），按约定不进 Release。
 
 ### 0.27.1（2026-12-06，PATCH）
 
@@ -158,6 +162,7 @@
 | 局域网地址 | `http://<PC 内网 IP>:47821`，配对码见设置页 |
 | 预览启动 | 运行 `1. 一键启动预览.ps1`（默认已安装数据副本；`-Refresh` 重克隆；关终端即退软件） |
 | Windows 打包 | `pwsh -File scripts/build-windows.ps1 -Installer`；`-SkipTests` 跳过重复测试；0.28.0 再加 `-LegacySetup` |
+| 安卓打包 | `scripts\build-android.bat release --target aarch64`（需 `ANDROID_HOME` / `JAVA_HOME`；脚本用 pwsh） |
 | 版本同步 | `pwsh -File scripts/sync-version.ps1`（含 package-lock.json） |
 | 前端测试 | `cd apps\desktop\ui; npm test`（271 项） |
 | Rust 测试 | `cargo test --workspace`（293 项，另 2 条 perf 探针需 `--ignored`） |
@@ -183,6 +188,6 @@
 ## 六、接手时的第一件事
 
 1. 先看本文件的「当前状态」与「未完成的待办」。
-2. 改代码前跑一遍全量测试，确认基线（291 / 68 / 271）。
+2. 改代码前跑一遍全量测试，确认基线（293 / 69 / 271）。
 3. 改完按组验收：代码 + 测试 → 文档 → 本地 commit → 用户验收 → 下一组。
 4. 发版前按 SemVer 判定并写进提交信息；打包后先 `verify-release.ps1` 再上传。

@@ -17,8 +17,8 @@ REM  UTF-8 Chinese comments here will corrupt parsing.
 REM ===========================================================================
 setlocal enabledelayedexpansion
 
-if "%ANDROID_HOME%"=="" set "ANDROID_HOME=D:\APP\Android\AndroidSDK"
-if "%JAVA_HOME%"==""    set "JAVA_HOME=D:\APP\Android\Android Studio\jbr"
+if "%ANDROID_HOME%"=="" ( echo   ERROR: ANDROID_HOME is not set & exit /b 1 )
+if "%JAVA_HOME%"==""    ( echo   ERROR: JAVA_HOME is not set & exit /b 1 )
 if "%NDK_HOME%"==""     set "NDK_HOME=%ANDROID_HOME%\ndk\30.0.16248370"
 if "%CARGO_TARGET_DIR%"=="" set "CARGO_TARGET_DIR=E:\Cache\Android_Build\target"
 

@@ -2136,7 +2136,7 @@ fn windows_update_plan(
     recorded_install_dir: Option<&Path>,
     is_debug: bool,
 ) -> WindowsUpdatePlan {
-    if !asset_name.to_ascii_lowercase().ends_with("_setup.exe") {
+    if !ph_update::is_setup_asset(asset_name) {
         return WindowsUpdatePlan::Manual;
     }
     if is_debug {
@@ -2308,7 +2308,7 @@ pub async fn update_apply(
                 }
                 WindowsUpdatePlan::Manual => Ok(UpdateApplyView {
                     action: "downloaded".into(),
-                    detail: if asset.name.to_ascii_lowercase().ends_with("_setup.exe") {
+                    detail: if ph_update::is_setup_asset(&asset.name) {
                         match install_form() {
                             InstallForm::Preview => {
                                 "当前是预览版，更新包已下载。点「运行安装包」按提示完成安装。"
@@ -2317,7 +2317,7 @@ pub async fn update_apply(
                             _ => "已下载安装包；点「运行安装包」按提示完成安装。".into(),
                         }
                     } else {
-                        "已下载便携版；请退出本程序后用它替换旧文件".into()
+                        "已下载便携包；请退出本程序后解压覆盖旧文件".into()
                     },
                     version: release.version,
                     path: Some(path.display().to_string()),
@@ -2409,7 +2409,7 @@ mod update_plan_tests {
         let install = Path::new(r"C:\Users\me\AppData\Local\PointHub");
         assert_eq!(
             windows_update_plan(
-                "PointHub_0.26.0_x64_Setup.exe",
+                "PointHub-v0.28.0-x64-setup.exe",
                 Some(exe),
                 Some(install),
                 false
@@ -2420,7 +2420,7 @@ mod update_plan_tests {
         let install_other = Path::new(r"c:\users\me\appdata\local\pointHub\");
         assert!(matches!(
             windows_update_plan(
-                "PointHub_0.26.0_x64_Setup.exe",
+                "PointHub-v0.28.0-x64-setup.exe",
                 Some(exe),
                 Some(install_other),
                 false
@@ -2436,7 +2436,7 @@ mod update_plan_tests {
         // 便携运行：目录与安装记录不一致。
         assert_eq!(
             windows_update_plan(
-                "PointHub_0.26.0_x64_Setup.exe",
+                "PointHub-v0.28.0-x64-setup.exe",
                 Some(exe),
                 Some(install),
                 false
@@ -2445,15 +2445,31 @@ mod update_plan_tests {
         );
         // 没有安装记录（从未装过）。
         assert_eq!(
-            windows_update_plan("PointHub_0.26.0_x64_Setup.exe", Some(exe), None, false),
+            windows_update_plan("PointHub-v0.28.0-x64-setup.exe", Some(exe), None, false),
             WindowsUpdatePlan::Manual
         );
         // 没有安装包（只有便携 exe）不能静默覆盖。
         assert_eq!(
             windows_update_plan(
-                "PointHub_0.26.0_x64.exe",
+                "PointHub-v0.28.0-x64-portable.zip",
                 Some(exe),
                 Some(exe.parent().unwrap()),
+                false
+            ),
+            WindowsUpdatePlan::Manual
+        );
+    }
+
+    #[test]
+    fn legacy_setup_name_never_installs_silently() {
+        // 旧名安装包只发给旧版更新器，新版认不出就不该走静默覆盖。
+        let exe = Path::new(r"C:\Users\me\AppData\Local\PointHub\pointhub.exe");
+        let install = Path::new(r"C:\Users\me\AppData\Local\PointHub");
+        assert_eq!(
+            windows_update_plan(
+                "PointHub_v0.28.0_Setup.exe",
+                Some(exe),
+                Some(install),
                 false
             ),
             WindowsUpdatePlan::Manual
@@ -2467,7 +2483,7 @@ mod update_plan_tests {
         let install = Path::new(r"C:\Users\me\AppData\Local\PointHub");
         assert_eq!(
             windows_update_plan(
-                "PointHub_0.26.0_x64_Setup.exe",
+                "PointHub-v0.28.0-x64-setup.exe",
                 Some(exe),
                 Some(install),
                 true
@@ -2504,7 +2520,7 @@ mod update_plan_tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
-        let inside = dir.join("PointHub_0.27.1_x64_Setup.exe");
+        let inside = dir.join("PointHub-v0.28.0-x64-setup.exe");
         std::fs::write(&inside, b"x").unwrap();
         assert!(verify_installer_path(&inside, &dir).is_ok());
         assert_eq!(latest_installer(&dir), Some(inside.clone()));

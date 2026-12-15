@@ -188,7 +188,7 @@ export default function SettingsScreen({
   // 旧后端没有这个字段时按安装版处理，保持原有行为。
   const installForm = update?.install_form ?? "installed";
   const isSetupAsset =
-    update?.latest?.asset?.name.toLowerCase().endsWith("_setup.exe") ?? false;
+    update?.latest?.asset?.name.toLowerCase().endsWith("-setup.exe") ?? false;
 
   const applyUpdate = async () => {
     setApplying(true);
@@ -205,9 +205,9 @@ export default function SettingsScreen({
       } else if (r.action === "installing") {
         notify("安装包已启动，应用即将重新打开", "ok");
       } else if (r.action === "downloaded") {
-        // 只有安装包可以「运行」；便携版 exe 需要用户自己替换文件。
+        // 只有安装包可以「运行」；便携包是 zip，需要用户自己解压替换。
         if (isSetupAsset) setInstallerPath(r.path);
-        notify(isSetupAsset ? "更新包已下载" : "便携版已下载", "ok");
+        notify(isSetupAsset ? "更新包已下载" : "便携包已下载", "ok");
       } else if (r.action === "permission") {
         notify("需要先允许安装未知应用", "warn");
       } else {

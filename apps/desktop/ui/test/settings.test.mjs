@@ -242,7 +242,7 @@ test("安装版更新：静默安装、自动重启，不再让人点向导", ()
   assert.match(SCREEN, /r\.action === "installing"/);
   assert.match(SCREEN, /自动下载、静默安装并重新打开/);
   assert.match(TYPES, /latest \| installing \| installer \| downloaded \| permission/);
-  // 后端只对 _Setup.exe 走静默安装；便携版仍提示手动替换。
+  // 后端只对 -setup.exe 走静默安装；便携包是 zip，仍提示手动解压替换。
   assert.match(COMMANDS, /windows_update_plan/);
   assert.match(COMMANDS, /spawn_silent_install/);
   assert.match(COMMANDS, /raw_arg/);
@@ -257,6 +257,9 @@ test("预览版/便携版更新：先说明形态，再给「运行安装包」�
   assert.match(SCREEN, /当前是便携版/);
   assert.match(SCREEN, /installForm === "installed"/);
   assert.match(SCREEN, /运行安装包/);
+  // 只认新命名 …-setup.exe；旧名 _Setup.exe 不参与「运行安装包」。
+  assert.match(SCREEN, /toLowerCase\(\)\.endsWith\("-setup\.exe"\)/);
+  assert.doesNotMatch(SCREEN, /endsWith\("_setup\.exe"\)/);
   // 「运行安装包」只调专用命令，不从前端传任意程序路径给系统。
   assert.match(API, /updateRunInstaller/);
   assert.match(COMMANDS, /pub async fn update_run_installer/);

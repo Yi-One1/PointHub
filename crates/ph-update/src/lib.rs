@@ -26,6 +26,40 @@ pub enum Target {
     Android,
 }
 
+/// 产物名里的架构标记，与 `scripts/build-windows.ps1` 的推导规则一致：
+/// x86_64 → `x64`，aarch64 → `arm64`。其它架构返回编译器自己的名字，
+/// 匹配不到资产就当作「没有更新」，绝不装错包。
+pub fn arch() -> &'static str {
+    #[cfg(target_arch = "x86_64")]
+    {
+        "x64"
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        "arm64"
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        std::env::consts::ARCH
+    }
+}
+
+/// 当前平台要匹配的资产名后缀：`-x64-setup.exe` / `-arm64.apk`。
+fn asset_suffix(target: Target) -> String {
+    match target {
+        Target::Windows => format!("-{}-setup.exe", arch()),
+        Target::Android => format!("-{}.apk", arch()),
+    }
+}
+
+/// 资产名是不是安装包（新命名 `…-setup.exe`）。
+///
+/// 便携版是 zip，不能自己替换自己；只有 setup 才走静默覆盖。
+/// 一次性发出的旧名 `…_Setup.exe` 只给旧版更新器用，这里刻意不认。
+pub fn is_setup_asset(name: &str) -> bool {
+    name.to_ascii_lowercase().ends_with("-setup.exe")
+}
+
 impl Target {
     /// 编译期确定，不做运行期判断：Windows 包里永远不会有 Android 分支。
     pub fn current() -> Self {
@@ -149,35 +183,24 @@ pub fn parse_release(body: &Value, s: &UpdateSettings, target: Target) -> Result
     })
 }
 
-/// 在资产列表里挑出当前平台该下载的那个。
+/// 在资产列表里挑出当前平台、当前架构该下载的那一个。
 ///
-/// Windows 优先 `_Setup.exe`：便携版的 exe 无法在运行中替换自己，
-/// 安装包才会走「覆盖安装」流程。安卓排除带 `debug` 的排障包。
+/// 只认新命名：`PointHub-v<版本>-<架构>-setup.exe` / `…-<架构>.apk`。
+/// 便携包是 zip、旧名安装包是给旧版更新器的一次性兼容文件，都不在这里匹配。
 fn pick_asset(assets: &[Value], target: Target) -> Option<(String, String, Option<u64>)> {
-    let candidates: Vec<(String, String, Option<u64>)> = assets
-        .iter()
-        .filter_map(|a| {
-            let name = a.get("name").and_then(Value::as_str)?.to_string();
-            let url = a
-                .get("browser_download_url")
-                .and_then(Value::as_str)?
-                .to_string();
-            let size = a.get("size").and_then(Value::as_u64);
-            Some((name, url, size))
-        })
-        .collect();
-
-    let lower = |s: &str| s.to_ascii_lowercase();
-    let chosen = match target {
-        Target::Windows => candidates
-            .iter()
-            .find(|(n, _, _)| lower(n).ends_with("_setup.exe"))
-            .or_else(|| candidates.iter().find(|(n, _, _)| lower(n).ends_with(".exe"))),
-        Target::Android => candidates
-            .iter()
-            .find(|(n, _, _)| lower(n).ends_with(".apk") && !lower(n).contains("debug")),
-    };
-    chosen.cloned()
+    let suffix = asset_suffix(target);
+    assets.iter().find_map(|a| {
+        let name = a.get("name").and_then(Value::as_str)?;
+        if !name.to_ascii_lowercase().ends_with(&suffix) {
+            return None;
+        }
+        let url = a
+            .get("browser_download_url")
+            .and_then(Value::as_str)?
+            .to_string();
+        let size = a.get("size").and_then(Value::as_u64);
+        Some((name.to_string(), url, size))
+    })
 }
 
 fn build_client() -> Result<reqwest::Client> {
@@ -391,7 +414,7 @@ mod tests {
             "tag_name": "v0.5.0",
             "html_url": "https://github.com/Yi-One1/PointHub/releases/tag/v0.5.0",
             "assets": [
-                {"name": "setup.exe", "browser_download_url": "https://github.com/a/setup.exe", "size": 10}
+                {"name": format!("PointHub-v0.5.0-{}-setup.exe", arch()), "browser_download_url": "https://github.com/a/setup.exe", "size": 10}
             ]
         });
         let r = parse_release(&body, &mirror(), Target::Windows).unwrap();
@@ -401,34 +424,72 @@ mod tests {
         );
     }
 
+    /// 测试里用的「另一种架构」，保证与当前构建架构不同。
+    fn other_arch() -> &'static str {
+        if arch() == "x64" {
+            "arm64"
+        } else {
+            "x64"
+        }
+    }
+
     #[test]
-    fn windows_prefers_setup_over_portable() {
+    fn windows_picks_current_arch_setup_only() {
+        let cur = arch();
+        let other = other_arch();
         let body = json!({
-            "tag_name": "v0.5.0",
+            "tag_name": "v0.28.0",
             "assets": [
-                {"name": "积分枢纽PointHub_v0.5.0.exe", "browser_download_url": "https://github.com/a/portable.exe"},
-                {"name": "积分枢纽PointHub_v0.5.0_Setup.exe", "browser_download_url": "https://github.com/a/setup.exe", "size": 123}
+                {"name": format!("PointHub-v0.28.0-{cur}-portable.zip"), "browser_download_url": "https://github.com/a/portable.zip"},
+                {"name": format!("PointHub-v0.28.0-{other}-setup.exe"), "browser_download_url": "https://github.com/a/other.exe"},
+                {"name": "PointHub_v0.28.0_Setup.exe", "browser_download_url": "https://github.com/a/legacy.exe"},
+                {"name": format!("PointHub-v0.28.0-{cur}-setup.exe"), "browser_download_url": "https://github.com/a/setup.exe", "size": 456}
             ]
         });
         let r = parse_release(&body, &github(), Target::Windows).unwrap();
         let asset = r.asset.expect("应选中安装包");
-        assert!(asset.name.ends_with("_Setup.exe"));
-        assert_eq!(asset.size, Some(123));
+        assert_eq!(asset.name, format!("PointHub-v0.28.0-{cur}-setup.exe"));
+        assert_eq!(asset.size, Some(456));
     }
 
     #[test]
-    fn android_skips_debug_apk() {
+    fn windows_without_setup_has_no_asset() {
+        // 便携版是 zip，不能自己替换自己：没有 setup 就当没有更新包。
         let body = json!({
-            "tag_name": "v0.5.0",
+            "tag_name": "v0.28.0",
             "assets": [
-                {"name": "积分枢纽PointHub_v0.5.0_arm64-debug.apk", "browser_download_url": "https://github.com/a/debug.apk"},
-                {"name": "积分枢纽PointHub_v0.5.0.apk", "browser_download_url": "https://github.com/a/app.apk", "size": 7400000}
+                {"name": format!("PointHub-v0.28.0-{}-portable.zip", arch()), "browser_download_url": "https://github.com/a/portable.zip"}
+            ]
+        });
+        let r = parse_release(&body, &github(), Target::Windows).unwrap();
+        assert!(r.asset.is_none());
+    }
+
+    #[test]
+    fn android_picks_current_arch_apk() {
+        let cur = arch();
+        let other = other_arch();
+        let body = json!({
+            "tag_name": "v0.28.0",
+            "assets": [
+                {"name": format!("PointHub-v0.28.0-{other}.apk"), "browser_download_url": "https://github.com/a/other.apk"},
+                {"name": format!("PointHub-v0.28.0-{cur}-debug.apk"), "browser_download_url": "https://github.com/a/debug.apk"},
+                {"name": format!("PointHub-v0.28.0-{cur}.apk"), "browser_download_url": "https://github.com/a/app.apk", "size": 7400000}
             ]
         });
         let r = parse_release(&body, &github(), Target::Android).unwrap();
         let asset = r.asset.expect("应选到正式 APK");
-        assert_eq!(asset.name, "积分枢纽PointHub_v0.5.0.apk");
+        assert_eq!(asset.name, format!("PointHub-v0.28.0-{cur}.apk"));
         assert_eq!(asset.size, Some(7_400_000));
+    }
+
+    #[test]
+    fn setup_asset_only_matches_new_name() {
+        assert!(is_setup_asset("PointHub-v0.28.0-x64-setup.exe"));
+        assert!(is_setup_asset("积分枢纽PointHub-v0.28.0-x64-Setup.EXE"));
+        // 一次性旧名只服务旧版更新器，新版不认。
+        assert!(!is_setup_asset("PointHub_v0.28.0_Setup.exe"));
+        assert!(!is_setup_asset("PointHub-v0.28.0-x64-portable.zip"));
     }
 
     #[test]

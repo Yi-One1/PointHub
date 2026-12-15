@@ -17,9 +17,9 @@
     overwrites or deletes them. To ship again, bump the version first
     (Cargo.toml -> [workspace.package] version), then re-run.
 
-    NOTE: keep this file pure ASCII. Windows PowerShell 5.1 reads .ps1 files
-    with the system ANSI code page unless a BOM is present, so non-ASCII
-    comments can corrupt parsing (quotes get eaten by mangled multibyte pairs).
+    NOTE: keep this file ASCII-only. Tools that read .ps1 without honoring a
+    BOM fall back to the ANSI code page and can mangle non-ASCII quotes.
+    Users run it with PowerShell 7 (`pwsh`), never Windows PowerShell 5.1.
 
 .EXAMPLE
     pwsh -NoProfile -File scripts/build-windows.ps1

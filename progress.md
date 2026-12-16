@@ -2,9 +2,9 @@
 
 > 给新对话看的当前快照：只写结论与可验证事实，过程细节见 `CHANGELOG.md` /
 > `docs/SPEC.md` / `DECISIONS.md`。
-> 最后更新：2026-12-17（本轮 9 项改动进行中：组 1–3 完成），当前版本 **v0.28.1**（已发布，本轮改动未发版）。
-> 测试基线：`cargo test --workspace` **297**（另 2 条 perf 探针 `#[ignore]`）/
-> `apps/desktop/src-tauri` **72** / `apps/desktop/ui` `npm test` **276**；
+> 最后更新：2026-12-17（本轮 9 项改动进行中：组 1–4 完成），当前版本 **v0.28.1**（已发布，本轮改动未发版）。
+> 测试基线：`cargo test --workspace` **298**（另 2 条 perf 探针 `#[ignore]`）/
+> `apps/desktop/src-tauri` **74** / `apps/desktop/ui` `npm test` **276**；
 > `npm run build` 通过；命名测试 `scripts/tests/artifact-names.tests.ps1` 10 项。
 
 - 仓库：<https://github.com/Yi-One1/PointHub>
@@ -25,6 +25,12 @@
   - 组 3 已完成（D64）：标题栏软件名左侧加 16px 品牌图标（亮 / 暗主题互斥）；统计页
     三项图例改成带边框胶囊按钮 + 复选框标记（显示打勾、隐藏空框置灰、悬停反馈），
     只改统计页，总览卡片与平台弹窗的 TrendLegend 保持原样。
+  - 组 4 已完成（D65）：Trae 网页明细把网关纯文本 403「路由已封禁」从登录失效中拆出，
+    按临时上游错误重试；登录探针不再因限流拒绝保存新 Cookie；Cookie 头只取
+    `www.trae.cn` / `trae.cn` 且 Path 覆盖明细接口的项并按主机专属 + 更长 Path 去重；
+    旧提示「登录网页读取官方明细」改为「重新登录该账号」。根因：12-09 重登时网关 403
+    被误判为凭据失效，新 Cookie 没落库，界面继续沿用已过期的旧缓存；后续由默认每
+    30 分钟的明细自动刷新负责续期。
 - **0.28.1 发布流程简化（2026-12-15，已发布）**：PATCH，只改打包、自检与文档。
   Release 直接上传 `dist\` 中文名产物，取消 `dist\release\` ASCII 副本与
   `-LegacySetup` / `-LegacyAlias`（D61）；README 按 GitHub 主流结构重排。

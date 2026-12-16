@@ -541,33 +541,69 @@ fn log_cookie_lifetimes(
     crate::login::logln(app, &format!("网页 Cookie 有效期：{}", cookie_lifetime_note(&items)));
 }
 
-/// Trae 专用：必须同时看到会话与登录后才下发的 `uid_tt`。///
+/// 网页明细接口路径：Cookie 的 Path 必须能覆盖到它，请求才会带上。
+#[cfg(desktop)]
+const TRAE_USAGE_PATH: &str = "/trae/api/v1/pay/query_user_usage_group_by_session";
+
+/// Trae 专用：必须同时看到会话与登录后才下发的 `uid_tt`。
+///
 /// 只看 `sessionid` 会把登录页刚打开时的匿名会话一起保存进账号。
+/// 只取会真正发给 `www.trae.cn` 的 Cookie：`api.trae.cn` 等其他子域自己
+/// 的 Cookie 不该混进来；同名 Cookie 按「主机专属 > 父域」和更长 Path
+/// 去重，避免过期旧值和刚登录的新值一起塞进请求头。
 #[cfg(desktop)]
 pub(crate) fn trae_cookie_header(cookies: &[tauri::webview::Cookie<'static>]) -> Option<String> {
-    let mut has_session = false;
-    let mut has_user = false;
-    let mut parts = Vec::new();
+    let now = chrono::Local::now().timestamp();
+    // (名字, 值, 域名优先级, Path 长度)
+    let mut picked: Vec<(String, String, u8, usize)> = Vec::new();
     for c in cookies {
-        if let Some(domain) = c.domain() {
-            if !domain.to_ascii_lowercase().contains("trae.cn") {
-                continue;
-            }
+        if matches!(
+            c.expires(),
+            Some(tauri::webview::cookie::Expiration::DateTime(t)) if t.unix_timestamp() <= now
+        ) {
+            continue;
+        }
+        let rank = match c.domain() {
+            Some(raw) => match raw.trim_start_matches('.').to_ascii_lowercase().as_str() {
+                "www.trae.cn" => 2,
+                "trae.cn" => 1,
+                _ => continue,
+            },
+            None => 2,
+        };
+        let path = c.path().unwrap_or("/");
+        if !TRAE_USAGE_PATH.starts_with(path) {
+            continue;
         }
         let name = c.name();
         if name.is_empty() {
             continue;
         }
-        if name == "sessionid" || name == "sessionid_ss" {
-            has_session = true;
+        let score = (rank, path.len());
+        if let Some(slot) = picked.iter_mut().find(|(n, ..)| n == name) {
+            if score >= (slot.2, slot.3) {
+                slot.1 = c.value().to_string();
+                slot.2 = score.0;
+                slot.3 = score.1;
+            }
+        } else {
+            picked.push((name.to_string(), c.value().to_string(), score.0, score.1));
         }
-        if name == "uid_tt" || name == "uid_tt_ss" || name == "sid_tt" {
-            has_user = true;
-        }
-        parts.push(format!("{name}={}", c.value()));
     }
-    if has_session && has_user && !parts.is_empty() {
-        Some(parts.join("; "))
+    let has_session = picked
+        .iter()
+        .any(|(n, ..)| n == "sessionid" || n == "sessionid_ss");
+    let has_user = picked
+        .iter()
+        .any(|(n, ..)| n == "uid_tt" || n == "uid_tt_ss" || n == "sid_tt");
+    if has_session && has_user && !picked.is_empty() {
+        Some(
+            picked
+                .into_iter()
+                .map(|(n, v, ..)| format!("{n}={v}"))
+                .collect::<Vec<_>>()
+                .join("; "),
+        )
     } else {
         None
     }
@@ -627,6 +663,43 @@ mod tests {
             trae_cookie_header(&cookies).as_deref(),
             Some("sessionid=abc; sid_tt=def")
         );
+    }
+
+    #[test]
+    fn trae_header_ignores_other_subdomains_and_prefers_www() {
+        let cookies = vec![
+            // 旧会话在父域，新会话在 www 主机；同名时应该取更具体的 www。
+            cookie("sessionid", "old", ".trae.cn"),
+            cookie("sessionid", "fresh", "www.trae.cn"),
+            cookie("uid_tt", "u1", ".trae.cn"),
+            // 其他子域自己的 Cookie 不属于 www.trae.cn 的请求。
+            cookie("sessionid", "other", "api.trae.cn"),
+            cookie("sid_tt", "other", "passport.trae.cn"),
+        ];
+        let header = trae_cookie_header(&cookies).expect("应有可用会话");
+        assert!(header.contains("sessionid=fresh"), "{header}");
+        assert!(!header.contains("sessionid=old"), "{header}");
+        assert!(!header.contains("other"), "{header}");
+        assert_eq!(header.matches("sessionid=").count(), 1, "{header}");
+    }
+
+    #[test]
+    fn trae_header_skips_expired_and_unrelated_paths() {
+        let expired = Cookie::build(("sessionid", "old"))
+            .domain(".trae.cn")
+            .path("/")
+            .expires(
+                tauri::webview::cookie::Expiration::DateTime(
+                    tauri::webview::cookie::time::OffsetDateTime::UNIX_EPOCH,
+                ),
+            )
+            .build();
+        let analytics_path = Cookie::build(("uid_tt", "u1"))
+            .domain(".trae.cn")
+            .path("/profile")
+            .build();
+        let fresh = cookie("sessionid", "new", ".trae.cn");
+        assert!(trae_cookie_header(&[expired, analytics_path, fresh]).is_none());
     }
 
     #[test]

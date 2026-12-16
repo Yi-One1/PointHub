@@ -359,7 +359,7 @@ impl TraeCnProvider {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| {
-                Error::Auth("Trae 官方明细需要网页登录态，请点「登录网页读取官方明细」".into())
+                Error::Auth("Trae 官方明细需要网页登录态，请重新登录该账号".into())
             })?;
         let url = format!("{}{}", Self::base(cred), path);
         let mut rb = self
@@ -394,7 +394,7 @@ impl TraeCnProvider {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| {
-                Error::Auth("Trae 官方明细需要网页登录态，请点「登录网页读取官方明细」".into())
+                Error::Auth("Trae 官方明细需要网页登录态，请重新登录该账号".into())
             })?;
         let client = http::build_client(Some(WEB_UA))?;
         let url = format!("{WEB_BASE}{path}");
@@ -409,7 +409,10 @@ impl TraeCnProvider {
             .send()
             .await?;
         let status = resp.status().as_u16();
-        let body: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+        // 网关拦截时返回的是纯文本（例如「路由已封禁」），保留成 Null，
+        // 调用方才能把这类 403 和业务侧的登录失效区分开。
+        let text = resp.text().await.unwrap_or_default();
+        let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
         Ok((status, body))
     }
 
@@ -495,7 +498,7 @@ impl Provider for TraeCnProvider {
     /// 官方积分明细（网页端「按会话分组的用量」）。
     ///
     /// 接口要求网页登录态；网页把会话放在 HttpOnly 的 `sessionid` Cookie 里，
-    /// 所以凭据必须由「登录网页读取官方明细」写入。
+    /// 所以凭据必须由账号页的「登录 Trae」授权流程顺带写入。
     ///
     /// 实测约定：时间用**秒**；不能带 `usage_type`；`page_size` 最大 50。
     /// 超过 50 会返回 9004「订单参数不正确」，看起来像登录问题，其实是分页参数。
@@ -517,12 +520,7 @@ impl Provider for TraeCnProvider {
 
         let body = usage_body(from, to, page, page_size);
         let (status, body) = self.post_web_json(cred, USAGE_PATH, &body).await?;
-        if matches!(status, 401 | 403) {
-            return Err(Error::Auth(
-                "Trae 网页登录态已失效，请重新点「登录网页读取官方明细」".into(),
-            ));
-        }
-        if let Some(e) = Self::surface(status, &body) {
+        if let Some(e) = web_usage_status_error(status, &body) {
             return Err(e);
         }
         parse_usage_page(&body, page, page_size)
@@ -1064,6 +1062,25 @@ fn parse_usage_row(row: &Value, index: usize) -> UsageItem {
         title,
         detail,
         source: "official".into(),
+    }
+}
+
+/// 网页明细接口的状态码分类。
+///
+/// Trae 网关的 403 有两种：登录态被拒（JSON 响应），以及请求过频后
+/// CDN 直接返回纯文本「路由已封禁」（body 解析失败时为 Null）。后者是
+/// 临时限流，不能报成「登录态失效」，否则用户重新登录也救不回来。
+fn web_usage_status_error(status: u16, body: &Value) -> Option<Error> {
+    const EXPIRED: &str = "Trae 网页登录态已失效，请重新登录该账号";
+    match status {
+        200..=299 => None,
+        401 => Some(Error::Auth(EXPIRED.into())),
+        403 if body.is_null() => Some(Error::Upstream(
+            "Trae 明细接口暂时被网关拦截（403），通常由请求过于频繁触发，稍后会自动重试；若持续出现，请重新登录该账号"
+                .into(),
+        )),
+        403 => Some(Error::Auth(EXPIRED.into())),
+        _ => http::map_status(status, body),
     }
 }
 
@@ -1811,6 +1828,25 @@ mod tests {
         assert!(matches!(err, Error::Upstream(_)));
         let err = parse_usage_page(&json!({"code": 0, "data": {}}), 1, 10).unwrap_err();
         assert!(matches!(err, Error::Upstream(_)));
+    }
+
+    #[test]
+    fn web_usage_gateway_403_is_retryable_not_auth_failure() {
+        // 纯文本 403（网关限流/封禁）不能当登录失效，否则登录窗口会拒绝保存新 Cookie。
+        let err = web_usage_status_error(403, &Value::Null).unwrap();
+        assert!(matches!(err, Error::Upstream(_)), "{err:?}");
+        assert!(web_usage_status_error(403, &Value::Null)
+            .unwrap()
+            .user_message()
+            .contains("重新登录该账号"));
+        // 真失效仍按凭据问题处理。
+        let err = web_usage_status_error(401, &json!({})).unwrap();
+        assert!(matches!(err, Error::Auth(_)));
+        let err = web_usage_status_error(403, &json!({"code": 401, "msg": "未登录"})).unwrap();
+        assert!(matches!(err, Error::Auth(_)));
+        let err = web_usage_status_error(429, &json!({})).unwrap();
+        assert!(matches!(err, Error::Upstream(_)));
+        assert!(web_usage_status_error(200, &json!({})).is_none());
     }
 
     #[test]

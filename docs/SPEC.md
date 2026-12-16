@@ -115,6 +115,10 @@ VendorSnapshot     一次采样
 坑：必须带真机 `X-Device-Id`，不一致返回业务码 9074；`X-User-Region: CN`
 不能省。Trae 对「今天已领」重复 claim 仍返回成功，所以**先查 status 再 claim**。
 身份：本机令牌的 JWT 没有 `sub`，用户 id 在 `data.id`。
+网页明细：`POST https://www.trae.cn/trae/api/v1/pay/query_user_usage_group_by_session`，
+只带 Cookie（不带 Authorization），只取 `www.trae.cn` / `trae.cn` 且 Path 覆盖接口的
+Cookie，同名按主机专属优先去重（D65）。401 与 JSON 403 判登录失效；网关纯文本 403
+「路由已封禁」是临时限流，按上游错误重试，不报凭据失效。
 
 ### Qoder CN
 
@@ -376,8 +380,9 @@ VendorSnapshot     一次采样
 - [x] 2026-12-17 未发版（本轮 9 项改动，分组提交）：组 1 窗口与托盘（关闭到托盘销毁
       WebView2、托盘左键拆两项、右键菜单精简、关闭窗口时分段确认，D62）；组 2 自动刷新
       拆分（余额默认 1 分钟、明细默认 30 分钟，各自开关与档位，后台常驻，D63）；组 3
-      界面小改（标题栏软件名左侧加品牌图标、统计页图例改胶囊复选按钮，D64）。
-      workspace 297 / 桌面端 72 / 前端 276 / 命名 10；后续组持续推进。
+      界面小改（标题栏软件名左侧加品牌图标、统计页图例改胶囊复选按钮，D64）；组 4
+      Trae 网页登录态（网关 403 与登录失效分离、Cookie 按 www 域名去重、文案更新，D65）。
+      workspace 298 / 桌面端 74 / 前端 276 / 命名 10；后续组持续推进。
 
 ---
 

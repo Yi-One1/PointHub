@@ -1,0 +1,65 @@
+/**
+ * 悬浮胶囊（B 方案「能量胶囊」）的结构与窗口尺寸契约。
+ *
+ * 只校验前后端尺寸对得上、造型字段可扩展，不校验观感。
+ */
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const UI_DIR = path.resolve(HERE, "..");
+const TAURI_SRC = path.resolve(UI_DIR, "..", "src-tauri", "src");
+const REPO = path.resolve(UI_DIR, "../../..");
+const BALL = readFileSync(path.join(UI_DIR, "src", "Ball.tsx"), "utf8");
+const CSS = readFileSync(path.join(UI_DIR, "src", "styles.css"), "utf8");
+const TYPES = readFileSync(path.join(UI_DIR, "src", "types.ts"), "utf8");
+const COMMANDS = readFileSync(path.join(TAURI_SRC, "commands.rs"), "utf8");
+const LIB = readFileSync(path.join(TAURI_SRC, "lib.rs"), "utf8");
+const SETTINGS = readFileSync(path.join(REPO, "crates", "ph-core", "src", "settings.rs"), "utf8");
+
+test("悬浮球改成横向能量胶囊，不再是 96px 圆球", () => {
+  assert.match(BALL, /className=\{`ball-capsule/, "Ball.tsx 应渲染 ball-capsule 胶囊");
+  assert.match(BALL, /ball-ring-wrap/, "胶囊右侧应有进度环 / 待签徽标");
+  assert.doesNotMatch(CSS, /^\s*\.ball\s*\{/m, "旧的 .ball 圆形样式应已移除");
+  assert.match(CSS, /\.ball-capsule\s*\{[\s\S]*?width:\s*272px;[\s\S]*?height:\s*68px;[\s\S]*?border-radius:\s*34px;/);
+  assert.match(CSS, /\.ball-capsule\s*\{[\s\S]*?backdrop-filter:\s*blur\(/, "胶囊应有磨砂玻璃质感");
+  assert.match(CSS, /html\[data-theme="dark"\]\s+\.ball-capsule\s*\{/, "深色主题要有独立胶囊配色");
+});
+
+test("展开面板与胶囊纵向排列，不再铺满整窗盖住胶囊", () => {
+  assert.match(BALL, /className="ball-stack"/);
+  assert.match(BALL, /className="ball-panel"/);
+  assert.match(CSS, /\.ball-stack\s*\{[\s\S]*?flex-direction:\s*column;[\s\S]*?align-items:\s*flex-end;/);
+  assert.match(CSS, /\.ball-panel\s*\{[\s\S]*?flex:\s*1;[\s\S]*?border-radius:\s*22px;/);
+});
+
+test("窗口尺寸：收起 288×84 / 展开 336×486，与胶囊 272×68 + 8px 留白一致", () => {
+  assert.match(COMMANDS, /const BALL_COLLAPSED_W: f64 = 288\.0;/);
+  assert.match(COMMANDS, /const BALL_COLLAPSED_H: f64 = 84\.0;/);
+  assert.match(COMMANDS, /const BALL_PANEL_W: f64 = 336\.0;/);
+  assert.match(COMMANDS, /const BALL_PANEL_H: f64 = 486\.0;/);
+  assert.match(COMMANDS, /\(BALL_COLLAPSED_W, BALL_COLLAPSED_H\)/);
+  assert.doesNotMatch(COMMANDS, /BALL_SIZE/, "旧的正方形常量应已移除");
+  assert.match(LIB, /\.inner_size\(288\.0,\s*84\.0\)/, "open_ball 初始窗口应与收起尺寸一致");
+  assert.match(CSS, /\.ball-shell\s*\{[\s\S]*?padding:\s*8px;/);
+});
+
+test("悬浮造型字段默认 capsule，为以后多造型切换留好入口", () => {
+  assert.match(SETTINGS, /pub skin: BallSkin/);
+  assert.match(SETTINGS, /pub enum BallSkin\s*\{\s*Capsule,/);
+  assert.match(SETTINGS, /skin: BallSkin::Capsule/);
+  assert.match(TYPES, /export type BallSkin = "capsule";/);
+  assert.match(TYPES, /skin: BallSkin;/);
+  assert.match(BALL, /data-ball-skin=\{skin\}/, "根节点应带 data-ball-skin，便于按造型切换样式");
+});
+
+test("胶囊交互保留：单击展开、拖动阈值、双击主窗口、Esc 收起", () => {
+  assert.match(BALL, /Math\.hypot\(e\.clientX - d\.x, e\.clientY - d\.y\) > 5/);
+  assert.match(BALL, /onDoubleClick=\{openMain\}/);
+  assert.match(BALL, /e\.key === "Escape"/);
+  assert.match(BALL, /await api\.setBallExpanded\(next\)/);
+  assert.match(BALL, /api\.currentState\(\)/);
+});

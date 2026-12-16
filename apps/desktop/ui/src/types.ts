@@ -2,6 +2,8 @@
 
 export type ThemeMode = "light" | "dark" | "system";
 export type BallContent = "total_credits" | "pending_count";
+/** 悬浮造型；目前只有 B 方案「能量胶囊」，其余三套留待后续接入。 */
+export type BallSkin = "capsule";
 /** 运行模式：安卓端可选「本机」或「连接电脑」；桌面端固定本机。 */
 export type AppMode = "local" | "remote";
 /** 托盘左键单击 / 双击的动作：无操作 / 打开软件界面 */
@@ -22,6 +24,8 @@ export interface BallSettings {
   show: BallContent;
   /** 球面绑定的账号；null = 全部合计 */
   selected: string | null;
+  /** 悬浮造型（默认能量胶囊） */
+  skin: BallSkin;
 }
 
 export interface SyncSettings {

@@ -761,7 +761,8 @@ pub fn open_ball(app: &tauri::AppHandle) -> tauri::Result<()> {
     }
     let w = WebviewWindowBuilder::new(app, "ball", WebviewUrl::App("index.html?ball=1".into()))
         .title("PointHub Ball")
-        .inner_size(96.0, 96.0)
+        // 能量胶囊收起尺寸：272×68 胶囊 + 8px 阴影留白（与前端 / set_ball_expanded 对齐）。
+        .inner_size(288.0, 84.0)
         .resizable(false)
         .decorations(false)
         .transparent(true)
@@ -772,8 +773,8 @@ pub fn open_ball(app: &tauri::AppHandle) -> tauri::Result<()> {
         .build()?;
     // 默认贴右上角；具体坐标由前端首次拖拽后写回设置。
     //
-    // 位置必须按**窗口实际尺寸**算，不能按 96 常量算：WebView 实际尺寸
-    // 可能和请求值有出入，按常量算会让球贴出屏幕边缘（被裁掉一条）。
+    // 位置必须按**窗口实际尺寸**算，不能按常量算：WebView 实际尺寸
+    // 可能和请求值有出入，按常量算会让胶囊贴出屏幕边缘（被裁掉一条）。
     if let Ok(Some(monitor)) = w.current_monitor() {
         let size = monitor.size();
         let origin = monitor.position();
@@ -781,7 +782,7 @@ pub fn open_ball(app: &tauri::AppHandle) -> tauri::Result<()> {
         let win_w = w
             .outer_size()
             .map(|s| s.width as i32)
-            .unwrap_or((96.0 * scale) as i32);
+            .unwrap_or((288.0 * scale) as i32);
         let margin = (24.0 * scale) as i32;
         let x = origin.x + size.width as i32 - win_w - margin;
         let y = origin.y + (60.0 * scale) as i32;

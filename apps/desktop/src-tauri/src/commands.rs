@@ -1952,10 +1952,14 @@ pub fn set_ball(app: AppHandle, enabled: bool) -> Result<(), String> {
     apply_ball(&app, enabled)
 }
 
-/// 悬浮球收起时的直径、展开后的面板尺寸（逻辑像素）。
-const BALL_SIZE: f64 = 96.0;
+/// 悬浮胶囊收起 / 展开时的窗口尺寸（逻辑像素）。
+///
+/// 收起 288×84：272×68 胶囊 + 四周 8px 阴影留白；展开 336×486：
+/// 胶囊 68 + 间距 10 + 账户卡片 392 + 上下留白 16。
+const BALL_COLLAPSED_W: f64 = 288.0;
+const BALL_COLLAPSED_H: f64 = 84.0;
 const BALL_PANEL_W: f64 = 336.0;
-const BALL_PANEL_H: f64 = 384.0;
+const BALL_PANEL_H: f64 = 486.0;
 
 /// 展开 / 收起悬浮球窗口。
 ///
@@ -1978,7 +1982,7 @@ pub fn set_ball_expanded(app: AppHandle, expanded: bool) -> Result<(), String> {
         let (lw, lh) = if expanded {
             (BALL_PANEL_W, BALL_PANEL_H)
         } else {
-            (BALL_SIZE, BALL_SIZE)
+            (BALL_COLLAPSED_W, BALL_COLLAPSED_H)
         };
         let new_w = (lw * scale).round().max(1.0) as i32;
         let new_h = (lh * scale).round().max(1.0) as i32;

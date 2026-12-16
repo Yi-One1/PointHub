@@ -59,6 +59,21 @@ pub struct BallSettings {
     /// 用账号 id 而不是别名：别名可改，id 不会漂。
     #[serde(default)]
     pub selected: Option<String>,
+    /// 悬浮造型。当前只有能量胶囊；嫩芽灵宠 / 积分小管家 / 能量星环留待后续接入。
+    #[serde(default)]
+    pub skin: BallSkin,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BallSkin {
+    Capsule,
+}
+
+impl Default for BallSkin {
+    fn default() -> Self {
+        BallSkin::Capsule
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,6 +106,7 @@ impl Default for BallSettings {
             opacity: default_opacity(),
             show: BallContent::TotalCredits,
             selected: None,
+            skin: BallSkin::Capsule,
         }
     }
 }
@@ -483,6 +499,7 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
         assert_eq!(s.theme, ThemeMode::Dark);
         assert!(s.ball.enabled);
+        assert_eq!(s.ball.skin, BallSkin::Capsule, "老配置缺 skin 时默认能量胶囊");
         assert_eq!(s.sync.port, 47821);
         // 老设置里没有 update 段，也要能补出默认值
         assert!(s.update.enabled);

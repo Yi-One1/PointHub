@@ -2,9 +2,9 @@
 
 > 给新对话看的当前快照：只写结论与可验证事实，过程细节见 `CHANGELOG.md` /
 > `docs/SPEC.md` / `DECISIONS.md`。
-> 最后更新：2026-12-17（本轮 9 项改动进行中：组 1–4 完成），当前版本 **v0.28.1**（已发布，本轮改动未发版）。
+> 最后更新：2026-12-17（本轮 9 项改动：组 1–5 全部完成，待验收），当前版本 **v0.28.1**（已发布，本轮改动未发版）。
 > 测试基线：`cargo test --workspace` **298**（另 2 条 perf 探针 `#[ignore]`）/
-> `apps/desktop/src-tauri` **74** / `apps/desktop/ui` `npm test` **276**；
+> `apps/desktop/src-tauri` **74** / `apps/desktop/ui` `npm test` **281**；
 > `npm run build` 通过；命名测试 `scripts/tests/artifact-names.tests.ps1` 10 项。
 
 - 仓库：<https://github.com/Yi-One1/PointHub>
@@ -31,6 +31,11 @@
     旧提示「登录网页读取官方明细」改为「重新登录该账号」。根因：12-09 重登时网关 403
     被误判为凭据失效，新 Cookie 没落库，界面继续沿用已过期的旧缓存；后续由默认每
     30 分钟的明细自动刷新负责续期。
+  - 组 5 已完成（D66）：悬浮球改为「能量胶囊」B 方案——272×68 磨砂玻璃横胶囊（窗口
+    288×84），左侧嫩芽金币图标 + 账号/合计主数值，右侧进度环 + 待签数；展开窗口 336×486，
+    胶囊右上锚定、下方账户卡片（选账号 / 一键签到 / 主窗口 / Esc 与失焦收起）；保留拖动
+    阈值 5px 与双击主窗口。`Settings.ball.skin` 默认 `capsule`，前端带 `data-ball-skin`；
+    A 嫩芽灵宠 / C 积分小管家 / D 能量星环的预览图与切换约定记录在 `docs/design/ball-skins.md`。
 - **0.28.1 发布流程简化（2026-12-15，已发布）**：PATCH，只改打包、自检与文档。
   Release 直接上传 `dist\` 中文名产物，取消 `dist\release\` ASCII 副本与
   `-LegacySetup` / `-LegacyAlias`（D61）；README 按 GitHub 主流结构重排。

@@ -32,6 +32,10 @@ Windows 桌面端 + Android 手机端，数据只在本机。
 - **托盘**：关闭窗口默认隐藏到托盘（可选退出程序并二次确认）、开机静默启动、
   左键单击与双击动作各自可配（无操作 / 打开软件界面）；右键菜单含一键签到、打开软件界面、
   版本号（灰显）与退出。
+- **悬浮胶囊**：默认造型为「能量胶囊」——横向磨砂玻璃胶囊显示账号/合计与主数值，右侧圆环
+  显示今日签到进度和待签数；单击展开账户卡片选账号或一键签到，拖动移动、双击打开主界面。
+  设置里增加 `ball.skin` 字段备用，嫩芽灵宠 / 积分小管家 / 能量星环三套方案与切换约定见
+  [`docs/design/ball-skins.md`](docs/design/ball-skins.md)。
 
 <details>
 <summary>各平台明细与登录态说明</summary>
@@ -167,9 +171,9 @@ pwsh -NoProfile -File scripts/verify-release.ps1 -Remote   # 再比对 GitHub Re
 ### 测试
 
 ```powershell
-cargo test --workspace                          # 293 项
-cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml   # 69 项
-cd apps/desktop/ui; npm test                    # 271 项
+cargo test --workspace                          # 298 项
+cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml   # 74 项
+cd apps/desktop/ui; npm test                    # 281 项
 pwsh -NoProfile -File scripts/tests/artifact-names.tests.ps1   # 命名 10 项
 ```
 

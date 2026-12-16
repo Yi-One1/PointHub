@@ -1,4 +1,4 @@
-import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
+import type { PointerEvent as ReactPointerEvent } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
 import { useTheme } from "./theme";
@@ -6,14 +6,19 @@ import { PointsIcon } from "./PointsIcon";
 import { VendorIcon } from "./VendorIcon";
 import type { AccountView, StateView } from "./types";
 
+/** 进度环半径 18 的周长；用于 SVG stroke-dasharray。 */
+const RING_C = 2 * Math.PI * 18;
+
 /**
- * 桌面悬浮球。
+ * 桌面悬浮胶囊（B 方案「能量胶囊」）。
  *
- * 交互（对应需求 5）：
- * - 球面默认显示「全部账号合计」，也可在设置里或展开面板里指定某个账号；
- * - **单击展开**：按平台列出全部账号的积分，点某一行就把球面换成那个号；
+ * 交互：
+ * - 胶囊默认显示「全部账号合计」，也可在设置里或展开面板里指定某个账号；
+ * - 显示积分时，右侧进度环表示今日已签比例，环心是待签数（全部签完显示 ✓）；
+ * - **单击展开**：账户卡片从胶囊下方滑出，按平台列出全部账号的积分，
+ *   点某一行就把胶囊换成那个号；
  * - **按住拖动**：移动超过 5px 才触发窗口拖动，所以轻点不会误拖；
- * - 双击打开主窗口。
+ * - **双击打开主窗口**。
  *
  * 为什么点击与拖动要自己算：Tauri 的 `startDragging` 一旦触发就把鼠标交给系统，
  * 之后再收不到 click。用位移阈值区分是最稳的做法。
@@ -58,7 +63,7 @@ export default function Ball() {
   }, [load]);
 
   const toggle = useCallback(async (next: boolean) => {
-    // 先改窗口尺寸再换内容：否则面板会先挤在 96px 的窗口里闪一下。
+    // 先改窗口尺寸再换内容：否则卡片会先挤在胶囊窗口里闪一下。
     try {
       await api.setBallExpanded(next);
     } catch {
@@ -77,7 +82,7 @@ export default function Ball() {
     return () => window.removeEventListener("keydown", onKey);
   }, [expanded, toggle]);
 
-  // 点到桌面别处就收起：否则那块 344×468 的透明区会一直挡着鼠标。
+  // 点到桌面别处就收起：否则那块 336×486 的透明区会一直挡着鼠标。
   useEffect(() => {
     if (!expanded) return;
     let un: (() => void) | undefined;
@@ -100,9 +105,10 @@ export default function Ball() {
     };
   }, [expanded, toggle]);
 
-  // 悬浮球是独立 WebView，主题要自己挂一次，否则深色模式下这块永远是白的。
+  // 悬浮窗是独立 WebView，主题要自己挂一次，否则深色模式下这块永远是白的。
   useTheme(view?.settings.theme);
 
+  const skin = view?.settings.ball.skin ?? "capsule";
   const selected = view?.settings.ball.selected ?? null;
   const account = selected ? view?.accounts.find((a) => a.id === selected) ?? null : null;
   const show = view?.settings.ball.show ?? "total_credits";
@@ -147,7 +153,7 @@ export default function Ball() {
   const onPointerUp = () => {
     const d = down.current;
     down.current = null;
-    if (d && !d.moved) void toggle(true);
+    if (d && !d.moved && !expanded) void toggle(true);
   };
 
   const openMain = async () => {
@@ -178,122 +184,139 @@ export default function Ball() {
     void toggle(false);
   };
 
-  if (expanded) {
-    return (
-      <div className="ball-shell">
-        <div className="ball-panel">
-          <div className="bp-head">
-            <span className="bp-title">积分枢纽</span>
-            <span className="bp-sub">
-              {done}/{ready} 已签
-            </span>
-            <button className="bp-close" aria-label="收起" onClick={() => toggle(false)}>
-              <svg viewBox="0 0 20 20" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2">
-                <path d="M5 5l10 10M15 5L5 15" />
-              </svg>
-            </button>
-          </div>
-
-          <div className="bp-body">
-            <button className={`bp-row ${selected === null ? "on" : ""}`} onClick={() => pick(null)}>
-              <span className="bp-tick">{selected === null ? "✓" : ""}</span>
-              <span className="bp-name">全部合计</span>
-              <span className="bp-val">
-                {fmt(total)}
-                <PointsIcon tone="bronze" size={8} />
-              </span>
-            </button>
-
-            {groups.map((g) => (
-              <div key={g.vendor}>
-                <div className="bp-group">
-                  <VendorIcon vendor={g.vendor} size={13} />
-                  <span>{g.display}</span>
-                  <b>
-                    {fmt(g.subtotal)}
-                    <PointsIcon tone="ink" size={8} />
-                  </b>
-                </div>
-                {g.accounts.map((a) => (
-                  <button
-                    key={a.id}
-                    className={`bp-row ${selected === a.id ? "on" : ""}`}
-                    onClick={() => pick(a.id)}
-                    title={`${a.label}${a.checked_in_today === true ? " · 已签到" : ""}`}
-                  >
-                    <span className="bp-tick">{selected === a.id ? "✓" : ""}</span>
-                    <span className="bp-name">{a.label}</span>
-                    <span className="bp-val">
-                      {a.balance === null ? (
-                        "—"
-                      ) : (
-                        <>
-                          {fmt(a.balance)}
-                          <PointsIcon tone="jade" size={8} />
-                        </>
-                      )}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            ))}
-
-            {groups.length === 0 && <div className="bp-group">还没有账号</div>}
-          </div>
-
-          <div className="bp-foot">
-            <span className="bp-foot-note">{pending > 0 ? `${pending} 个待签` : "今日已全部完成"}</span>
-            <button className="go solid" style={{ marginLeft: "auto" }} onClick={checkinAll} disabled={ready === 0}>
-              一键签到
-            </button>
-            <button className="go" onClick={openMain}>
-              主窗口
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="ball-shell">
-      <div
-        className={`ball ${dragging ? "ball-dragging" : ""}`}
-        title="单击展开全部账号 · 拖动移动 · 双击打开主窗口"
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={onPointerUp}
-        onPointerCancel={() => (down.current = null)}
-        onDoubleClick={openMain}
-        style={{ "--ratio": `${Math.round(ratio * 100)}%` } as CSSProperties}
-      >
-        <svg className="ball-ring-svg" viewBox="0 0 96 96" aria-hidden>
-          <circle cx="48" cy="48" r="45" fill="none" stroke="rgba(255,255,255,.18)" strokeWidth="3" />
+  const ringCount = pending > 99 ? "99+" : String(pending);
+  const capsule = (
+    <div
+      className={`ball-capsule ${dragging ? "ball-dragging" : ""}`}
+      role="button"
+      aria-label={`${caption} ${value}${show === "pending_count" ? "" : " 积分"}，今日 ${done}/${ready} 已签。单击展开账号，拖动移动，双击打开主窗口`}
+      aria-expanded={expanded}
+      title="单击展开全部账号 · 拖动移动 · 双击打开主窗口"
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={() => (down.current = null)}
+      onDoubleClick={openMain}
+    >
+      <span className="ball-icon" aria-hidden>
+        <svg viewBox="0 0 36 36" width="28" height="28" fill="none">
+          <circle cx="18" cy="18" r="12.2" stroke="currentColor" strokeWidth="2.1" opacity="0.9" />
+          <path
+            d="M18.2 8.6c4.4 1.9 6.1 5 4.7 8.2-4.2.4-7-1.4-8.7-4.3 1-2 2.3-3.3 4-3.9Z"
+            fill="currentColor"
+          />
+          <path d="M11.4 24.8c2.4-4.2 5.8-7 9.9-8.9" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
+        </svg>
+      </span>
+      <span className="ball-main">
+        <span className="ball-caption">{caption}</span>
+        <span className="ball-value">
+          {show === "pending_count" ? (
+            value
+          ) : (
+            <>
+              {value}
+              <PointsIcon tone={account ? "jade" : "bronze"} size={13} />
+            </>
+          )}
+        </span>
+      </span>
+      <span className={`ball-ring-wrap ${pending > 0 ? "has-pending" : ""}`} aria-hidden>
+        <svg className="ball-ring-svg" viewBox="0 0 44 44">
+          <circle cx="22" cy="22" r="18" fill="none" stroke="currentColor" strokeOpacity="0.16" strokeWidth="3.5" />
           <circle
-            cx="48"
-            cy="48"
-            r="45"
+            cx="22"
+            cy="22"
+            r="18"
             fill="none"
-            stroke="rgba(255,255,255,.85)"
-            strokeWidth="3"
+            stroke="currentColor"
+            strokeWidth="3.5"
             strokeLinecap="round"
-            strokeDasharray={`${ratio * 283} 283`}
-            transform="rotate(-90 48 48)"
+            strokeDasharray={`${ratio * RING_C} ${RING_C}`}
+            transform="rotate(-90 22 22)"
           />
         </svg>
-        <div className="ball-inner">
-          <div className="ball-value">
-            {show === "pending_count" ? (
-              value
-            ) : (
-              <>
-                {value}
-                <PointsIcon tone={account ? "jade" : "bronze"} size={13} />
-              </>
-            )}
+        <span className="ball-ring-count">{pending > 0 ? ringCount : "✓"}</span>
+      </span>
+    </div>
+  );
+
+  return (
+    <div className={`ball-shell ${expanded ? "is-expanded" : ""}`} data-ball-skin={skin}>
+      <div className="ball-stack">
+        {capsule}
+        {expanded && (
+          <div className="ball-panel">
+            <div className="bp-head">
+              <span className="bp-title">积分枢纽</span>
+              <span className="bp-sub">
+                {done}/{ready} 已签
+              </span>
+              <button className="bp-close" aria-label="收起" onClick={() => toggle(false)}>
+                <svg viewBox="0 0 20 20" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2">
+                  <path d="M5 5l10 10M15 5L5 15" />
+                </svg>
+              </button>
+            </div>
+
+            <div className="bp-body">
+              <button className={`bp-row ${selected === null ? "on" : ""}`} onClick={() => pick(null)}>
+                <span className="bp-tick">{selected === null ? "✓" : ""}</span>
+                <span className="bp-name">全部合计</span>
+                <span className="bp-val">
+                  {fmt(total)}
+                  <PointsIcon tone="bronze" size={8} />
+                </span>
+              </button>
+
+              {groups.map((g) => (
+                <div key={g.vendor}>
+                  <div className="bp-group">
+                    <VendorIcon vendor={g.vendor} size={13} />
+                    <span>{g.display}</span>
+                    <b>
+                      {fmt(g.subtotal)}
+                      <PointsIcon tone="ink" size={8} />
+                    </b>
+                  </div>
+                  {g.accounts.map((a) => (
+                    <button
+                      key={a.id}
+                      className={`bp-row ${selected === a.id ? "on" : ""}`}
+                      onClick={() => pick(a.id)}
+                      title={`${a.label}${a.checked_in_today === true ? " · 已签到" : ""}`}
+                    >
+                      <span className="bp-tick">{selected === a.id ? "✓" : ""}</span>
+                      <span className="bp-name">{a.label}</span>
+                      <span className="bp-val">
+                        {a.balance === null ? (
+                          "—"
+                        ) : (
+                          <>
+                            {fmt(a.balance)}
+                            <PointsIcon tone="jade" size={8} />
+                          </>
+                        )}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              ))}
+
+              {groups.length === 0 && <div className="bp-group">还没有账号</div>}
+            </div>
+
+            <div className="bp-foot">
+              <span className="bp-foot-note">{pending > 0 ? `${pending} 个待签` : "今日已全部完成"}</span>
+              <button className="go solid" style={{ marginLeft: "auto" }} onClick={checkinAll} disabled={ready === 0}>
+                一键签到
+              </button>
+              <button className="go" onClick={openMain}>
+                主窗口
+              </button>
+            </div>
           </div>
-          <div className="ball-caption">{caption}</div>
-        </div>
+        )}
       </div>
     </div>
   );

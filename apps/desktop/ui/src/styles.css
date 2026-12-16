@@ -114,7 +114,30 @@ button:disabled {
   min-width: 0;
   display: flex;
   align-items: center;
+  gap: 7px;
   padding: 0 14px;
+}
+
+/* 标题栏左上角的品牌图标：跟着标题一起拖动，亮/暗主题各用一版。 */
+.tb-logo {
+  width: 16px;
+  height: 16px;
+  display: block;
+  flex: none;
+  pointer-events: none;
+  -webkit-user-drag: none;
+}
+
+.tb-logo-dark {
+  display: none;
+}
+
+html[data-theme="dark"] .tb-logo-light {
+  display: none;
+}
+
+html[data-theme="dark"] .tb-logo-dark {
+  display: block;
 }
 
 .tb-title {
@@ -1767,6 +1790,85 @@ textarea {
 .trends-page .tlegend-item i {
   width: 8px;
   height: 8px;
+}
+
+/* 统计页图例：带边框的胶囊按钮 + 复选框标记，一眼能看出可点击。
+   总览卡片与平台弹窗共用 `.tlegend-item` 基础样式，不改它们。 */
+.trends-page .stats-legend {
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.trends-page .stats-legend-item {
+  gap: 6px;
+  padding: 5px 11px 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.trends-page .stats-legend-item:hover {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+}
+
+.trends-page .stats-legend-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.trends-page .stats-legend-item.off {
+  color: var(--muted);
+  text-decoration: none;
+  background: var(--bg);
+}
+
+.trends-page .stats-legend-item.off:hover {
+  color: var(--text);
+  border-color: var(--muted);
+}
+
+.stats-legend-check {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1.5px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--accent);
+}
+
+.stats-legend-item.on .stats-legend-check {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+}
+
+.stats-legend-item.off .stats-legend-check {
+  border-color: var(--muted);
+}
+
+.stats-legend-check svg {
+  width: 10px;
+  height: 10px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.stats-legend-item.off i {
+  opacity: 0.5;
 }
 
 .trends-page .ttip,

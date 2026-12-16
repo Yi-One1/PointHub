@@ -82,17 +82,25 @@ export function StatsLegend({
   onToggle: (key: TrendKey) => void;
 }) {
   return (
-    <div className="tlegend">
+    <div className="tlegend stats-legend">
       {KEYS.map((k) => {
         const on = visible.includes(k);
         return (
           <button
             key={k}
-            className={`tlegend-item ${on ? "" : "off"}`}
+            type="button"
+            className={`tlegend-item stats-legend-item ${on ? "on" : "off"}`}
             onClick={() => onToggle(k)}
             aria-pressed={on}
             title={on ? `隐藏「${STATS_LABEL[k]}」曲线` : `显示「${STATS_LABEL[k]}」曲线`}
           >
+            <span className="stats-legend-check" aria-hidden="true">
+              {on && (
+                <svg viewBox="0 0 10 10">
+                  <path d="M2 5.2l2 2 4-4.4" />
+                </svg>
+              )}
+            </span>
             <i style={{ background: on ? STATS_COLOR[k] : "var(--faint)" }} />
             {STATS_LABEL[k]}
           </button>

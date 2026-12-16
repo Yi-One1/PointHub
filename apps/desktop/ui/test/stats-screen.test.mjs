@@ -339,6 +339,29 @@ test("图例与读数叫「积分 / 新增 / 消耗」，不叫「积分总额�
   assert.ok(STATS.includes("aria-pressed={on}"), "图例仍是开关");
 });
 
+test("统计页图例改成带边框的胶囊复选按钮（只改统计页）", () => {
+  // 结构：容器加 stats-legend，按钮加 stats-legend-item，内部有复选框标记。
+  assert.ok(STATS.includes('className="tlegend stats-legend"'));
+  assert.ok(STATS.includes("tlegend-item stats-legend-item ${on ? \"on\" : \"off\"}"));
+  assert.ok(STATS.includes('className="stats-legend-check"'), "缺复选框标记");
+  assert.ok(STATS.includes('<path d="M2 5.2l2 2 4-4.4" />'), "显示态复选框里应有对勾");
+  assert.ok(STATS.includes("{on && ("), "隐藏态复选框应为空框");
+  assert.ok(STATS.includes('type="button"'), "图例应是明确的按钮");
+  // 样式只挂统计页容器：胶囊边框 + 手型光标 + 悬停反馈 + 隐藏态置灰。
+  assert.match(CSS, /\.trends-page \.stats-legend-item\s*\{[^}]*border:\s*1px solid var\(--line\)/);
+  assert.match(CSS, /\.trends-page \.stats-legend-item\s*\{[^}]*border-radius:\s*999px/);
+  assert.match(CSS, /\.trends-page \.stats-legend-item\s*\{[^}]*cursor:\s*pointer/);
+  assert.match(CSS, /\.trends-page \.stats-legend-item:hover\s*\{[^}]*border-color:\s*var\(--accent\)/);
+  assert.match(CSS, /\.trends-page \.stats-legend-item\.off\s*\{[^}]*color:\s*var\(--muted\)/);
+  assert.match(CSS, /\.stats-legend-item\.on \.stats-legend-check\s*\{[^}]*border-color:\s*var\(--accent\)/);
+  assert.match(CSS, /\.stats-legend-item\.off \.stats-legend-check\s*\{[^}]*border-color:\s*var\(--muted\)/);
+  // 总览卡片与平台弹窗仍用 TrendLegend 的原始类名，没有被套上统计页样式。
+  assert.ok(!TRENDS.includes("stats-legend"), "TrendsScreen 不自己生成图例 DOM");
+  const trendChart = readFileSync(path.join(UI_DIR, "src", "TrendChart.tsx"), "utf8");
+  assert.ok(trendChart.includes('className={`tlegend-item ${on ? "" : "off"}`}'));
+  assert.ok(!trendChart.includes("stats-legend"));
+});
+
 test("时段左侧空白有交代：数据自 … 起 / 该时段还没有官方明细", () => {
   assert.match(TRENDS, /coverageLine\(monthStart, monthEnd, days\.first_flow\)/);
   assert.match(TRENDS, /coverageLine\(yearStart, yearEnd, months\.first_flow\)/);

@@ -2,9 +2,9 @@
 
 > 给新对话看的当前快照：只写结论与可验证事实，过程细节见 `CHANGELOG.md` /
 > `docs/SPEC.md` / `DECISIONS.md`。
-> 最后更新：2026-12-17（本轮 9 项改动进行中：组 1、组 2 完成），当前版本 **v0.28.1**（已发布，本轮改动未发版）。
+> 最后更新：2026-12-17（本轮 9 项改动进行中：组 1–3 完成），当前版本 **v0.28.1**（已发布，本轮改动未发版）。
 > 测试基线：`cargo test --workspace` **297**（另 2 条 perf 探针 `#[ignore]`）/
-> `apps/desktop/src-tauri` **72** / `apps/desktop/ui` `npm test` **274**；
+> `apps/desktop/src-tauri` **72** / `apps/desktop/ui` `npm test` **276**；
 > `npm run build` 通过；命名测试 `scripts/tests/artifact-names.tests.ps1` 10 项。
 
 - 仓库：<https://github.com/Yi-One1/PointHub>
@@ -22,6 +22,9 @@
     2 小时）；两者各自开关、后台常驻（主界面不可见也运行）；旧 `auto_refresh_minutes=0`
     迁移为两项都关，非零值改用新默认；新增只读 `current_state` 命令，事件刷新与悬浮球
     不再经 `bootstrap` 触发 5 分钟补明细；手动刷新仍两者一起刷。
+  - 组 3 已完成（D64）：标题栏软件名左侧加 16px 品牌图标（亮 / 暗主题互斥）；统计页
+    三项图例改成带边框胶囊按钮 + 复选框标记（显示打勾、隐藏空框置灰、悬停反馈），
+    只改统计页，总览卡片与平台弹窗的 TrendLegend 保持原样。
 - **0.28.1 发布流程简化（2026-12-15，已发布）**：PATCH，只改打包、自检与文档。
   Release 直接上传 `dist\` 中文名产物，取消 `dist\release\` ASCII 副本与
   `-LegacySetup` / `-LegacyAlias`（D61）；README 按 GitHub 主流结构重排。

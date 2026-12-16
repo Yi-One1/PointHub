@@ -158,6 +158,9 @@ interface ReimportAskPayload {
 export default function App() {
   const [view, setView] = useState<StateView | null>(() => readCachedView());
   const [tab, setTab] = useState<Tab>("overview");
+  // 关闭到托盘会销毁 WebView；重建后要等后端返回上次隐藏前的页面再开始记录，
+  // 否则首帧默认的「总览」会先把记录覆盖掉。
+  const [viewRestored, setViewRestored] = useState(false);
   // 同一账号重复导入时，后端会停下来等这个弹窗的答复。
   const [reimportAsk, setReimportAsk] = useState<ReimportAskPayload | null>(null);
 
@@ -194,6 +197,32 @@ export default function App() {
     setToasts((t) => [...t, { id, text, kind }]);
     setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 4200);
   }, []);
+
+  // 关闭到托盘会销毁 WebView；重建主窗口后恢复隐藏前所在的页面。
+  // 只在本次运行内记忆：进程重启时后端是默认值（总览、设置未打开）。
+  useEffect(() => {
+    let alive = true;
+    api
+      .resumeMainView()
+      .then((v) => {
+        if (!alive) return;
+        if (v.page !== "overview") setTab(v.page);
+        if (v.settings_open) setSettingsOpen(true);
+        setViewRestored(true);
+      })
+      .catch(() => {
+        if (alive) setViewRestored(true);
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  // 页面切换时持续告诉后端当前界面，托盘重新打开时据此恢复。
+  useEffect(() => {
+    if (!viewRestored) return;
+    api.setMainView({ page: tab, settings_open: settingsOpen }).catch(() => undefined);
+  }, [viewRestored, tab, settingsOpen]);
 
   // 首屏：拉一次状态。拿到就覆盖缓存帧。
   useEffect(() => {
@@ -328,11 +357,13 @@ export default function App() {
     setTab("usage");
   }, []);
 
-  // 统计页在远程模式下没有入口也取不到数：配对成功时把还停在该页的用户送回
-  // 总览，否则主区会只剩一片空白。
+  // 统计页 / 明细页在远程模式下没有入口也取不到数；账号为空时明细页也没内容。
+  // 恢复上次页面时可能出现这些组合，统一送回总览，避免主区空白。
   useEffect(() => {
-    if (view?.mode === "remote" && tab === "trends") setTab("overview");
-  }, [view?.mode, tab]);
+    if (!view) return;
+    if (view.mode === "remote" && (tab === "trends" || tab === "usage")) setTab("overview");
+    else if (tab === "usage" && view.accounts.length === 0) setTab("overview");
+  }, [view, tab]);
 
   const refresh = () =>
     run("refresh", async () => {

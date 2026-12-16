@@ -4,6 +4,14 @@ export type ThemeMode = "light" | "dark" | "system";
 export type BallContent = "total_credits" | "pending_count";
 /** 运行模式：安卓端可选「本机」或「连接电脑」；桌面端固定本机。 */
 export type AppMode = "local" | "remote";
+/** 托盘左键单击 / 双击的动作：无操作 / 打开软件界面 */
+export type TrayAction = "none" | "open";
+/** 主窗口顶层页面 */
+export type MainPage = "overview" | "accounts" | "trends" | "usage";
+export interface MainViewState {
+  page: MainPage;
+  settings_open: boolean;
+}
 
 export interface BallSettings {
   enabled: boolean;
@@ -97,8 +105,11 @@ export interface Settings {
   autostart: boolean;
   /** 开机自启启动时不显示主窗口，只留托盘；手动打开仍显示窗口 */
   startup_minimized: boolean;
-  /** 托盘左键动作：单击打开主界面 / 双击打开主界面 */
-  tray_click: "single" | "double";
+  /** 左键单击托盘图标的动作：无操作 / 打开软件界面 */
+  tray_single_click: TrayAction;
+  /** 左键双击托盘图标的动作：无操作 / 打开软件界面 */
+  tray_double_click: TrayAction;
+  /** 关闭窗口时隐藏到托盘；false = 退出程序 */
   minimize_to_tray: boolean;
   notify_on_checkin: boolean;
   notify_on_failure: boolean;

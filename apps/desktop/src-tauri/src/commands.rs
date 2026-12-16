@@ -1783,8 +1783,12 @@ pub async fn save_settings(
         .minimize_to_tray
         .store(settings.minimize_to_tray, Ordering::Relaxed);
     // 托盘左键动作即时生效：托盘事件读原子量，不重建托盘图标。
-    state.tray_click_double.store(
-        settings.tray_click == ph_core::TrayClick::Double,
+    state.tray_single_open.store(
+        settings.tray_single_click == ph_core::TrayAction::Open,
+        Ordering::Relaxed,
+    );
+    state.tray_double_open.store(
+        settings.tray_double_click == ph_core::TrayAction::Open,
         Ordering::Relaxed,
     );
 
@@ -2753,6 +2757,24 @@ fn copy_dir(from: &std::path::Path, to: &std::path::Path, count: &mut usize) -> 
 #[tauri::command]
 pub fn show_main(app: AppHandle) {
     crate::bring_main_window(&app);
+}
+
+/// 记住关闭到托盘时所在的页面（只在本次运行内保留，重启回总览）。
+#[tauri::command]
+pub fn set_main_view(state: State<'_, SharedState>, view: crate::MainViewState) {
+    if let Ok(mut guard) = state.last_view.lock() {
+        *guard = view;
+    }
+}
+
+/// 主窗口重建时取回上次隐藏前的页面。
+#[tauri::command]
+pub fn resume_main_view(state: State<'_, SharedState>) -> crate::MainViewState {
+    state
+        .last_view
+        .lock()
+        .map(|guard| guard.clone())
+        .unwrap_or_default()
 }
 
 #[tauri::command]

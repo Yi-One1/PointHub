@@ -17,7 +17,7 @@ pub use model::{
 };
 pub use schedule::AccountSchedule;
 pub use settings::{
-    AppMode, PlatformSchedule, Settings, TrayClick, UpdateSettings, UpdateSource,
+    AppMode, PlatformSchedule, Settings, TrayAction, UpdateSettings, UpdateSource,
     MAX_SPREAD_MINUTES,
 };
 

@@ -91,10 +91,15 @@ test("一次请求一个错误：两张卡都如实显示，不假装其中一�
 });
 
 test("远程模式配对成功时把用户从趋势页送回总览（不留白屏）", () => {
-  assert.match(
-    APP,
-    /useEffect\(\(\) => \{\s*if \(view\?\.mode === "remote" && tab === "trends"\) setTab\("overview"\);\s*\}, \[view\?\.mode, tab\]\);/,
-    "缺这条兜底，停在趋势页时配对成功会只剩空白主区"
+  assert.ok(
+    APP.includes(
+      'if (view.mode === "remote" && (tab === "trends" || tab === "usage")) setTab("overview");',
+    ),
+    "缺这条兜底，停在趋势页/明细页时配对成功会只剩空白主区"
+  );
+  assert.ok(
+    APP.includes('else if (tab === "usage" && view.accounts.length === 0) setTab("overview");'),
+    "恢复上次页面时若账号已为空，明细页也要送回总览"
   );
 });
 

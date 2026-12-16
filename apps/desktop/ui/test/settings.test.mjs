@@ -316,7 +316,7 @@ test("恢复默认只在当前分区与默认值不同时可用", () => {
 test("重要设置修改前有二次确认", () => {
   assert.match(SCREEN, /<Modal/);
   for (const text of [
-    "关闭「最小化到托盘」",
+    "关闭窗口时改为「退出程序」",
     "关闭定时自动签到",
     "关闭错过补签",
     "关闭局域网访问",
@@ -364,25 +364,107 @@ test("启动时最小化：只在开机自启时生效，未开自启时开关�
   );
 });
 
-test("托盘左键动作：下拉两项，单击/双击由设置分派", () => {
-  assert.ok(SCREEN.includes("托盘左键动作"), "缺少「托盘左键动作」这一行");
-  assert.ok(SCREEN.includes('value="single"'), "缺少「单击打开主界面」选项");
-  assert.ok(SCREEN.includes('value="double"'), "缺少「双击打开主界面」选项");
-  assert.ok(SCREEN.includes("单击打开主界面"));
-  assert.ok(SCREEN.includes("双击打开主界面"));
+test("托盘左键：单击 / 双击各一项，用分段控件且无小字提示", () => {
+  assert.ok(SCREEN.includes("左键单击托盘图标"), "缺少「左键单击托盘图标」这一行");
+  assert.ok(SCREEN.includes("左键双击托盘图标"), "缺少「左键双击托盘图标」这一行");
+  assert.ok(!SCREEN.includes("托盘左键动作"), "旧的「托盘左键动作」应删除");
+  assert.ok(!SCREEN.includes("tray_click") || !SCREEN.includes("draft.tray_click"), "不能再引用旧字段");
+  assert.ok(SCREEN.includes('"none", "无操作"'), "缺少「无操作」选项");
+  assert.ok(SCREEN.includes('"open", "打开软件界面"'), "缺少「打开软件界面」选项");
+  // 两项都必须用分段控件，并且分别绑定两个独立字段。
+  assert.match(SCREEN, /draft\.tray_single_click === v/);
+  assert.match(SCREEN, /draft\.tray_double_click === v/);
+  assert.match(SCREEN, /change\(\{ \.\.\.draft, tray_single_click: v \}\)/);
+  assert.match(SCREEN, /change\(\{ \.\.\.draft, tray_double_click: v \}\)/);
 
-  // 托盘事件必须两种都处理，并且按开关分派；只写一种就等于另一项设置无效。
+  // 这两项都不加小字提示：标题与分段控件之间不能出现 row-desc。
+  const singleRow = SCREEN.slice(
+    SCREEN.indexOf("左键单击托盘图标"),
+    SCREEN.indexOf("左键双击托盘图标"),
+  );
+  assert.ok(!singleRow.includes("row-desc"), "左键单击不应带小字提示");
+  const doubleRow = SCREEN.slice(
+    SCREEN.indexOf("左键双击托盘图标"),
+    SCREEN.indexOf("关闭窗口时"),
+  );
+  assert.ok(!doubleRow.includes("row-desc"), "左键双击不应带小字提示");
+
+  // 托盘事件必须两种都处理，并各自按自己的开关分派。
   assert.ok(LIB.includes("TrayIconEvent::DoubleClick"), "要处理托盘双击事件");
-  assert.ok(
-    LIB.includes("if !double => bring_main_window"),
-    "单击在「双击开窗」模式下不能开窗",
-  );
-  assert.ok(
-    LIB.includes("if double => bring_main_window"),
-    "双击在「双击开窗」模式下才开窗",
-  );
+  assert.ok(LIB.includes("state.tray_single_open.load"), "单击要读 tray_single_open");
+  assert.ok(LIB.includes("state.tray_double_open.load"), "双击要读 tray_double_open");
   // 改设置立刻生效：保存时写回原子量，不需要重启。
-  assert.ok(COMMANDS.includes("tray_click_double"));
+  assert.ok(COMMANDS.includes("tray_single_open"));
+  assert.ok(COMMANDS.includes("tray_double_open"));
+});
+
+test("关闭窗口时：分段控件两项，切到退出程序有二次确认", () => {
+  assert.ok(SCREEN.includes(">关闭窗口时<"), "标题应为「关闭窗口时」");
+  assert.ok(!SCREEN.includes("关闭窗口时最小化到托盘"), "旧标题应删除");
+  assert.ok(SCREEN.includes("隐藏到托盘"), "缺少「隐藏到托盘」选项");
+  assert.ok(SCREEN.includes("退出程序"), "缺少「退出程序」选项");
+  // 用分段控件而不是 Switch。
+  assert.match(SCREEN, /className=\{`seg-item \$\{draft\.minimize_to_tray \? "active" : ""\}`\}/);
+  assert.match(SCREEN, /className=\{`seg-item \$\{!draft\.minimize_to_tray \? "active" : ""\}`\}/);
+  // 切到退出程序必须弹二次确认（与原来关闭「最小化到托盘」时一样的 Modal 流程）。
+  assert.ok(SCREEN.includes("关闭窗口时改为「退出程序」？"), "缺少二次确认标题");
+  assert.ok(SCREEN.includes("自动签到也会停止"), "二次确认要说明后果");
+  assert.match(SCREEN, /minimize_to_tray: false \},\s*\{\s*title: "关闭窗口时改为「退出程序」？"/);
+});
+
+test("右键菜单：一键签到、打开软件界面、灰显版本号、退出", () => {
+  assert.ok(LIB.includes('"一键签到"'), "缺少「一键签到」");
+  assert.ok(LIB.includes('"打开软件界面"'), "缺少「打开软件界面」");
+  assert.ok(
+    LIB.includes('format!("版本 v{}", env!("CARGO_PKG_VERSION"))'),
+    "版本号菜单项应显示当前版本",
+  );
+  assert.ok(LIB.includes('"version"'), "版本号项应有独立 id");
+  assert.ok(
+    LIB.includes("&[&checkin, &show, &version, &sep, &quit]"),
+    "菜单顺序应为 一键签到 → 打开软件界面 → 版本号 → 分隔线 → 退出",
+  );
+  // 版本号必须禁用（灰显不可点）。
+  assert.match(
+    LIB,
+    /let version = MenuItem::with_id\(\s*app,\s*"version",\s*format!\("版本 v\{\}", env!\("CARGO_PKG_VERSION"\)\),\s*false,/,
+    "版本号菜单项应灰显不可点击",
+  );
+  assert.ok(!LIB.includes('"一键全部签到"'), "旧的托盘菜单文案应替换");
+  assert.ok(!LIB.includes('"显示/隐藏悬浮球"'), "悬浮球开关应从托盘菜单移除");
+});
+
+test("关闭到托盘销毁 WebView2，重新打开时重建主窗口并恢复上次页面", () => {
+  const closeAt = LIB.indexOf("tauri::WindowEvent::CloseRequested");
+  assert.ok(closeAt >= 0, "应保留关闭窗口事件处理");
+  const closeBlock = LIB.slice(closeAt, closeAt + 700);
+  assert.ok(closeBlock.includes("if window.label() == \"main\" && state.minimize_to_tray"));
+  assert.ok(closeBlock.includes("api.prevent_close()"));
+  assert.ok(closeBlock.includes("window.destroy()"), "隐藏到托盘时必须销毁窗口释放 WebView2");
+  assert.ok(!closeBlock.includes("window.hide()"), "不能只 hide 留着 WebView 占内存");
+
+  assert.ok(LIB.includes("fn build_main_window"), "要能按需重建主窗口");
+  assert.ok(
+    LIB.includes('WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))'),
+    "重建的必须是 main 窗口",
+  );
+  assert.ok(LIB.includes("match build_main_window(app)"), "主窗口不存在时要重建");
+  // 销毁最后一个窗口会触发 Tauri 的退出请求，必须用标记拦下，保留托盘与后台任务。
+  assert.ok(LIB.includes("tray_destroying_main"), "要有区分「隐藏到托盘」与「退出程序」的标记");
+  assert.ok(LIB.includes("api.prevent_exit()"), "隐藏到托盘销毁窗口后要拦下退出");
+  assert.ok(LIB.includes("tauri::RunEvent::ExitRequested"), "要监听退出请求");
+
+  // 记住隐藏前所在页面：命令 + 前端读写 + 进程重启默认总览。
+  assert.ok(LIB.includes("pub enum MainPage"), "要有顶层页面枚举");
+  assert.ok(LIB.includes("pub struct MainViewState"), "要有页面 + 设置开关状态");
+  assert.match(LIB, /last_view: std::sync::Mutex::new\(MainViewState::default\(\)\)/);
+  assert.ok(COMMANDS.includes("pub fn set_main_view"));
+  assert.ok(COMMANDS.includes("pub fn resume_main_view"));
+  assert.ok(API.includes("setMainView"));
+  assert.ok(API.includes("resumeMainView"));
+  assert.match(APP, /api\s*\.\s*resumeMainView\(\)/);
+  assert.match(APP, /api\.setMainView\(\{ page: tab, settings_open: settingsOpen \}\)/);
+  assert.ok(APP.includes("viewRestored"), "要等恢复完再开始记录，避免首帧覆盖");
 });
 
 test("主窗口默认不显示，由启动逻辑决定是否弹出", () => {
@@ -395,7 +477,7 @@ test("主窗口默认不显示，由启动逻辑决定是否弹出", () => {
   );
 });
 
-test("三项默认值锁在 Rust 侧：自启开、最小化开、托盘双击", () => {
+test("默认值锁在 Rust 侧：自启开、最小化开、托盘单击无操作 / 双击打开", () => {
   // 前端不做默认值兜底：它拿到的就是 settings.json / Settings::default()。
   // 默认值只能在 Rust 里定义一次，两处各写一份必然漂移。
   const block = RUST_SETTINGS.slice(
@@ -413,11 +495,22 @@ test("三项默认值锁在 Rust 侧：自启开、最小化开、托盘双击",
     "startup_minimized 缺字段时应补 true",
   );
   assert.match(
-    RUST_SETTINGS,
-    /\#\[derive\([^)]*Default[^)]*\)\][\s\S]*?enum TrayClick \{[\s\S]*?#\[default\]\s*Double/,
-    "TrayClick 的默认值应为 Double",
+    block,
+    /\#\[serde\(default\)\]\s*pub tray_single_click: TrayAction/,
+    "tray_single_click 缺字段时默认 TrayAction::None",
   );
-  // 下拉框必须由后端值驱动，不能写死默认项（否则后端改默认，界面不动）。
-  assert.match(SCREEN, /value=\{draft\.tray_click\}/, "下拉框应绑定 draft.tray_click");
-  assert.doesNotMatch(SCREEN, /defaultValue=\{?"?(single|double)"?\}?/, "不要写死下拉默认值");
+  assert.match(
+    block,
+    /\#\[serde\(default = "default_tray_double_click"\)\]\s*pub tray_double_click: TrayAction/,
+    "tray_double_click 缺字段时默认 TrayAction::Open",
+  );
+  assert.match(
+    RUST_SETTINGS,
+    /fn default_tray_double_click\(\) -> TrayAction \{\s*TrayAction::Open\s*\}/,
+    "默认双击动作应为打开软件界面",
+  );
+  // 分段控件必须由后端值驱动，不能写死默认项（否则后端改默认，界面不动）。
+  assert.match(SCREEN, /draft\.tray_single_click === v/, "分段控件应绑定 draft.tray_single_click");
+  assert.match(SCREEN, /draft\.tray_double_click === v/, "分段控件应绑定 draft.tray_double_click");
+  assert.doesNotMatch(SCREEN, /defaultValue=\{?"?(none|open)"?\}?/, "不要写死分段默认值");
 });

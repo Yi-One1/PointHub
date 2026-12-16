@@ -33,11 +33,30 @@ use std::sync::Arc;
 use tauri::Manager;
 
 use ph_engine::Engine;
+use serde::{Deserialize, Serialize};
+
+/// 主窗口顶层页面的标识（只在本次运行内记忆；进程重启回到 overview）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MainPage {
+    #[default]
+    Overview,
+    Accounts,
+    Trends,
+    Usage,
+}
+
+/// 关闭到托盘时所在的界面：顶层页面 + 设置是否打开。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MainViewState {
+    pub page: MainPage,
+    pub settings_open: bool,
+}
 
 /// 全局状态。
 ///
 /// 为什么不把 settings 也放进 tokio 锁：窗口关闭事件是同步回调，
-/// 那里 `await` 不了。用一个原子标志单独承载「关闭时是否最小化到托盘」，
+/// 那里 `await` 不了。用原子标志单独承载「关闭时是隐藏到托盘还是退出」，
 /// 是这一层唯一允许的冗余。
 pub struct AppState {
     pub engine: tokio::sync::Mutex<Engine>,
@@ -46,8 +65,14 @@ pub struct AppState {
     /// 数据目录。发布版没有控制台，诊断信息要落到这里的 `logs/`。
     pub data_dir: std::path::PathBuf,
     pub minimize_to_tray: AtomicBool,
-    /// 托盘左键是否「双击才开窗」；设置里可改，改完立刻生效，不需要重启。
-    pub tray_click_double: AtomicBool,
+    /// 托盘左键单击 / 双击是否打开软件界面；设置里可改，改完立刻生效。
+    pub tray_single_open: AtomicBool,
+    pub tray_double_open: AtomicBool,
+    /// 关闭到托盘时所在的页面（只在本次运行内保留，重启回总览）。
+    pub last_view: std::sync::Mutex<MainViewState>,
+    /// 主窗口刚因为「隐藏到托盘」被主动销毁：Tauri 在所有窗口销毁时会请求退出，
+    /// 这个标记用来区分「主动隐藏」和「用户真的要退出程序」。
+    pub tray_destroying_main: AtomicBool,
     /// 这次启动是否静默进托盘（开机自启 + 设置里打开了「启动时最小化」）。
     ///
     /// 在 setup 里一次性算好：窗口要不要弹出来，必须在建窗之后、跑任何网络任务之前
@@ -163,6 +188,8 @@ pub fn run() {
             commands::set_ball_expanded,
             commands::set_ball_account,
             commands::show_main,
+            commands::set_main_view,
+            commands::resume_main_view,
             commands::quit_app,
             commands::lan_info,
             commands::client_status,
@@ -197,9 +224,14 @@ pub fn run() {
             let state: SharedState = Arc::new(AppState {
                 data_dir: engine.data_dir().to_path_buf(),
                 minimize_to_tray: AtomicBool::new(engine.settings().minimize_to_tray),
-                tray_click_double: AtomicBool::new(
-                    engine.settings().tray_click == ph_core::TrayClick::Double,
+                tray_single_open: AtomicBool::new(
+                    engine.settings().tray_single_click == ph_core::TrayAction::Open,
                 ),
+                tray_double_open: AtomicBool::new(
+                    engine.settings().tray_double_click == ph_core::TrayAction::Open,
+                ),
+                last_view: std::sync::Mutex::new(MainViewState::default()),
+                tray_destroying_main: AtomicBool::new(false),
                 // 只有「开机自启那一次」且开关打开时才不弹窗口；手动双击永远出窗口。
                 launch_hidden: engine.settings().launch_without_window(is_autostart_launch()),
                 // 移动端没有悬浮球，标志位保留但不起作用。
@@ -241,9 +273,7 @@ pub fn run() {
                 // 窗口/任务栏图标固定取 icons/icon.png，不依赖 codegen 的挑选规则；
                 // include_bytes! 也让 cargo 在图标变化时必然重编。
                 if let Some(window) = app.get_webview_window("main") {
-                    if let Ok(icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/icon.png")) {
-                        let _ = window.set_icon(icon);
-                    }
+                    apply_main_window_icon(&window);
                 }
 
                 build_tray(app.handle())?;
@@ -318,15 +348,33 @@ pub fn run() {
                     let state = window.state::<SharedState>();
                     if window.label() == "main" && state.minimize_to_tray.load(Ordering::Relaxed) {
                         api.prevent_close();
-                        let _ = window.hide();
+                        // 隐藏到托盘时销毁主窗口的 WebView2，释放它占用的渲染进程与内存；
+                        // 重新打开软件界面时由 `bring_main_window` 按需重建窗口。
+                        // 如果此时没有悬浮球窗口，所有窗口销毁会触发 Tauri 退出请求，
+                        // 由下面的 `tray_destroying_main` 标记拦下，只隐藏不退出。
+                        state.tray_destroying_main.store(true, Ordering::Relaxed);
+                        let _ = window.destroy();
                     }
                 }
             });
     }
 
-    builder
-        .run(tauri::generate_context!())
+    let app = builder
+        .build(tauri::generate_context!())
         .expect("Tauri 启动失败");
+    app.run(|_app_handle, event| {
+        #[cfg(desktop)]
+        if let tauri::RunEvent::ExitRequested { api, code: None, .. } = event {
+            // 主窗口隐藏到托盘后会销毁窗口；没有悬浮球时这是最后一个窗口，
+            // Tauri 会以 code=None 请求退出，这里拦下，让托盘与后台任务继续运行。
+            let state = _app_handle.state::<SharedState>();
+            if state.tray_destroying_main.swap(false, Ordering::Relaxed) {
+                api.prevent_exit();
+            }
+        }
+        #[cfg(not(desktop))]
+        let _ = event;
+    });
 }
 
 // ------------------------------------------------------------------ 启动参数
@@ -526,16 +574,90 @@ fn login_arg() -> Option<ph_core::Vendor> {
 // ------------------------------------------------------------------ 桌面专属
 
 #[cfg(desktop)]
+const TRAY_LIGHT_ICON: &[u8] = include_bytes!("../icons/tray-32.png");
+#[cfg(desktop)]
+const TRAY_DARK_ICON: &[u8] = include_bytes!("../icons/tray-dark-32.png");
+
+/// 托盘用透明底的品牌标记：浅绿底板在浅色任务栏上看不清，看起来像个空白方块。
+/// 深色任务栏换成提亮版，绿色才不会发闷。
+#[cfg(desktop)]
+fn tray_image(dark: bool) -> Option<tauri::image::Image<'static>> {
+    let bytes = if dark { TRAY_DARK_ICON } else { TRAY_LIGHT_ICON };
+    tauri::image::Image::from_bytes(bytes).ok()
+}
+
+/// 给主窗口补上任务栏/标题栏图标；初始窗口与重建窗口共用。
+#[cfg(desktop)]
+fn apply_main_window_icon(window: &tauri::WebviewWindow) {
+    if let Ok(icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/icon.png")) {
+        let _ = window.set_icon(icon);
+    }
+}
+
+/// 系统切换深浅色时同步托盘图标；窗口重建后要重新挂一次。
+#[cfg(desktop)]
+fn attach_tray_theme_sync(app: &tauri::AppHandle, window: &tauri::WebviewWindow) {
+    // 窗口重建时托盘图标可能停在旧的深浅版本，先按当前主题对齐一次。
+    if let Ok(theme) = window.theme() {
+        if let (Some(tray), Some(icon)) = (
+            app.tray_by_id("main"),
+            tray_image(theme == tauri::Theme::Dark),
+        ) {
+            let _ = tray.set_icon(Some(icon));
+        }
+    }
+    let handle = app.clone();
+    window.on_window_event(move |event| {
+        if let tauri::WindowEvent::ThemeChanged(theme) = event {
+            if let (Some(tray), Some(icon)) = (
+                handle.tray_by_id("main"),
+                tray_image(*theme == tauri::Theme::Dark),
+            ) {
+                let _ = tray.set_icon(Some(icon));
+            }
+        }
+    });
+}
+
+/// 关闭到托盘销毁窗口之后，按需重建主窗口。
+///
+/// 尺寸、无边框、居中与 `tauri.conf.json` 里的主窗口声明保持一致；
+/// 默认 visible=false，由调用方显示，避免重建时闪一帧。
+#[cfg(desktop)]
+fn build_main_window(app: &tauri::AppHandle) -> tauri::Result<tauri::WebviewWindow> {
+    use tauri::{WebviewUrl, WebviewWindowBuilder};
+
+    let w = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+        .title("积分枢纽 PointHub")
+        .inner_size(1180.0, 830.0)
+        .min_inner_size(940.0, 620.0)
+        .resizable(true)
+        .decorations(false)
+        .center()
+        .visible(false)
+        .build()?;
+    apply_main_window_icon(&w);
+    attach_tray_theme_sync(app, &w);
+    Ok(w)
+}
+
+#[cfg(desktop)]
 fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
-    let show = MenuItem::with_id(app, "show", "打开主窗口", true, None::<&str>)?;
-    let checkin = MenuItem::with_id(app, "checkin", "一键全部签到", true, None::<&str>)?;
-    let ball = MenuItem::with_id(app, "ball", "显示/隐藏悬浮球", true, None::<&str>)?;
+    let checkin = MenuItem::with_id(app, "checkin", "一键签到", true, None::<&str>)?;
+    let show = MenuItem::with_id(app, "show", "打开软件界面", true, None::<&str>)?;
+    let version = MenuItem::with_id(
+        app,
+        "version",
+        format!("版本 v{}", env!("CARGO_PKG_VERSION")),
+        false,
+        None::<&str>,
+    )?;
     let sep = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &checkin, &ball, &sep, &quit])?;
+    let menu = Menu::with_items(app, &[&checkin, &show, &version, &sep, &quit])?;
 
     let mut builder = TrayIconBuilder::with_id("main")
         .menu(&menu)
@@ -549,46 +671,35 @@ fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
                     let _ = commands::run_checkin_inner(&app, None).await;
                 });
             }
-            "ball" => {
-                let state = app.state::<SharedState>();
-                let now = state.ball_enabled.load(Ordering::Relaxed);
-                let _ = commands::apply_ball(app, !now);
-            }
             "quit" => app.exit(0),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
             let app = tray.app_handle();
-            // 双击事件只有 Windows 有；其它平台一律按单击处理，否则用户会被锁在外面。
-            let double = cfg!(windows)
-                && app
-                    .state::<SharedState>()
-                    .tray_click_double
-                    .load(Ordering::Relaxed);
+            let state = app.state::<SharedState>();
             match event {
-                // 单击开窗（默认）：双击也会先触发一次单击，开一次就够，
-                // bring_main_window 本身是幂等的。
                 TrayIconEvent::Click {
                     button: MouseButton::Left,
                     button_state: MouseButtonState::Up,
                     ..
-                } if !double => bring_main_window(app),
-                // 双击开窗：单击刻意不做任何事，避免误触弹窗（菜单仍在右键）。
+                } => {
+                    let open = state.tray_single_open.load(Ordering::Relaxed)
+                        || (!cfg!(windows) && state.tray_double_open.load(Ordering::Relaxed));
+                    if open {
+                        bring_main_window(app);
+                    }
+                }
                 TrayIconEvent::DoubleClick {
                     button: MouseButton::Left,
                     ..
-                } if double => bring_main_window(app),
+                } if cfg!(windows) => {
+                    if state.tray_double_open.load(Ordering::Relaxed) {
+                        bring_main_window(app);
+                    }
+                }
                 _ => {}
             }
         });
-
-    const TRAY_LIGHT: &[u8] = include_bytes!("../icons/tray-32.png");
-    const TRAY_DARK: &[u8] = include_bytes!("../icons/tray-dark-32.png");
-
-    fn tray_image(dark: bool) -> Option<tauri::image::Image<'static>> {
-        let bytes = if dark { TRAY_DARK } else { TRAY_LIGHT };
-        tauri::image::Image::from_bytes(bytes).ok()
-    }
 
     let window = app.get_webview_window("main");
     let dark = window
@@ -597,8 +708,6 @@ fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
         .map(|t| t == tauri::Theme::Dark)
         .unwrap_or(false);
 
-    // 托盘用透明底的品牌标记：浅绿底板在浅色任务栏上看不清，看起来像个空白方块。
-    // 深色任务栏换成提亮版，绿色才不会发闷。
     let tray_icon = tray_image(dark).or_else(|| app.default_window_icon().cloned());
     if let Some(icon) = tray_icon {
         builder = builder.icon(icon);
@@ -606,29 +715,33 @@ fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     builder.build(app)?;
 
     // 系统切换深浅色时同步托盘图标；不监听的话只有重启才更新。
-    if let Some(window) = window {
-        let handle = app.clone();
-        window.on_window_event(move |event| {
-            if let tauri::WindowEvent::ThemeChanged(theme) = event {
-                if let (Some(tray), Some(icon)) = (
-                    handle.tray_by_id("main"),
-                    tray_image(*theme == tauri::Theme::Dark),
-                ) {
-                    let _ = tray.set_icon(Some(icon));
-                }
-            }
-        });
+    if let Some(window) = app.get_webview_window("main") {
+        attach_tray_theme_sync(app, &window);
     }
     Ok(())
 }
 
 #[cfg(desktop)]
 pub fn bring_main_window(app: &tauri::AppHandle) {
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.show();
-        let _ = w.unminimize();
-        let _ = w.set_focus();
-    }
+    let w = match app.get_webview_window("main") {
+        Some(w) => w,
+        None => {
+            // 之前的「隐藏到托盘销毁」标记到此为止：主窗口已经回来了。
+            app.state::<SharedState>()
+                .tray_destroying_main
+                .store(false, Ordering::Relaxed);
+            match build_main_window(app) {
+                Ok(w) => w,
+                Err(e) => {
+                    eprintln!("重新创建主窗口失败：{e}");
+                    return;
+                }
+            }
+        }
+    };
+    let _ = w.show();
+    let _ = w.unminimize();
+    let _ = w.set_focus();
 }
 
 #[cfg(mobile)]
@@ -977,6 +1090,29 @@ mod auto_refresh_tests {
     fn honours_custom_interval() {
         assert!(!auto_refresh_due(30, Duration::from_secs(29 * 60)));
         assert!(auto_refresh_due(30, Duration::from_secs(30 * 60)));
+    }
+}
+
+#[cfg(all(test, desktop))]
+mod main_view_tests {
+    use super::{MainPage, MainViewState};
+
+    #[test]
+    fn defaults_to_overview_with_settings_closed() {
+        let v = MainViewState::default();
+        assert_eq!(v.page, MainPage::Overview);
+        assert!(!v.settings_open);
+    }
+
+    #[test]
+    fn round_trips_through_json_lowercase() {
+        let v: MainViewState =
+            serde_json::from_str(r#"{"page":"usage","settings_open":true}"#).unwrap();
+        assert_eq!(v.page, MainPage::Usage);
+        assert!(v.settings_open);
+        let text = serde_json::to_string(&v).unwrap();
+        assert!(text.contains(r#""page":"usage""#), "{text}");
+        assert!(text.contains(r#""settings_open":true"#), "{text}");
     }
 }
 

@@ -162,28 +162,30 @@ pub fn default_mirror() -> String {
     "https://ghfast.top/".to_string()
 }
 
-/// 托盘图标左键的动作：单击打开主界面，还是只在双击时打开。
+/// 托盘左键在某种点击次数下执行的动作。
 ///
-/// 两者只能二选一：Windows 托盘上「单击就能开」和「双击才开」是互斥的体验，
-/// 同时生效只会让单击既开窗又算作双击的前半截。
-///
-/// 默认双击（0.23.0 起）：与 Windows 托盘惯例一致，单击误触不会把窗口弹出来。
-/// 想要一击即开的老手感，在设置里切成「单击打开主界面」即可。
+/// 单击与双击各自独立配置：无操作 / 打开软件界面。
+/// 默认「单击无操作、双击打开软件界面」，与 Windows 托盘惯例一致，单击误触不会弹窗。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum TrayClick {
-    /// 左键单击即打开主界面。
-    Single,
-    /// 左键双击才打开主界面；单击不做任何事（默认）。
+pub enum TrayAction {
+    /// 不做任何事（默认）。
     #[default]
+    None,
+    /// 打开软件界面（恢复上次隐藏到托盘时所在的页面）。
+    Open,
+}
+
+/// 旧版 `tray_click` 字段（single / double），只用于升级时迁移，不再写出。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LegacyTrayClick {
+    Single,
     Double,
 }
 
-impl TrayClick {
-    /// 这次左键点击（非双击）是否该打开窗口。
-    pub fn opens_on_single(self) -> bool {
-        matches!(self, Self::Single)
-    }
+fn default_tray_double_click() -> TrayAction {
+    TrayAction::Open
 }
 
 impl Default for UpdateSettings {
@@ -258,10 +260,16 @@ pub struct Settings {
     /// 都没发生，只会以为程序没启动。判定见 `launch_without_window`。
     #[serde(default = "default_true")]
     pub startup_minimized: bool,
-    /// 托盘图标左键的动作（单击 / 双击打开主界面）。
+    /// 左键单击托盘图标的动作：无操作 / 打开软件界面（默认无操作）。
     #[serde(default)]
-    pub tray_click: TrayClick,
-    /// 关闭窗口时最小化到托盘，而不是退出。
+    pub tray_single_click: TrayAction,
+    /// 左键双击托盘图标的动作：无操作 / 打开软件界面（默认打开软件界面）。
+    #[serde(default = "default_tray_double_click")]
+    pub tray_double_click: TrayAction,
+    /// 旧版「托盘左键动作」字段，仅用于升级迁移，不再序列化。
+    #[serde(default, skip_serializing, rename = "tray_click")]
+    pub legacy_tray_click: Option<LegacyTrayClick>,
+    /// 关闭窗口时隐藏到托盘（false = 退出程序）。
     #[serde(default = "default_true")]
     pub minimize_to_tray: bool,
     /// 签到完成后发系统通知。
@@ -306,7 +314,9 @@ impl Default for Settings {
             theme: ThemeMode::default(),
             autostart: true,
             startup_minimized: true,
-            tray_click: TrayClick::default(),
+            tray_single_click: TrayAction::None,
+            tray_double_click: TrayAction::Open,
+            legacy_tray_click: None,
             minimize_to_tray: true,
             notify_on_checkin: true,
             notify_on_failure: true,
@@ -333,6 +343,25 @@ impl Settings {
     /// 否则用户点完什么都没发生，只会以为程序坏了。
     pub fn launch_without_window(&self, autostart_launch: bool) -> bool {
         autostart_launch && self.startup_minimized
+    }
+
+    /// 把旧版单一的 `tray_click` 迁移成单击 / 双击两项；返回是否有改动。
+    ///
+    /// 老的 `single` → 单击打开、双击无操作；老的 `double` → 单击无操作、双击打开。
+    pub fn migrate_legacy_tray_click(&mut self) -> bool {
+        match self.legacy_tray_click.take() {
+            Some(LegacyTrayClick::Single) => {
+                self.tray_single_click = TrayAction::Open;
+                self.tray_double_click = TrayAction::None;
+                true
+            }
+            Some(LegacyTrayClick::Double) => {
+                self.tray_single_click = TrayAction::None;
+                self.tray_double_click = TrayAction::Open;
+                true
+            }
+            None => false,
+        }
     }
 
     /// 为 `Vendor::ALL` 中缺失的平台补默认值，并去掉重复项。
@@ -427,13 +456,12 @@ mod tests {
 
     #[test]
     fn startup_settings_default_to_autostart_minimized_and_double_click() {
-        // 0.23.0 起这三项的默认值就是「用户期望的样子」：
-        // 开机自启开、开机那次静默进托盘、托盘左键双击才开窗。
+        // 默认值：开机自启开、开机那次静默进托盘、左键单击无操作、双击打开软件界面。
         let s = Settings::default();
         assert!(s.autostart, "开机自启默认应为开");
         assert!(s.startup_minimized, "启动时最小化默认应为开");
-        assert_eq!(s.tray_click, TrayClick::Double);
-        assert!(!s.tray_click.opens_on_single(), "默认下单击不该开窗");
+        assert_eq!(s.tray_single_click, TrayAction::None, "默认下单击不该开窗");
+        assert_eq!(s.tray_double_click, TrayAction::Open, "默认下双击应打开软件界面");
     }
 
     #[test]
@@ -443,19 +471,41 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
         assert!(s.autostart);
         assert!(s.startup_minimized);
-        assert_eq!(s.tray_click, TrayClick::Double);
+        assert_eq!(s.tray_single_click, TrayAction::None);
+        assert_eq!(s.tray_double_click, TrayAction::Open);
     }
 
     #[test]
     fn explicit_old_values_still_win() {
         // 默认值只补「没写过」的字段；用户显式关掉的不能被默认值改回来。
-        let s: Settings = serde_json::from_str(
+        let mut s: Settings = serde_json::from_str(
             r#"{"autostart":false,"startup_minimized":false,"tray_click":"single"}"#,
         )
         .unwrap();
         assert!(!s.autostart);
         assert!(!s.startup_minimized);
-        assert!(s.tray_click.opens_on_single());
+        assert!(s.migrate_legacy_tray_click(), "旧 tray_click 应被迁移");
+        assert_eq!(s.tray_single_click, TrayAction::Open, "老的 single 迁移为单击打开");
+        assert_eq!(s.tray_double_click, TrayAction::None, "老的 single 下双击不再重复触发");
+    }
+
+    #[test]
+    fn legacy_tray_click_migrates_to_two_independent_actions() {
+        let mut old_double: Settings =
+            serde_json::from_str(r#"{"tray_click":"double"}"#).unwrap();
+        assert!(old_double.migrate_legacy_tray_click());
+        assert_eq!(old_double.tray_single_click, TrayAction::None);
+        assert_eq!(old_double.tray_double_click, TrayAction::Open);
+        assert!(!old_double.migrate_legacy_tray_click(), "迁移后不应再次报告改动");
+
+        // 新字段已经存在的配置不会被迁移覆盖（legacy 已空）。
+        let modern: Settings = serde_json::from_str(
+            r#"{"tray_single_click":"open","tray_double_click":"none"}"#,
+        )
+        .unwrap();
+        assert_eq!(modern.tray_single_click, TrayAction::Open);
+        assert_eq!(modern.tray_double_click, TrayAction::None);
+        assert!(modern.legacy_tray_click.is_none());
     }
 
     #[test]
@@ -475,22 +525,33 @@ mod tests {
     }
 
     #[test]
-    fn tray_click_round_trips_as_lowercase() {
-        // 界面按 "single" / "double" 传值；字段缺失时回落双击。
-        let s: Settings = serde_json::from_str(r#"{"tray_click":"single"}"#).unwrap();
-        assert_eq!(s.tray_click, TrayClick::Single);
-        assert!(s.tray_click.opens_on_single());
+    fn tray_actions_round_trip_as_lowercase() {
+        // 界面按 "none" / "open" 传值；字段缺失时回落 单击无操作 / 双击打开。
+        let s: Settings = serde_json::from_str(
+            r#"{"tray_single_click":"open","tray_double_click":"none"}"#,
+        )
+        .unwrap();
+        assert_eq!(s.tray_single_click, TrayAction::Open);
+        assert_eq!(s.tray_double_click, TrayAction::None);
 
         let back = serde_json::to_string(&Settings {
-            tray_click: TrayClick::Single,
+            tray_single_click: TrayAction::Open,
+            tray_double_click: TrayAction::None,
             ..Settings::default()
         })
         .unwrap();
-        assert!(back.contains(r#""tray_click":"single""#), "{back}");
-        // 默认值写出去是 "double"，前端拿到就能直接选中对应项。
+        assert!(back.contains(r#""tray_single_click":"open""#), "{back}");
+        assert!(back.contains(r#""tray_double_click":"none""#), "{back}");
+        assert!(!back.contains(r#""tray_click""#), "旧字段不应再写出");
+
+        // 默认值写出去是 none / open，前端拿到就能直接选中对应项。
         let default_json = serde_json::to_string(&Settings::default()).unwrap();
         assert!(
-            default_json.contains(r#""tray_click":"double""#),
+            default_json.contains(r#""tray_single_click":"none""#),
+            "{default_json}"
+        );
+        assert!(
+            default_json.contains(r#""tray_double_click":"open""#),
             "{default_json}"
         );
     }

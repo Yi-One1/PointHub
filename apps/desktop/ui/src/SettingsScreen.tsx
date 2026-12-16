@@ -567,48 +567,72 @@ export default function SettingsScreen({
 
                   <div className="row">
                     <div>
-                      <div className="row-title">托盘左键动作</div>
-                      <div className="row-desc">
-                        {draft.tray_click === "single"
-                          ? "单击托盘图标即打开主界面；菜单仍用右键打开。"
-                          : "双击托盘图标才打开主界面，单击不做任何事；菜单仍用右键打开。"}
-                      </div>
+                      <div className="row-title">左键单击托盘图标</div>
                     </div>
-                    <select
-                      className="select"
-                      value={draft.tray_click}
-                      onChange={(e) =>
-                        change({
-                          ...draft,
-                          tray_click: e.target.value as Settings["tray_click"],
-                        })
-                      }
-                    >
-                      <option value="single">单击打开主界面</option>
-                      <option value="double">双击打开主界面</option>
-                    </select>
+                    <div className="seg">
+                      {([
+                        ["none", "无操作"],
+                        ["open", "打开软件界面"],
+                      ] as const).map(([v, label]) => (
+                        <button
+                          key={v}
+                          className={`seg-item ${draft.tray_single_click === v ? "active" : ""}`}
+                          onClick={() => change({ ...draft, tray_single_click: v })}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
 
                   <div className="row">
                     <div>
-                      <div className="row-title">关闭窗口时最小化到托盘</div>
+                      <div className="row-title">左键双击托盘图标</div>
                     </div>
-                    <Switch
-                      checked={draft.minimize_to_tray}
-                      onChange={(v) =>
-                        change(
-                          { ...draft, minimize_to_tray: v },
-                          v
-                            ? undefined
-                            : {
-                                title: "关闭「最小化到托盘」？",
-                                message:
-                                  "关闭后点窗口右上角 × 会直接退出程序，自动签到也会停止。",
-                              },
-                        )
-                      }
-                      label="最小化到托盘"
-                    />
+                    <div className="seg">
+                      {([
+                        ["none", "无操作"],
+                        ["open", "打开软件界面"],
+                      ] as const).map(([v, label]) => (
+                        <button
+                          key={v}
+                          className={`seg-item ${draft.tray_double_click === v ? "active" : ""}`}
+                          onClick={() => change({ ...draft, tray_double_click: v })}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="row">
+                    <div>
+                      <div className="row-title">关闭窗口时</div>
+                    </div>
+                    <div className="seg">
+                      <button
+                        className={`seg-item ${draft.minimize_to_tray ? "active" : ""}`}
+                        onClick={() => change({ ...draft, minimize_to_tray: true })}
+                      >
+                        隐藏到托盘
+                      </button>
+                      <button
+                        className={`seg-item ${!draft.minimize_to_tray ? "active" : ""}`}
+                        onClick={() => {
+                          if (!draft.minimize_to_tray) return;
+                          change(
+                            { ...draft, minimize_to_tray: false },
+                            {
+                              title: "关闭窗口时改为「退出程序」？",
+                              message:
+                                "改为退出程序后，点窗口右上角 × 会直接退出程序，自动签到也会停止。",
+                            },
+                          );
+                        }}
+                      >
+                        退出程序
+                      </button>
+                    </div>
                   </div>
                 </>
               )}

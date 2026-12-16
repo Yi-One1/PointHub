@@ -581,10 +581,12 @@ impl Engine {
             store.log(&format!("设置读取失败，使用默认值：{e}"));
             Settings::default()
         });
-        // 老 `settings.json` 没有「各平台签到时间」这一段：补默认值并回写，
-        // 否则后面的重算只能拿到空表、每个平台都得现算一遍默认值。
+        // 老 `settings.json` 可能缺「各平台签到时间」段，或仍用单一 `tray_click`：
+        // 补齐 / 迁移并回写，否则界面和实际行为会对不上。
         // 回写失败不算致命（内存里已经补齐，本轮照常跑），不能因此让程序起不来。
-        if settings.ensure_platform_schedules() {
+        let mut settings_dirty = settings.ensure_platform_schedules();
+        settings_dirty |= settings.migrate_legacy_tray_click();
+        if settings_dirty {
             let _ = store.save_settings(&settings);
         }
         let mut accounts = store.load_accounts().unwrap_or_else(|e| {
@@ -804,6 +806,7 @@ impl Engine {
     pub fn update_settings(&mut self, mut s: Settings) -> Result<()> {
         // 前端可能提交一份缺平台行的表（例如老客户端的默认值），先补齐再落盘。
         s.ensure_platform_schedules();
+        s.migrate_legacy_tray_click();
         self.store.save_settings(&s)?;
         self.settings = s;
         // 签到时间设置变了，该平台所有账号都要按新规则重排；

@@ -7,6 +7,7 @@ import type {
   DayPoint,
   LanInfo,
   LocalImportStatus,
+  MainViewState,
   MonthPoint,
   OutcomeView,
   Settings,
@@ -109,6 +110,10 @@ export const api = {
   /** 打开系统「选择文件夹」对话框；取消返回 null */
   pickDataDir: () => invoke<string | null>("pick_data_dir"),
   showMain: () => invoke<void>("show_main"),
+  /** 记录关闭到托盘时所在的页面，供重建主窗口后恢复 */
+  setMainView: (view: MainViewState) => invoke<void>("set_main_view", { view }),
+  /** 取回上次隐藏前的页面（重启后是默认的总览） */
+  resumeMainView: () => invoke<MainViewState>("resume_main_view"),
   quit: () => invoke<void>("quit_app"),
   /** 远程模式：当前连接状态 */
   clientStatus: () => invoke<ClientStatus>("client_status"),

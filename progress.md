@@ -2,9 +2,9 @@
 
 > 给新对话看的当前快照：只写结论与可验证事实，过程细节见 `CHANGELOG.md` /
 > `docs/SPEC.md` / `DECISIONS.md`。
-> 最后更新：2026-12-17（更新链路已手动验证），当前版本 **v0.28.1**（已发布）。
-> 测试基线：`cargo test --workspace` **293**（另 2 条 perf 探针 `#[ignore]`）/
-> `apps/desktop/src-tauri` **69** / `apps/desktop/ui` `npm test` **271**；
+> 最后更新：2026-12-17（本轮 9 项改动进行中），当前版本 **v0.28.1**（已发布，本轮改动未发版）。
+> 测试基线：`cargo test --workspace` **294**（另 2 条 perf 探针 `#[ignore]`）/
+> `apps/desktop/src-tauri` **71** / `apps/desktop/ui` `npm test` **274**；
 > `npm run build` 通过；命名测试 `scripts/tests/artifact-names.tests.ps1` 10 项。
 
 - 仓库：<https://github.com/Yi-One1/PointHub>
@@ -12,6 +12,11 @@
 
 ## 当前状态
 
+- **本轮改动（2026-12-17，未发版，分组推进）**：
+  - 组 1 已完成：关闭窗口隐藏到托盘时销毁主窗口 WebView2（重建窗口 + 恢复上次页面）；
+    托盘左键拆成「左键单击 / 左键双击」两项分段设置；托盘右键菜单精简为
+    一键签到 / 打开软件界面 / 灰显版本号 / 退出；「关闭窗口时」改为
+    隐藏到托盘 / 退出程序 两项分段设置（切退出程序有二次确认）（D62）。
 - **0.28.1 发布流程简化（2026-12-15，已发布）**：PATCH，只改打包、自检与文档。
   Release 直接上传 `dist\` 中文名产物，取消 `dist\release\` ASCII 副本与
   `-LegacySetup` / `-LegacyAlias`（D61）；README 按 GitHub 主流结构重排。

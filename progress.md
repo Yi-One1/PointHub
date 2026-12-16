@@ -2,9 +2,9 @@
 
 > 给新对话看的当前快照：只写结论与可验证事实，过程细节见 `CHANGELOG.md` /
 > `docs/SPEC.md` / `DECISIONS.md`。
-> 最后更新：2026-12-17（本轮 9 项改动进行中），当前版本 **v0.28.1**（已发布，本轮改动未发版）。
-> 测试基线：`cargo test --workspace` **294**（另 2 条 perf 探针 `#[ignore]`）/
-> `apps/desktop/src-tauri` **71** / `apps/desktop/ui` `npm test` **274**；
+> 最后更新：2026-12-17（本轮 9 项改动进行中：组 1、组 2 完成），当前版本 **v0.28.1**（已发布，本轮改动未发版）。
+> 测试基线：`cargo test --workspace` **297**（另 2 条 perf 探针 `#[ignore]`）/
+> `apps/desktop/src-tauri` **72** / `apps/desktop/ui` `npm test` **274**；
 > `npm run build` 通过；命名测试 `scripts/tests/artifact-names.tests.ps1` 10 项。
 
 - 仓库：<https://github.com/Yi-One1/PointHub>
@@ -17,6 +17,11 @@
     托盘左键拆成「左键单击 / 左键双击」两项分段设置；托盘右键菜单精简为
     一键签到 / 打开软件界面 / 灰显版本号 / 退出；「关闭窗口时」改为
     隐藏到托盘 / 退出程序 两项分段设置（切退出程序有二次确认）（D62）。
+  - 组 2 已完成：自动刷新拆分（D63）——积分余额自动刷新默认开每 1 分钟（30 秒 / 1 分钟 /
+    5 分钟 / 10 分钟），积分明细自动刷新默认开每 30 分钟（10 分钟 / 30 分钟 / 1 小时 /
+    2 小时）；两者各自开关、后台常驻（主界面不可见也运行）；旧 `auto_refresh_minutes=0`
+    迁移为两项都关，非零值改用新默认；新增只读 `current_state` 命令，事件刷新与悬浮球
+    不再经 `bootstrap` 触发 5 分钟补明细；手动刷新仍两者一起刷。
 - **0.28.1 发布流程简化（2026-12-15，已发布）**：PATCH，只改打包、自检与文档。
   Release 直接上传 `dist\` 中文名产物，取消 `dist\release\` ASCII 副本与
   `-LegacySetup` / `-LegacyAlias`（D61）；README 按 GitHub 主流结构重排。

@@ -285,7 +285,7 @@ export default function App() {
       try {
         const { listen } = await import("@tauri-apps/api/event");
         const un = await listen("ph://changed", () => {
-          api.bootstrap().then(setView).catch(() => undefined);
+          api.currentState().then(setView).catch(() => undefined);
         });
         if (alive) unlisten = un;
         else un();

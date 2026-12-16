@@ -586,6 +586,7 @@ impl Engine {
         // 回写失败不算致命（内存里已经补齐，本轮照常跑），不能因此让程序起不来。
         let mut settings_dirty = settings.ensure_platform_schedules();
         settings_dirty |= settings.migrate_legacy_tray_click();
+        settings_dirty |= settings.migrate_legacy_auto_refresh();
         if settings_dirty {
             let _ = store.save_settings(&settings);
         }
@@ -807,6 +808,7 @@ impl Engine {
         // 前端可能提交一份缺平台行的表（例如老客户端的默认值），先补齐再落盘。
         s.ensure_platform_schedules();
         s.migrate_legacy_tray_click();
+        s.migrate_legacy_auto_refresh();
         self.store.save_settings(&s)?;
         self.settings = s;
         // 签到时间设置变了，该平台所有账号都要按新规则重排；

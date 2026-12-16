@@ -22,6 +22,8 @@ import type {
 
 export const api = {
   bootstrap: () => invoke<StateView>("bootstrap"),
+  /** 只读当前状态，不触发任何后台网络补拉 */
+  currentState: () => invoke<StateView>("current_state"),
   lanInfo: () => invoke<LanInfo>("lan_info"),
   refreshAll: () => invoke<StateView>("refresh_all"),
   checkin: (ids?: string[]) => invoke<OutcomeView[]>("checkin", { ids: ids ?? null }),

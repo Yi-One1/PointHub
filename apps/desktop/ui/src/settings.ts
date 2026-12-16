@@ -53,7 +53,10 @@ export const SETTINGS_FIELD_SECTIONS: Record<keyof Settings, SettingsSectionId> 
   sync: "phone",
   scheduler_enabled: "checkin",
   catch_up_missed: "checkin",
-  auto_refresh_minutes: "checkin",
+  auto_balance_refresh_enabled: "checkin",
+  auto_balance_refresh_secs: "checkin",
+  auto_usage_refresh_enabled: "checkin",
+  auto_usage_refresh_secs: "checkin",
   update: "update",
   platform_schedules: "checkin",
   // 顺序由总览 / 账号页拖拽维护，不单独占设置项；归属表要求每个字段有分类。

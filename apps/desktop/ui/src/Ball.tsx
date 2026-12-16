@@ -26,7 +26,7 @@ export default function Ball() {
 
   const load = useCallback(async () => {
     try {
-      const v = await api.bootstrap();
+      const v = await api.currentState();
       setView(v);
     } catch {
       /* 后端还没起来时静默，下一轮会好 */

@@ -559,6 +559,27 @@ pub async fn bootstrap(app: AppHandle, state: State<'_, SharedState>) -> Result<
 /// 全量采样后刷新视图。单个账号失败不影响其它账号。
 ///
 /// 远程模式下这一步是「让电脑采样，再把结果拉回来」。
+/// 只读取当前视图，不触发任何网络补拉。
+///
+/// 后台事件（例如余额自动刷新完成的 `ph://changed`）只需要重拉界面状态；
+/// 如果走 `bootstrap` 会顺手触发 `kick_usage_refresh`，把明细刷新间隔绑死到
+/// 余额刷新频率上（D63）。
+#[tauri::command]
+pub async fn current_state(state: State<'_, SharedState>) -> Result<StateView, String> {
+    let settings = {
+        let engine = state.engine.lock().await;
+        engine.settings().clone()
+    };
+    let local = {
+        let engine = state.engine.lock().await;
+        build_state(&engine)
+    };
+    if settings.mode == AppMode::Remote {
+        return Ok(remote_state(state.inner(), settings, local).await);
+    }
+    Ok(local)
+}
+
 #[tauri::command]
 pub async fn refresh_all(
     app: AppHandle,
@@ -568,10 +589,60 @@ pub async fn refresh_all(
     run_refresh_impl(Some(&app), state.inner(), true).await
 }
 
-/// 供后台自动刷新共用的采样执行体（D18）。
-pub async fn run_refresh_inner(app: &AppHandle) -> Result<StateView, String> {
+/// 供后台余额自动刷新调用：只重新采样余额，不拉明细、不清明细行缓存（D63）。
+pub async fn run_balance_refresh_inner(app: &AppHandle) -> Result<StateView, String> {
     let state = app.state::<SharedState>();
-    run_refresh_impl(Some(app), state.inner(), false).await
+    let settings = {
+        let engine = state.engine.lock().await;
+        engine.settings().clone()
+    };
+    if settings.mode == AppMode::Remote {
+        let local = {
+            let engine = state.engine.lock().await;
+            build_state(&engine)
+        };
+        {
+            let client = state.client.lock().await;
+            if client.is_paired() {
+                client.refresh().await.map_err(|e| e.user_message())?;
+            }
+        }
+        return Ok(remote_state(state.inner(), settings, local).await);
+    }
+    {
+        let mut engine = state.engine.lock().await;
+        let _ = engine.snapshot_all().await;
+    }
+    let engine = state.engine.lock().await;
+    Ok(build_state(&engine))
+}
+
+/// 供后台明细自动刷新调用：只拉官方明细，不重采余额（D63）。
+/// 返回实际写入数据的账号数；0 表示没有活可干。
+pub async fn run_usage_refresh_inner(app: &AppHandle) -> Result<usize, String> {
+    let state = app.state::<SharedState>();
+    let plans = {
+        let mut engine = state.engine.lock().await;
+        if engine.settings().mode == AppMode::Remote {
+            return Ok(0);
+        }
+        let plans = engine.plan_refresh_usage_all(30, 0);
+        if !plans.is_empty() {
+            engine.clear_usage_rows();
+        }
+        plans
+    };
+    let mut applied = 0;
+    for batch in plans.chunks(2) {
+        let results = ph_engine::Engine::fetch_backfill_batch(batch).await;
+        let mut engine = state.engine.lock().await;
+        for result in results {
+            if engine.apply_backfill_account(result) {
+                applied += 1;
+            }
+        }
+    }
+    Ok(applied)
 }
 
 async fn run_refresh_impl(

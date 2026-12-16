@@ -117,7 +117,14 @@ export interface Settings {
   sync: SyncSettings;
   scheduler_enabled: boolean;
   catch_up_missed: boolean;
-  auto_refresh_minutes: number;
+  /** 积分余额自动刷新开关（后台运行，与明细刷新独立） */
+  auto_balance_refresh_enabled: boolean;
+  /** 积分余额自动刷新间隔（秒）：30 / 60 / 300 / 600 */
+  auto_balance_refresh_secs: number;
+  /** 积分明细自动刷新开关（后台运行，与余额刷新独立） */
+  auto_usage_refresh_enabled: boolean;
+  /** 积分明细自动刷新间隔（秒）：600 / 1800 / 3600 / 7200 */
+  auto_usage_refresh_secs: number;
   update: UpdateSettings;
   platform_schedules: PlatformSchedule[];
   /** 平台显示顺序（vendor id）；缺省项由后端补在末尾 */

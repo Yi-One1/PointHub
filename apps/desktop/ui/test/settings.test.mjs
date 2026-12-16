@@ -334,13 +334,73 @@ test("局域网开关即时生效，不再提示重启", () => {
   assert.match(LAN, /shutdown/);
 });
 
-test("积分与明细共用同一个自动刷新间隔", () => {
-  assert.ok(SCREEN.includes("积分与明细自动刷新"));
-  assert.ok(!SCREEN.includes(">积分自动刷新<"));
-  assert.ok(SCREEN.includes("auto_refresh_minutes"));
-  // 自动刷新改为传 AppHandle，完成后广播给明细页静默重取。
-  assert.ok(LIB.includes("run_refresh_inner(&app)"));
-  assert.ok(COMMANDS.includes('emit("ph://usage-refreshed"'));
+test("积分余额与积分明细自动刷新拆成两项、后台运行且各自可开关", () => {
+  assert.ok(!SCREEN.includes("积分与明细自动刷新"), "旧的合并设置项应删除");
+  assert.ok(!SCREEN.includes("auto_refresh_minutes"), "不能再引用旧字段");
+
+  const balanceStart = SCREEN.indexOf("积分余额自动刷新");
+  const usageStart = SCREEN.indexOf("积分明细自动刷新");
+  assert.ok(balanceStart >= 0, "缺少「积分余额自动刷新」");
+  assert.ok(usageStart > balanceStart, "缺少「积分明细自动刷新」");
+  const balanceRow = SCREEN.slice(balanceStart, usageStart);
+  const usageRow = SCREEN.slice(usageStart, SCREEN.indexOf("系统通知", usageStart));
+
+  // 余额：开关 + 30 秒 / 1 分钟 / 5 分钟 / 10 分钟，只在开启时显示档位。
+  assert.match(balanceRow, /\{draft\.auto_balance_refresh_enabled && \(/);
+  assert.ok(balanceRow.includes('{ v: 30, label: "30 秒" }'));
+  assert.ok(balanceRow.includes('{ v: 60, label: "1 分钟" }'));
+  assert.ok(balanceRow.includes('{ v: 300, label: "5 分钟" }'));
+  assert.ok(balanceRow.includes('{ v: 600, label: "10 分钟" }'));
+  assert.match(balanceRow, /draft\.auto_balance_refresh_secs === o\.v/);
+  assert.match(balanceRow, /checked=\{draft\.auto_balance_refresh_enabled\}/);
+
+  // 明细：开关 + 10 分钟 / 30 分钟 / 1 小时 / 2 小时，只在开启时显示档位。
+  assert.match(usageRow, /\{draft\.auto_usage_refresh_enabled && \(/);
+  assert.ok(usageRow.includes('{ v: 600, label: "10 分钟" }'));
+  assert.ok(usageRow.includes('{ v: 1800, label: "30 分钟" }'));
+  assert.ok(usageRow.includes('{ v: 3600, label: "1 小时" }'));
+  assert.ok(usageRow.includes('{ v: 7200, label: "2 小时" }'));
+  assert.ok(!usageRow.includes('"30 秒"'), "明细不应出现余额专属档位");
+  assert.match(usageRow, /draft\.auto_usage_refresh_secs === o\.v/);
+  assert.match(usageRow, /checked=\{draft\.auto_usage_refresh_enabled\}/);
+
+  // 后端：两条后台刷新路径独立，且不再检查主窗口可见性。
+  assert.ok(COMMANDS.includes("pub async fn run_balance_refresh_inner"));
+  assert.ok(COMMANDS.includes("pub async fn run_usage_refresh_inner"));
+  const balanceFn = COMMANDS.slice(
+    COMMANDS.indexOf("pub async fn run_balance_refresh_inner"),
+    COMMANDS.indexOf("pub async fn run_usage_refresh_inner"),
+  );
+  assert.ok(balanceFn.includes("snapshot_all"), "余额刷新要重采余额");
+  assert.ok(!balanceFn.includes("clear_usage_rows"), "余额刷新不应清明细行缓存");
+  assert.ok(!balanceFn.includes("plan_refresh_usage_all"), "余额刷新不应拉明细");
+  const usageFn = COMMANDS.slice(
+    COMMANDS.indexOf("pub async fn run_usage_refresh_inner"),
+    COMMANDS.indexOf("async fn run_refresh_impl"),
+  );
+  assert.ok(usageFn.includes("plan_refresh_usage_all"), "明细刷新要拉官方明细");
+  assert.ok(!usageFn.includes("snapshot_all"), "明细刷新不应重采余额");
+
+  const scheduler = LIB.slice(
+    LIB.indexOf("fn spawn_auto_refresh"),
+    LIB.indexOf("const WEB_KEEPALIVE_SECS"),
+  );
+  assert.ok(!scheduler.includes("is_visible"), "后台刷新不能受主窗口可见性限制");
+  assert.ok(!scheduler.includes("is_minimized"), "最小化时也要继续刷新");
+  assert.ok(scheduler.includes("auto_balance_refresh_enabled"));
+  assert.ok(scheduler.includes("auto_usage_refresh_enabled"));
+  assert.ok(scheduler.includes("run_balance_refresh_inner"));
+  assert.ok(scheduler.includes("run_usage_refresh_inner"));
+
+  // 事件重拉只读状态，避免每 1 分钟一次的余额刷新把明细也顺手补拉。
+  assert.ok(API.includes('invoke<StateView>("current_state")'));
+  assert.ok(APP.includes("api.currentState()"));
+  assert.ok(LIB.includes("commands::current_state"));
+  const BALL = readFileSync(path.join(UI_DIR, "src", "Ball.tsx"), "utf8");
+  assert.ok(BALL.includes("api.currentState()"), "悬浮球轮询不应触发 bootstrap 补明细");
+  assert.ok(!BALL.includes("api.bootstrap()"));
+  // 手动刷新仍然两者一起刷。
+  assert.ok(COMMANDS.includes("run_refresh_impl(Some(&app), state.inner(), true)"));
 });
 
 test("启动时最小化：只在开机自启时生效，未开自启时开关禁用", () => {

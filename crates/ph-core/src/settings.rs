@@ -114,8 +114,12 @@ fn default_true() -> bool {
     true
 }
 
-fn default_auto_refresh_minutes() -> u32 {
-    10
+fn default_auto_balance_refresh_secs() -> u32 {
+    60
+}
+
+fn default_auto_usage_refresh_secs() -> u32 {
+    30 * 60
 }
 
 impl Default for SyncSettings {
@@ -288,9 +292,21 @@ pub struct Settings {
     /// 错过当天窗口后，启动时是否补签。
     #[serde(default = "default_true")]
     pub catch_up_missed: bool,
-    /// 主窗口可见时每隔多少分钟自动采样一次积分；0 表示关闭（D18）。
-    #[serde(default = "default_auto_refresh_minutes")]
-    pub auto_refresh_minutes: u32,
+    /// 积分余额自动刷新开关（默认开；与明细刷新分开控制，D63）。
+    #[serde(default = "default_true")]
+    pub auto_balance_refresh_enabled: bool,
+    /// 积分余额自动刷新间隔（秒）：界面提供 30 / 60 / 300 / 600（默认 60）。
+    #[serde(default = "default_auto_balance_refresh_secs")]
+    pub auto_balance_refresh_secs: u32,
+    /// 积分明细自动刷新开关（默认开；与余额刷新分开控制，D63）。
+    #[serde(default = "default_true")]
+    pub auto_usage_refresh_enabled: bool,
+    /// 积分明细自动刷新间隔（秒）：界面提供 600 / 1800 / 3600 / 7200（默认 1800）。
+    #[serde(default = "default_auto_usage_refresh_secs")]
+    pub auto_usage_refresh_secs: u32,
+    /// 旧版耦合的「积分与明细自动刷新间隔（分钟）」，仅用于升级迁移，不再序列化。
+    #[serde(default, skip_serializing, rename = "auto_refresh_minutes")]
+    pub legacy_auto_refresh_minutes: Option<u32>,
     /// 自动更新。
     #[serde(default)]
     pub update: UpdateSettings,
@@ -324,7 +340,11 @@ impl Default for Settings {
             sync: SyncSettings::default(),
             scheduler_enabled: true,
             catch_up_missed: true,
-            auto_refresh_minutes: 10,
+            auto_balance_refresh_enabled: true,
+            auto_balance_refresh_secs: default_auto_balance_refresh_secs(),
+            auto_usage_refresh_enabled: true,
+            auto_usage_refresh_secs: default_auto_usage_refresh_secs(),
+            legacy_auto_refresh_minutes: None,
             update: UpdateSettings::default(),
             platform_schedules: Vendor::ALL
                 .iter()
@@ -360,6 +380,22 @@ impl Settings {
                 self.tray_double_click = TrayAction::Open;
                 true
             }
+            None => false,
+        }
+    }
+
+    /// 把旧版耦合的 `auto_refresh_minutes` 迁移到余额 / 明细两项；返回是否有改动。
+    ///
+    /// 旧值 0 表示用户主动关闭，迁移为两项都关闭；其它旧值无法一一对应到新档位，
+    /// 直接采用新的默认间隔（余额 1 分钟 / 明细 30 分钟），只把旧字段清掉。
+    pub fn migrate_legacy_auto_refresh(&mut self) -> bool {
+        match self.legacy_auto_refresh_minutes.take() {
+            Some(0) => {
+                self.auto_balance_refresh_enabled = false;
+                self.auto_usage_refresh_enabled = false;
+                true
+            }
+            Some(_) => true,
             None => false,
         }
     }
@@ -554,6 +590,45 @@ mod tests {
             default_json.contains(r#""tray_double_click":"open""#),
             "{default_json}"
         );
+    }
+
+    #[test]
+    fn auto_refresh_defaults_split_balance_and_usage() {
+        let s = Settings::default();
+        assert!(s.auto_balance_refresh_enabled, "余额自动刷新默认开启");
+        assert_eq!(s.auto_balance_refresh_secs, 60, "余额默认 1 分钟");
+        assert!(s.auto_usage_refresh_enabled, "明细自动刷新默认开启");
+        assert_eq!(s.auto_usage_refresh_secs, 1800, "明细默认 30 分钟");
+
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.contains(r#""auto_balance_refresh_secs":60"#), "{json}");
+        assert!(json.contains(r#""auto_usage_refresh_secs":1800"#), "{json}");
+        assert!(!json.contains("auto_refresh_minutes"), "旧字段不应再写出：{json}");
+    }
+
+    #[test]
+    fn legacy_auto_refresh_off_migrates_to_both_disabled() {
+        let mut s: Settings =
+            serde_json::from_str(r#"{"auto_refresh_minutes":0}"#).unwrap();
+        assert!(s.migrate_legacy_auto_refresh());
+        assert!(!s.auto_balance_refresh_enabled);
+        assert!(!s.auto_usage_refresh_enabled);
+        assert_eq!(s.auto_balance_refresh_secs, 60);
+        assert_eq!(s.auto_usage_refresh_secs, 1800);
+        assert!(!s.migrate_legacy_auto_refresh(), "迁移后不应再次报告改动");
+    }
+
+    #[test]
+    fn legacy_auto_refresh_nonzero_uses_new_defaults() {
+        let mut s: Settings =
+            serde_json::from_str(r#"{"auto_refresh_minutes":30}"#).unwrap();
+        assert!(s.migrate_legacy_auto_refresh());
+        assert!(s.auto_balance_refresh_enabled);
+        assert_eq!(s.auto_balance_refresh_secs, 60);
+        assert!(s.auto_usage_refresh_enabled);
+        assert_eq!(s.auto_usage_refresh_secs, 1800);
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(!json.contains("auto_refresh_minutes"), "{json}");
     }
 
     #[test]

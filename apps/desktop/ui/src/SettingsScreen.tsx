@@ -769,28 +769,79 @@ export default function SettingsScreen({
               </div>
 
               {!isPhone && (
-                <div className="row">
-                  <div>
-                    <div className="row-title">积分与明细自动刷新</div>
-                    <div className="hint">余额和明细按同一间隔刷新，保证两处数据一致</div>
+                <>
+                  <div className="row">
+                    <div>
+                      <div className="row-title">积分余额自动刷新</div>
+                      <div className="hint">后台运行，主界面隐藏或最小化时也不停</div>
+                    </div>
+                    <div className="row-controls">
+                      {draft.auto_balance_refresh_enabled && (
+                        <div className="seg">
+                          {[
+                            { v: 30, label: "30 秒" },
+                            { v: 60, label: "1 分钟" },
+                            { v: 300, label: "5 分钟" },
+                            { v: 600, label: "10 分钟" },
+                          ].map((o) => (
+                            <button
+                              key={o.v}
+                              className={`seg-item ${draft.auto_balance_refresh_secs === o.v ? "active" : ""}`}
+                              onClick={() =>
+                                change({ ...draft, auto_balance_refresh_secs: o.v })
+                              }
+                            >
+                              {o.label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      <Switch
+                        checked={draft.auto_balance_refresh_enabled}
+                        onChange={(v) =>
+                          change({ ...draft, auto_balance_refresh_enabled: v })
+                        }
+                        label="积分余额自动刷新"
+                      />
+                    </div>
                   </div>
-                  <div className="seg">
-                    {[
-                      { v: 0, label: "关闭" },
-                      { v: 5, label: "5 分钟" },
-                      { v: 10, label: "10 分钟" },
-                      { v: 30, label: "30 分钟" },
-                    ].map((o) => (
-                      <button
-                        key={o.v}
-                        className={`seg-item ${draft.auto_refresh_minutes === o.v ? "active" : ""}`}
-                        onClick={() => change({ ...draft, auto_refresh_minutes: o.v })}
-                      >
-                        {o.label}
-                      </button>
-                    ))}
+
+                  <div className="row">
+                    <div>
+                      <div className="row-title">积分明细自动刷新</div>
+                      <div className="hint">后台运行，主界面隐藏或最小化时也不停</div>
+                    </div>
+                    <div className="row-controls">
+                      {draft.auto_usage_refresh_enabled && (
+                        <div className="seg">
+                          {[
+                            { v: 600, label: "10 分钟" },
+                            { v: 1800, label: "30 分钟" },
+                            { v: 3600, label: "1 小时" },
+                            { v: 7200, label: "2 小时" },
+                          ].map((o) => (
+                            <button
+                              key={o.v}
+                              className={`seg-item ${draft.auto_usage_refresh_secs === o.v ? "active" : ""}`}
+                              onClick={() =>
+                                change({ ...draft, auto_usage_refresh_secs: o.v })
+                              }
+                            >
+                              {o.label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      <Switch
+                        checked={draft.auto_usage_refresh_enabled}
+                        onChange={(v) =>
+                          change({ ...draft, auto_usage_refresh_enabled: v })
+                        }
+                        label="积分明细自动刷新"
+                      />
+                    </div>
                   </div>
-                </div>
+                </>
               )}
 
               <div className="row">

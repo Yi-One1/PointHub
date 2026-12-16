@@ -155,6 +155,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             commands::bootstrap,
+            commands::current_state,
             commands::refresh_all,
             commands::checkin,
             commands::open_client_checkin,
@@ -926,49 +927,60 @@ fn spawn_scheduler(app: tauri::AppHandle) {
 
 // ------------------------------------------------------------------ 自动刷新
 
-/// 到点没有：0 表示关闭，否则看距上次采样是否已过设定分钟数（D18）。
+/// 到点没有：关闭或间隔为 0 都是关闭，否则看距上次采样是否已过设定秒数（D63）。
 #[cfg(desktop)]
-fn auto_refresh_due(minutes: u32, elapsed: std::time::Duration) -> bool {
-    if minutes == 0 {
+fn auto_refresh_due(enabled: bool, interval_secs: u32, elapsed: std::time::Duration) -> bool {
+    if !enabled || interval_secs == 0 {
         return false;
     }
-    elapsed >= std::time::Duration::from_secs(u64::from(minutes) * 60)
+    elapsed >= std::time::Duration::from_secs(u64::from(interval_secs))
 }
 
-/// 主窗口可见时按设置间隔自动采样积分（D18）。
+/// 后台按设置间隔自动刷新余额与明细（D63）。
 ///
-/// 每 30 秒只做一次判断；真正采样复用 `run_refresh_inner`，与手动刷新同一条路。
-/// 窗口最小化或隐藏时暂停，重新可见后按上次时间判断是否立刻补一次。
+/// 两条计时彼此独立：余额默认 1 分钟、明细默认 30 分钟，各自可关闭；
+/// 无论主窗口是否可见 / 是否最小化，进程活着就运行。每 5 秒只判断一次到点没有，
+/// 真正采样分别复用 `run_balance_refresh_inner` / `run_usage_refresh_inner`。
 #[cfg(desktop)]
 fn spawn_auto_refresh(app: tauri::AppHandle) {
     use std::time::{Duration, Instant};
     use tauri::Emitter;
 
     tauri::async_runtime::spawn(async move {
-        // 首屏自己会刷一次，这里从启动时刻起算，避免重复请求。
-        let mut last = Instant::now();
+        // 首屏自己会补一次明细，这里从启动时刻起算，避免重复请求。
+        let mut last_balance = Instant::now();
+        let mut last_usage = Instant::now();
         loop {
-            tokio::time::sleep(Duration::from_secs(30)).await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
 
-            let visible = app
-                .get_webview_window("main")
-                .map(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false))
-                .unwrap_or(false);
-            if !visible {
-                continue;
-            }
-            let minutes = {
+            let (balance_enabled, balance_secs, usage_enabled, usage_secs) = {
                 let state = app.state::<SharedState>();
                 let engine = state.engine.lock().await;
-                engine.settings().auto_refresh_minutes
+                let s = engine.settings();
+                (
+                    s.auto_balance_refresh_enabled,
+                    s.auto_balance_refresh_secs,
+                    s.auto_usage_refresh_enabled,
+                    s.auto_usage_refresh_secs,
+                )
             };
-            if !auto_refresh_due(minutes, last.elapsed()) {
-                continue;
+
+            if auto_refresh_due(balance_enabled, balance_secs, last_balance.elapsed()) {
+                if commands::run_balance_refresh_inner(&app).await.is_ok() {
+                    let _ = app.emit("ph://changed", ());
+                }
+                last_balance = Instant::now();
             }
-            if commands::run_refresh_inner(&app).await.is_ok() {
-                let _ = app.emit("ph://changed", ());
+
+            if auto_refresh_due(usage_enabled, usage_secs, last_usage.elapsed()) {
+                if let Ok(applied) = commands::run_usage_refresh_inner(&app).await {
+                    if applied > 0 {
+                        let _ = app.emit("ph://usage-refreshed", ());
+                        let _ = app.emit("ph://changed", ());
+                    }
+                }
+                last_usage = Instant::now();
             }
-            last = Instant::now();
         }
     });
 }
@@ -1076,20 +1088,40 @@ mod auto_refresh_tests {
     use std::time::Duration;
 
     #[test]
-    fn zero_minutes_means_off() {
-        assert!(!auto_refresh_due(0, Duration::from_secs(24 * 3600)));
+    fn disabled_or_zero_interval_means_off() {
+        assert!(!auto_refresh_due(false, 60, Duration::from_secs(24 * 3600)));
+        assert!(!auto_refresh_due(true, 0, Duration::from_secs(24 * 3600)));
     }
 
     #[test]
-    fn waits_for_the_interval() {
-        assert!(!auto_refresh_due(10, Duration::from_secs(9 * 60)));
-        assert!(auto_refresh_due(10, Duration::from_secs(10 * 60)));
+    fn balance_waits_for_its_interval() {
+        assert!(!auto_refresh_due(true, 30, Duration::from_secs(29)));
+        assert!(auto_refresh_due(true, 30, Duration::from_secs(30)));
+        assert!(!auto_refresh_due(true, 60, Duration::from_secs(59)));
+        assert!(auto_refresh_due(true, 60, Duration::from_secs(60)));
+        assert!(auto_refresh_due(true, 300, Duration::from_secs(300)));
+        assert!(auto_refresh_due(true, 600, Duration::from_secs(600)));
     }
 
     #[test]
-    fn honours_custom_interval() {
-        assert!(!auto_refresh_due(30, Duration::from_secs(29 * 60)));
-        assert!(auto_refresh_due(30, Duration::from_secs(30 * 60)));
+    fn usage_waits_for_its_interval() {
+        assert!(!auto_refresh_due(true, 1800, Duration::from_secs(1799)));
+        assert!(auto_refresh_due(true, 1800, Duration::from_secs(1800)));
+        assert!(auto_refresh_due(true, 7200, Duration::from_secs(7200)));
+    }
+
+    #[test]
+    fn runs_in_background_regardless_of_window_visibility() {
+        let src = include_str!("lib.rs");
+        let start = src.find("fn spawn_auto_refresh(").expect("自动刷新任务应存在");
+        let end = src[start..]
+            .find("const WEB_KEEPALIVE_SECS")
+            .expect("自动刷新后面应是保活常量");
+        let body = &src[start..start + end];
+        assert!(!body.contains("is_visible"), "不能再按主窗口可见性暂停");
+        assert!(!body.contains("is_minimized"), "最小化时也要运行");
+        assert!(body.contains("run_balance_refresh_inner"), "余额走独立刷新");
+        assert!(body.contains("run_usage_refresh_inner"), "明细走独立刷新");
     }
 }
 

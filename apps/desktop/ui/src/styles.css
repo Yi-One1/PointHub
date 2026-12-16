@@ -1429,6 +1429,14 @@ textarea {
   border-bottom: none;
 }
 
+.row-controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
 .row-title {
   font-size: 13px;
   font-weight: 500;

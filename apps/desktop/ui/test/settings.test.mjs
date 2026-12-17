@@ -524,8 +524,12 @@ test("右键菜单：一键签到、打开软件界面、灰显版本号、退�
 test("关闭到托盘销毁 WebView2，重新打开时重建主窗口并恢复上次页面", () => {
   const closeAt = LIB.indexOf("tauri::WindowEvent::CloseRequested");
   assert.ok(closeAt >= 0, "应保留关闭窗口事件处理");
-  const closeBlock = LIB.slice(closeAt, closeAt + 700);
-  assert.ok(closeBlock.includes("if window.label() == \"main\" && state.minimize_to_tray"));
+  const closeBlock = LIB.slice(closeAt, closeAt + 900);
+  assert.ok(closeBlock.includes("if window.label() == \"main\""), "只对主窗口做关闭拦截");
+  assert.ok(
+    closeBlock.includes("if state.minimize_to_tray.load(Ordering::Relaxed)"),
+    "按设置决定隐藏到托盘还是退出程序",
+  );
   assert.ok(closeBlock.includes("api.prevent_close()"));
   assert.ok(closeBlock.includes("window.destroy()"), "隐藏到托盘时必须销毁窗口释放 WebView2");
   assert.ok(!closeBlock.includes("window.hide()"), "不能只 hide 留着 WebView 占内存");

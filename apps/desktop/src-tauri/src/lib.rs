@@ -13,6 +13,7 @@ pub mod lan;
 pub mod firewall;
 pub mod commands;
 pub mod login;
+pub mod ops;
 pub mod web_login;
 /// 应用内授权窗口：一次登录同时拿令牌与网页会话（仅桌面）。
 #[cfg(desktop)]
@@ -269,6 +270,10 @@ pub fn run() {
             });
             let data_dir_for_icons = state.data_dir.clone();
             app.manage(state);
+            ops::log(
+                app.handle(),
+                format!("软件已启动 v{}", env!("CARGO_PKG_VERSION")),
+            );
 
             // 快捷方式沿用安装包的 `PointHub.lnk`，首次启动改名成中文；
             // 先改名再刷新图标，新名字的 .lnk 才会进入刷新列表。
@@ -301,6 +306,7 @@ pub fn run() {
                 // 保证「不显示窗口」时用户仍有入口，不会变成没有界面的进程。
                 if app.state::<SharedState>().launch_hidden {
                     eprintln!("开机自启：按设置静默进入托盘，界面从托盘图标打开");
+                    ops::log(app.handle(), "开机自启：按设置静默进入托盘");
                 } else if let Some(window) = app.get_webview_window("main") {
                     let _ = window.show();
                 }
@@ -308,6 +314,7 @@ pub fn run() {
                     if let Err(e) = open_ball(app.handle()) {
                         // 悬浮球失败不能拖垮主窗口。
                         eprintln!("悬浮球创建失败（不影响主窗口）：{e}");
+                        ops::log(app.handle(), format!("悬浮球创建失败：{e}"));
                     }
                 }
                 sync_autostart(app.handle());
@@ -365,14 +372,19 @@ pub fn run() {
             .on_window_event(|window, event| {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     let state = window.state::<SharedState>();
-                    if window.label() == "main" && state.minimize_to_tray.load(Ordering::Relaxed) {
-                        api.prevent_close();
-                        // 隐藏到托盘时销毁主窗口的 WebView2，释放它占用的渲染进程与内存；
-                        // 重新打开软件界面时由 `bring_main_window` 按需重建窗口。
-                        // 如果此时没有悬浮球窗口，所有窗口销毁会触发 Tauri 退出请求，
-                        // 由下面的 `tray_destroying_main` 标记拦下，只隐藏不退出。
-                        state.tray_destroying_main.store(true, Ordering::Relaxed);
-                        let _ = window.destroy();
+                    if window.label() == "main" {
+                        if state.minimize_to_tray.load(Ordering::Relaxed) {
+                            ops::log(window.app_handle(), "关闭窗口：隐藏到托盘");
+                            api.prevent_close();
+                            // 隐藏到托盘时销毁主窗口的 WebView2，释放它占用的渲染进程与内存；
+                            // 重新打开软件界面时由 `bring_main_window` 按需重建窗口。
+                            // 如果此时没有悬浮球窗口，所有窗口销毁会触发 Tauri 退出请求，
+                            // 由下面的 `tray_destroying_main` 标记拦下，只隐藏不退出。
+                            state.tray_destroying_main.store(true, Ordering::Relaxed);
+                            let _ = window.destroy();
+                        } else {
+                            ops::log(window.app_handle(), "关闭窗口：退出程序");
+                        }
                     }
                 }
             });
@@ -382,6 +394,9 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("Tauri 启动失败");
     app.run(|_app_handle, event| {
+        if matches!(&event, tauri::RunEvent::Exit) {
+            ops::log(_app_handle, "软件已退出");
+        }
         #[cfg(desktop)]
         if let tauri::RunEvent::ExitRequested { api, code: None, .. } = event {
             // 主窗口隐藏到托盘后会销毁窗口；没有悬浮球时这是最后一个窗口，
@@ -715,14 +730,21 @@ fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .tooltip("积分枢纽 PointHub")
         .on_menu_event(|app, event| match event.id.as_ref() {
-            "show" => bring_main_window(app),
+            "show" => {
+                ops::log(app, "托盘菜单：打开软件界面");
+                bring_main_window(app);
+            }
             "checkin" => {
+                ops::log(app, "托盘菜单：一键签到");
                 let app = app.clone();
                 tauri::async_runtime::spawn(async move {
                     let _ = commands::run_checkin_inner(&app, None).await;
                 });
             }
-            "quit" => app.exit(0),
+            "quit" => {
+                ops::log(app, "托盘菜单：退出软件");
+                app.exit(0);
+            }
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -737,6 +759,7 @@ fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
                     let open = state.tray_single_open.load(Ordering::Relaxed)
                         || (!cfg!(windows) && state.tray_double_open.load(Ordering::Relaxed));
                     if open {
+                        ops::log(app, "托盘左键单击：打开软件界面");
                         bring_main_window(app);
                     }
                 }
@@ -745,6 +768,7 @@ fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
                     ..
                 } if cfg!(windows) => {
                     if state.tray_double_open.load(Ordering::Relaxed) {
+                        ops::log(app, "托盘左键双击：打开软件界面");
                         bring_main_window(app);
                     }
                 }

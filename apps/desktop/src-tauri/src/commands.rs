@@ -6,7 +6,7 @@
 //! - 需要通知用户的动作（签到完成/失败）在这里统一发系统通知。
 
 #[cfg_attr(mobile, allow(unused_imports))]
-use crate::{close_ball, open_ball, SharedState};
+use crate::{close_ball, open_ball, ops, SharedState};
 use ph_core::{Account, AppMode, Settings, Vendor};
 use ph_engine::Aggregate;
 use ph_providers::{provider_for, TravelAction};
@@ -586,7 +586,13 @@ pub async fn refresh_all(
     state: State<'_, SharedState>,
 ) -> Result<StateView, String> {
     // 手动刷新把明细缓存也强制更新一次：用户点了刷新，就该看到最新的消耗。
-    run_refresh_impl(Some(&app), state.inner(), true).await
+    ops::log(&app, "手动刷新：开始更新全部余额与明细");
+    let result = run_refresh_impl(Some(&app), state.inner(), true).await;
+    match &result {
+        Ok(v) => ops::log(&app, format!("手动刷新：完成（{} 个账号）", v.accounts.len())),
+        Err(e) => ops::log(&app, format!("手动刷新：失败（{e}）")),
+    }
+    result
 }
 
 /// 供后台余额自动刷新调用：只重新采样余额，不拉明细、不清明细行缓存（D63）。
@@ -1120,6 +1126,11 @@ pub async fn checkin(
     app: AppHandle,
     ids: Option<Vec<String>>,
 ) -> Result<Vec<OutcomeView>, String> {
+    let start = match &ids {
+        Some(list) if !list.is_empty() => format!("手动签到：{} 个账号", list.len()),
+        _ => "手动一键签到".into(),
+    };
+    ops::log(&app, start);
     run_checkin_inner(&app, ids).await
 }
 
@@ -1139,6 +1150,7 @@ pub async fn run_checkin_inner(
             let client = state.client.lock().await;
             client.checkin(ids).await.map_err(|e| e.user_message())?
         };
+        ops::log(app, format!("签到完成（远程）：{} 个账号", results.len()));
         let _ = app.emit("ph://changed", ());
         return Ok(results
             .into_iter()
@@ -1262,6 +1274,17 @@ pub async fn run_checkin_inner(
             .show();
     }
 
+    if !views.is_empty() {
+        let mut summary = format!("签到完成：新领 {claimed} · 已签 {already}");
+        if travel_acted > 0 {
+            summary.push_str(&format!(" · 派猫猫 {travel_acted}"));
+        }
+        if failed > 0 {
+            summary.push_str(&format!(" · 失败 {failed}"));
+        }
+        ops::log(app, summary);
+    }
+
     Ok(views)
 }
 
@@ -1288,6 +1311,7 @@ fn checkin_notice_wanted(
 
 #[tauri::command]
 pub async fn travel(
+    app: AppHandle,
     state: State<'_, SharedState>,
     id: String,
     action: Option<String>,
@@ -1305,21 +1329,38 @@ pub async fn travel(
     };
     if mode == AppMode::Remote {
         let client = state.client.lock().await;
-        return client.travel(&id).await.map_err(|e| e.user_message());
+        let result = client.travel(&id).await.map_err(|e| e.user_message());
+        match &result {
+            Ok(msg) => ops::log(&app, format!("派猫猫：{msg}")),
+            Err(e) => ops::log(&app, format!("派猫猫：失败（{e}）")),
+        }
+        return result;
     }
     let mut engine = state.engine.lock().await;
-    let snap = engine
-        .travel_one(&id, act, location)
-        .await
-        .map_err(|e| e.user_message())?;
-    Ok(format!(
+    let label = engine
+        .accounts()
+        .iter()
+        .find(|a| a.id == id)
+        .map(|a| a.label.clone())
+        .unwrap_or_else(|| id.clone());
+    let snap = match engine.travel_one(&id, act, location).await {
+        Ok(s) => s,
+        Err(e) => {
+            let msg = e.user_message();
+            ops::log(&app, format!("派猫猫「{label}」：失败（{msg}）"));
+            return Err(msg);
+        }
+    };
+    let msg = format!(
         "{} {}{}",
         snap.state.label(),
         snap.location.unwrap_or_default(),
         snap.note
             .map(|n| format!("（{n}）"))
             .unwrap_or_default()
-    ))
+    );
+    ops::log(&app, format!("派猫猫「{label}」：{msg}"));
+    Ok(msg)
 }
 
 // ------------------------------------------------------------------ 账号
@@ -1383,6 +1424,7 @@ pub async fn local_import(
     {
         if !ask_reimport(&app, v, &existing.label).await {
             let msg = format!("已保留「{}」原来的登录信息", existing.label);
+            ops::log(&app, format!("本机导入：{msg}"));
             let _ = app.emit("ph://login", &msg);
             return Ok(msg);
         }
@@ -1431,14 +1473,30 @@ pub async fn local_import(
     };
     let _ = app.emit("ph://login", &message);
     let _ = app.emit("ph://changed", ());
+    ops::log(&app, format!("本机导入：{message}"));
     Ok(message)
 }
 
 #[tauri::command]
-pub async fn remove_account(state: State<'_, SharedState>, id: String) -> Result<(), String> {
+pub async fn remove_account(
+    app: AppHandle,
+    state: State<'_, SharedState>,
+    id: String,
+) -> Result<(), String> {
     remote_guard(state.inner()).await?;
-    let mut engine = state.engine.lock().await;
-    engine.remove_account(&id).map_err(|e| e.user_message())
+    let label = {
+        let mut engine = state.engine.lock().await;
+        let label = engine
+            .accounts()
+            .iter()
+            .find(|a| a.id == id)
+            .map(|a| a.label.clone())
+            .unwrap_or_else(|| id.clone());
+        engine.remove_account(&id).map_err(|e| e.user_message())?;
+        label
+    };
+    ops::log(&app, format!("删除账号：「{label}」"));
+    Ok(())
 }
 
 /// 改账号名。改过之后重复导入不会用平台昵称覆盖它。
@@ -1450,27 +1508,48 @@ pub async fn rename_account(
     label: String,
 ) -> Result<String, String> {
     remote_guard(state.inner()).await?;
-    let renamed = {
+    let (old, renamed) = {
         let mut engine = state.engine.lock().await;
-        engine
+        let old = engine
+            .accounts()
+            .iter()
+            .find(|a| a.id == id)
+            .map(|a| a.label.clone())
+            .unwrap_or_else(|| id.clone());
+        let renamed = engine
             .rename_account(&id, &label)
-            .map_err(|e| e.user_message())?
+            .map_err(|e| e.user_message())?;
+        (old, renamed)
     };
+    ops::log(&app, format!("重命名账号：「{old}」→「{}」", renamed.label));
     let _ = app.emit("ph://changed", ());
     Ok(renamed.label)
 }
 
 #[tauri::command]
 pub async fn set_account_enabled(
+    app: AppHandle,
     state: State<'_, SharedState>,
     id: String,
     enabled: bool,
 ) -> Result<(), String> {
     remote_guard(state.inner()).await?;
     let mut engine = state.engine.lock().await;
+    let label = engine
+        .accounts()
+        .iter()
+        .find(|a| a.id == id)
+        .map(|a| a.label.clone())
+        .unwrap_or_else(|| id.clone());
     engine
         .set_account_enabled(&id, enabled)
-        .map_err(|e| e.user_message())
+        .map_err(|e| e.user_message())?;
+    drop(engine);
+    ops::log(
+        &app,
+        format!("{}账号：「{label}」", if enabled { "启用" } else { "停用" }),
+    );
+    Ok(())
 }
 
 // ------------------------------------------------------------------ 浏览器登录导入
@@ -1488,6 +1567,7 @@ pub async fn browser_login(
 ) -> Result<(), String> {
     remote_guard(state.inner()).await?;
     let v = Vendor::parse(&vendor).ok_or_else(|| format!("不认识的平台：{vendor}"))?;
+    ops::log(&app, format!("登录：开始 {} 官方登录", v.display()));
     #[cfg(desktop)]
     if matches!(
         v,
@@ -1630,6 +1710,7 @@ pub async fn import_credential(
     {
         if !ask_reimport(app, vendor, &existing.label).await {
             let msg = format!("已保留「{}」原来的登录信息", existing.label);
+            ops::log(app, format!("网页登录导入：{msg}"));
             let _ = app.emit("ph://login", &msg);
             return Ok(ImportOutcome::KeptOld);
         }
@@ -1689,6 +1770,7 @@ pub async fn import_credential(
 
     let _ = app.emit("ph://login", &message);
     let _ = app.emit("ph://changed", ());
+    ops::log(app, format!("网页登录导入：{message}"));
     Ok(ImportOutcome::Imported(account_id))
 }
 
@@ -1838,19 +1920,84 @@ pub fn default_settings() -> Settings {
 }
 
 #[tauri::command]
+/// 对比两份设置，生成给终端看的变更摘要（只列改到的分组，避免刷整份 JSON）。
+fn settings_change_summary(prev: &Settings, next: &Settings) -> String {
+    let mut parts = Vec::new();
+    if prev.mode != next.mode {
+        parts.push("运行模式");
+    }
+    if prev.theme != next.theme {
+        parts.push("主题");
+    }
+    if prev.autostart != next.autostart || prev.startup_minimized != next.startup_minimized {
+        parts.push("启动与关闭");
+    }
+    if prev.tray_single_click != next.tray_single_click
+        || prev.tray_double_click != next.tray_double_click
+    {
+        parts.push("托盘左键");
+    }
+    if prev.minimize_to_tray != next.minimize_to_tray {
+        parts.push("关闭窗口时");
+    }
+    if prev.notify_on_checkin != next.notify_on_checkin
+        || prev.notify_on_failure != next.notify_on_failure
+    {
+        parts.push("通知");
+    }
+    if prev.ball != next.ball {
+        parts.push("悬浮球");
+    }
+    if prev.sync.enabled != next.sync.enabled
+        || prev.sync.port != next.sync.port
+        || prev.sync.allow_remote_checkin != next.sync.allow_remote_checkin
+    {
+        parts.push("局域网");
+    }
+    if prev.scheduler_enabled != next.scheduler_enabled
+        || prev.catch_up_missed != next.catch_up_missed
+        || prev.platform_schedules != next.platform_schedules
+    {
+        parts.push("签到调度");
+    }
+    if prev.auto_balance_refresh_enabled != next.auto_balance_refresh_enabled
+        || prev.auto_balance_refresh_secs != next.auto_balance_refresh_secs
+        || prev.auto_usage_refresh_enabled != next.auto_usage_refresh_enabled
+        || prev.auto_usage_refresh_secs != next.auto_usage_refresh_secs
+    {
+        parts.push("自动刷新");
+    }
+    if prev.update.enabled != next.update.enabled
+        || prev.update.source != next.update.source
+        || prev.update.mirror != next.update.mirror
+    {
+        parts.push("自动更新");
+    }
+    if prev.platform_order != next.platform_order || prev.account_order != next.account_order {
+        parts.push("显示顺序");
+    }
+    if parts.is_empty() {
+        "保存设置：已应用".into()
+    } else {
+        format!("保存设置：{}", parts.join("、"))
+    }
+}
+
+#[tauri::command]
 pub async fn save_settings(
     app: AppHandle,
     state: State<'_, SharedState>,
     settings: Settings,
 ) -> Result<StateView, String> {
-    let prev_ball = {
+    let prev_settings = {
         let mut engine = state.engine.lock().await;
-        let prev = engine.settings().ball.clone();
+        let prev = engine.settings().clone();
         engine
             .update_settings(settings.clone())
             .map_err(|e| e.user_message())?;
         prev
     };
+    let prev_ball = prev_settings.ball.clone();
 
     state
         .minimize_to_tray
@@ -1904,6 +2051,7 @@ pub async fn save_settings(
     if prev_ball != saved.ball {
         let _ = app.emit("ph://changed", ());
     }
+    ops::log(&app, settings_change_summary(&prev_settings, &saved));
     if saved.mode == AppMode::Remote {
         return Ok(remote_state(state.inner(), saved, local).await);
     }
@@ -2023,6 +2171,14 @@ pub fn set_ball_expanded(app: AppHandle, expanded: bool) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         w.set_size(PhysicalSize::new(new_w as u32, new_h as u32))
             .map_err(|e| e.to_string())?;
+        ops::log(
+            &app,
+            if expanded {
+                "悬浮卡片：展开账户列表"
+            } else {
+                "悬浮卡片：收起账户列表"
+            },
+        );
     }
     #[cfg(mobile)]
     {
@@ -2037,13 +2193,22 @@ pub fn set_ball_expanded(app: AppHandle, expanded: bool) -> Result<(), String> {
 /// 会把主窗口刚改的别的设置覆盖掉。
 #[tauri::command]
 pub async fn set_ball_account(
+    app: AppHandle,
     state: State<'_, SharedState>,
     account_id: Option<String>,
 ) -> Result<(), String> {
     let mut engine = state.engine.lock().await;
     let mut s = engine.settings().clone();
-    s.ball.selected = account_id;
-    engine.update_settings(s).map_err(|e| e.user_message())
+    s.ball.selected = account_id.clone();
+    engine.update_settings(s).map_err(|e| e.user_message())?;
+    let label = account_id
+        .as_deref()
+        .and_then(|id| engine.accounts().iter().find(|a| a.id == id))
+        .map(|a| a.label.clone())
+        .unwrap_or_else(|| "全部账号合计".into());
+    drop(engine);
+    ops::log(&app, format!("悬浮胶囊：切换显示为「{label}」"));
+    Ok(())
 }
 
 pub fn apply_ball(app: &AppHandle, enabled: bool) -> Result<(), String> {
@@ -2061,6 +2226,7 @@ pub fn apply_ball(app: &AppHandle, enabled: bool) -> Result<(), String> {
     {
         let _ = (open_ball, close_ball, enabled);
     }
+    ops::log(app, if enabled { "悬浮球：已开启" } else { "悬浮球：已关闭" });
     // 记住开关，下次启动沿用
     let engine_locked = state.engine.try_lock();
     if let Ok(mut engine) = engine_locked {
@@ -2703,7 +2869,7 @@ pub async fn open_client_checkin(
 // ------------------------------------------------------------------ 目录 / 退出
 
 #[tauri::command]
-pub async fn open_data_dir(state: State<'_, SharedState>) -> Result<(), String> {
+pub async fn open_data_dir(app: AppHandle, state: State<'_, SharedState>) -> Result<(), String> {
     let engine = state.engine.lock().await;
     let dir = engine.data_dir().to_path_buf();
     drop(engine);
@@ -2718,6 +2884,7 @@ pub async fn open_data_dir(state: State<'_, SharedState>) -> Result<(), String> 
     {
         let _ = &dir;
     }
+    ops::log(&app, "打开数据目录");
     Ok(())
 }
 
@@ -2842,6 +3009,7 @@ fn copy_dir(from: &std::path::Path, to: &std::path::Path, count: &mut usize) -> 
 /// 主窗口一起卡死。投递到主循环后，命令先正常返回，再由事件循环安全地建窗。
 #[tauri::command]
 pub async fn show_main(app: AppHandle) {
+    ops::log(&app, "悬浮胶囊：打开软件界面");
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || crate::bring_main_window(&handle));
 }
@@ -2866,6 +3034,7 @@ pub fn resume_main_view(state: State<'_, SharedState>) -> crate::MainViewState {
 
 #[tauri::command]
 pub fn quit_app(app: AppHandle) {
+    ops::log(&app, "退出软件");
     app.exit(0);
 }
 

@@ -287,10 +287,12 @@ try {
     Write-Detail "日志：$logDir"
     Write-Host '      关闭本窗口会同时退出软件；在软件里退出，本窗口会自动关闭。' -ForegroundColor Yellow
     Write-Host '      下面只显示本次启动后的新日志。' -ForegroundColor DarkGray
+    Write-Host '      标签：[操作] 你在软件里的操作 · [登录] 登录/导入 · [运行] 后台详细日志 · [局域网] 手机端访问' -ForegroundColor DarkGray
     Write-Host ''
 
     $startedAt = Get-Date
     $lastBeat = Get-Date
+    $recentLines = @{}
     while (-not $proc.HasExited) {
         if (Test-Path $logDir) {
             Get-ChildItem -LiteralPath $logDir -Filter '*.log' -File -ErrorAction SilentlyContinue | ForEach-Object {
@@ -301,18 +303,35 @@ try {
                 $offsets[$path] = $offset
                 if ($lines.Count -le 0) { return }
                 $name = $_.Name
+                $isOps = $name -eq 'ops.log'
                 $tag = switch -Regex ($name) {
+                    '^ops\.log$' { '操作' }
                     '^lan\.log$' { '局域网' }
                     '^login\.log$' { '登录' }
+                    '^\d{4}-\d{2}-\d{2}\.log$' { '运行' }
                     default { [System.IO.Path]::GetFileNameWithoutExtension($name) }
                 }
-                $color = switch -Regex ($name) {
+                $baseColor = switch -Regex ($name) {
+                    '^ops\.log$' { 'Green' }
                     '^lan\.log$' { 'DarkGray' }
                     '^login\.log$' { 'DarkYellow' }
+                    '^\d{4}-\d{2}-\d{2}\.log$' { 'DarkGray' }
                     default { 'Gray' }
                 }
                 foreach ($line in $lines) {
-                    if ($line) { Write-Host "[$tag] $line" -ForegroundColor $color }
+                    if (-not $line) { continue }
+                    $now = Get-Date
+                    if (-not $isOps) {
+                        # 同一文件里 3 秒内重复的同一行（批量失败/重复跳过）只显示一次，减少刷屏。
+                        $key = "$path`n$line"
+                        $seenAt = $recentLines[$key]
+                        if ($seenAt -and (($now - $seenAt).TotalSeconds -lt 3)) { continue }
+                        $recentLines[$key] = $now
+                        if ($recentLines.Count -gt 300) { $recentLines.Clear() }
+                    }
+                    $color = $baseColor
+                    if ($isOps -and $line -match '失败|错误|异常') { $color = 'Yellow' }
+                    Write-Host "[$tag] $line" -ForegroundColor $color
                 }
             }
         }

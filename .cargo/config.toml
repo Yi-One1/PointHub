@@ -1,4 +1,4 @@
-# 本项目放在含中文的路径下（E:\AI工作空间\积分枢纽PointHub）。
+# 本项目可能放在含中文的路径下。
 # 增量编译会在 target/debug/incremental 里维护 .lock 文件，在非 ASCII 路径上
 # 这些锁删不掉（报 "拒绝访问 os error 5"），rustc 会一直阻塞等锁，
 # 表现为「编译卡住、CPU 几乎不动，最后 exit 1 且没有错误信息」。

@@ -163,10 +163,10 @@ release 构建成功后会自动复制到 `dist\积分枢纽PointHub-v<版本>-a
 
 ## 最近一次构建
 
-> 0.19.0–0.27.1 都**只发了 Windows 包**（发布要求不出 APK），安卓包仍是 0.18.1。界面改动与桌面
+> 0.19.0–0.29.0 都**只发了 Windows 包**（发布要求不出 APK），安卓包仍是 0.18.1。界面改动与桌面
 > 共用同一份前端资源，会在下次出安卓包时一并带上。
 
-- 2026-11-29，`dist\积分枢纽PointHub_v0.18.1.apk`，**9.26 MB**
+- 2026-11-29，`dist\历史版本\积分枢纽PointHub_v0.18.1.apk`，**9.26 MB**
   （release / arm64-v8a / versionName 0.18.1 / versionCode 18001 / targetSdk 36 /
   debug keystore 签名 / `aapt` 校验 versionName 与 versionCode 通过 /
   含统计页历史月份总额修复）。本次跳过 `gen-app-icons.py`（图标未变，且该脚本依赖

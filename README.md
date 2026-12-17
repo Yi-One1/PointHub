@@ -29,6 +29,8 @@ Windows 桌面端 + Android 手机端，数据只在本机。
 - **双端**：Windows 与 Android 一套界面；手机可选「本机模式」或「连接电脑」做遥控器，
   凭据不跨设备。
 - **自动化**：调度器常驻，按平台基准时刻 + 浮动窗口执行；失败退避，通知只在有动作时发。
+- **操作记录**：关键操作写入 `logs/ops.log`；预览终端用绿色 `[操作]` 显示摘要、暗灰 `[运行]`
+  显示详细日志并抑制重复刷屏。
 - **托盘**：关闭窗口默认隐藏到托盘（可选退出程序并二次确认）、开机静默启动、
   左键单击与双击动作各自可配（无操作 / 打开软件界面）；右键菜单含一键签到、打开软件界面、
   版本号（灰显）与退出。
@@ -79,8 +81,8 @@ Trae 网页明细请求 `api.trae.cn`，Cookie 也只取发给该域名的项（
   字符，线上名变成 `PointHub-v<版本>-x64-setup.exe` / `…-portable.zip`。本地文件不变，
   更新器按 `-<架构>-setup.exe` 后缀匹配，不影响下载与升级。
 - 安卓包不随每次发布提供：最新正式包仍是
-  [v0.18.1](https://github.com/Yi-One1/PointHub/releases/tag/v0.18.1)；0.28.x 只在本机
-  试打过 arm64 包（0.28.0），未上传。
+  [v0.18.1](https://github.com/Yi-One1/PointHub/releases/tag/v0.18.1)；0.19.0 起只发
+  Windows 包，0.29.0 不出安卓包。
 
 ## 快速开始
 
@@ -111,7 +113,7 @@ Trae 网页明细请求 `api.trae.cn`，Cookie 也只取发给该域名的项（
 - 下载有进度条、百分比与总大小；更新源可配镜像。
 
 0.28.0 曾额外提供一个旧名 `PointHub_v0.28.0_Setup.exe` 给更早版本的更新器，仅此一次；
-0.28.0 之前的安装版需先升到 0.28.0，再升 0.28.1。
+0.28.0 之前的安装版需先升到 0.28.0，再升到最新版（当前为 0.29.0）。
 
 </details>
 
@@ -177,9 +179,9 @@ pwsh -NoProfile -File scripts/verify-release.ps1 -Remote   # 再比对 GitHub Re
 ### 测试
 
 ```powershell
-cargo test --workspace                          # 298 项
-cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml   # 74 项
-cd apps/desktop/ui; npm test                    # 281 项
+cargo test --workspace                          # 300 项（另 2 条 perf 探针 ignored）
+cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml   # 85 项
+cd apps/desktop/ui; npm test                    # 295 项
 pwsh -NoProfile -File scripts/tests/artifact-names.tests.ps1   # 命名 10 项
 ```
 

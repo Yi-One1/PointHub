@@ -203,11 +203,31 @@ fn pick_asset(assets: &[Value], target: Target) -> Option<(String, String, Optio
     })
 }
 
-fn build_client() -> Result<reqwest::Client> {
-    reqwest::Client::builder()
-        .user_agent(concat!("PointHub-Updater/", env!("CARGO_PKG_VERSION")))
+/// 一次下载最多尝试次数（首次 + 两次重试）。
+const DOWNLOAD_ATTEMPTS: u32 = 3;
+/// 单次等待数据的最长时间：只要还在持续收到数据就不会超时。
+const DOWNLOAD_READ_TIMEOUT: Duration = Duration::from_secs(60);
+/// 重试前的退避时间（第 1 次失败等 500ms，第 2 次等 1s）。
+const RETRY_BACKOFF: Duration = Duration::from_millis(500);
+
+fn client_builder() -> reqwest::ClientBuilder {
+    // reqwest 启用了 system-proxy：默认自动读取系统代理（加速器设置的系统代理）。
+    reqwest::Client::builder().user_agent(concat!("PointHub-Updater/", env!("CARGO_PKG_VERSION")))
+}
+
+fn build_check_client() -> Result<reqwest::Client> {
+    client_builder()
         .timeout(Duration::from_secs(25))
         .connect_timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|e| Error::Network(format!("HTTP 客户端初始化失败：{e}")))
+}
+
+fn build_download_client() -> Result<reqwest::Client> {
+    // 下载不设总超时：大文件走慢速代理可能超过 25 秒，只限制连接和单次读取等待。
+    client_builder()
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(DOWNLOAD_READ_TIMEOUT)
         .build()
         .map_err(|e| Error::Network(format!("HTTP 客户端初始化失败：{e}")))
 }
@@ -223,7 +243,7 @@ pub async fn check_for(
     s: &UpdateSettings,
     target: Target,
 ) -> Result<Option<ReleaseInfo>> {
-    let client = build_client()?;
+    let client = build_check_client()?;
     let resp = client
         .get(api_url(s))
         .header("Accept", "application/vnd.github+json")
@@ -280,9 +300,24 @@ pub async fn download(asset: &AssetInfo, dir: &Path) -> Result<PathBuf> {
 
 /// 带进度的下载：每收到一块就回调 `(已下载字节, 总量)`。
 ///
-/// 先写 `.part` 临时文件，大小校验通过后再改名；中途失败不会留下一个
+/// 先写 `.part` 临时文件，全部校验通过后再改名；中途断线保留 `.part`，
+/// 下次尝试用 HTTP Range 从断点续传（最多尝试 3 次），失败不会留下一个
 /// 看起来可用的半截安装包。
 pub async fn download_with_progress<F>(
+    asset: &AssetInfo,
+    dir: &Path,
+    on_progress: F,
+) -> Result<PathBuf>
+where
+    F: FnMut(u64, Option<u64>) + Send,
+{
+    let client = build_download_client()?;
+    download_with_client(&client, asset, dir, on_progress).await
+}
+
+/// 可注入客户端的下载入口：测试用本地服务，不依赖外网。
+async fn download_with_client<F>(
+    client: &reqwest::Client,
     asset: &AssetInfo,
     dir: &Path,
     mut on_progress: F,
@@ -291,62 +326,191 @@ where
     F: FnMut(u64, Option<u64>) + Send,
 {
     std::fs::create_dir_all(dir)?;
-    let client = build_client()?;
-    let resp = client.get(&asset.url).send().await?;
-    let status = resp.status();
-    if !status.is_success() {
-        return Err(Error::Network(format!(
-            "下载安装包失败：HTTP {}",
-            status.as_u16()
-        )));
-    }
-
     let path = dir.join(safe_file_name(&asset.name));
     let part = path.with_extension("part");
-    if let Err(e) = write_stream(resp, &part, asset.size, &mut on_progress).await {
-        let _ = std::fs::remove_file(&part);
-        return Err(e);
+    let expect = asset.size.filter(|s| *s > 0);
+
+    // 上次已经下完但没来得及改名：直接完成，不再重下。
+    if let Some(expect) = expect {
+        if std::fs::metadata(&part).is_ok_and(|m| m.is_file() && m.len() == expect) {
+            if let Err(e) = std::fs::rename(&part, &path) {
+                let _ = std::fs::remove_file(&part);
+                return Err(e.into());
+            }
+            on_progress(expect, Some(expect));
+            return Ok(path);
+        }
     }
-    if let Err(e) = std::fs::rename(&part, &path) {
-        let _ = std::fs::remove_file(&part);
-        return Err(e.into());
+
+    for attempt in 1..=DOWNLOAD_ATTEMPTS {
+        match download_attempt(client, asset, &part, &mut on_progress).await {
+            Ok(()) => {
+                if let Err(e) = std::fs::rename(&part, &path) {
+                    let _ = std::fs::remove_file(&part);
+                    return Err(e.into());
+                }
+                return Ok(path);
+            }
+            Err(AttemptError::Permanent(e)) => return Err(e),
+            Err(AttemptError::Retryable(e)) => {
+                if attempt == DOWNLOAD_ATTEMPTS {
+                    return Err(e);
+                }
+                // 退避后再来：下一次会读取保留的 .part 并发 Range 续传。
+                tokio::time::sleep(RETRY_BACKOFF * attempt).await;
+            }
+        }
     }
-    Ok(path)
+    unreachable!("DOWNLOAD_ATTEMPTS 至少为 1")
 }
 
-async fn write_stream<F>(
-    mut resp: reqwest::Response,
+enum AttemptError {
+    /// 网络中断、超时、大小不完整等，可以续传重试。
+    Retryable(Error),
+    /// 4xx、落盘失败等，重试也不会变好。
+    Permanent(Error),
+}
+
+impl From<AttemptError> for Error {
+    fn from(e: AttemptError) -> Self {
+        match e {
+            AttemptError::Retryable(e) | AttemptError::Permanent(e) => e,
+        }
+    }
+}
+
+async fn download_attempt<F>(
+    client: &reqwest::Client,
+    asset: &AssetInfo,
     part: &Path,
-    expect: Option<u64>,
     on_progress: &mut F,
-) -> Result<u64>
+) -> std::result::Result<(), AttemptError>
 where
     F: FnMut(u64, Option<u64>) + Send,
 {
     use std::io::Write;
 
-    let mut file = std::fs::File::create(part)?;
-    let mut done: u64 = 0;
-    while let Some(chunk) = resp.chunk().await? {
-        if chunk.is_empty() {
-            continue;
+    let mut resume_from = std::fs::metadata(part)
+        .ok()
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
+        .unwrap_or(0);
+    if let Some(expect) = asset.size.filter(|s| *s > 0) {
+        if resume_from > expect {
+            let _ = std::fs::remove_file(part);
+            resume_from = 0;
         }
-        file.write_all(&chunk)?;
-        done += chunk.len() as u64;
-        on_progress(done, expect);
     }
-    file.flush()?;
-    if done == 0 {
-        return Err(Error::Network("下载到的安装包是空的".into()));
+
+    let mut req = client.get(&asset.url);
+    if resume_from > 0 {
+        req = req.header(reqwest::header::RANGE, format!("bytes={resume_from}-"));
     }
-    if let Some(expect) = expect {
-        if expect > 0 && done != expect {
-            return Err(Error::Network(format!(
-                "安装包不完整：应为 {expect} 字节，实际 {done} 字节"
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| AttemptError::Retryable(Error::Network(format!("下载安装包失败：{e}"))))?;
+    let status = resp.status();
+
+    if resume_from > 0 && status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+        // 本地 .part 和目标文件不匹配，丢掉重下（下一次为完整请求）。
+        let _ = std::fs::remove_file(part);
+        return Err(AttemptError::Retryable(Error::Network(
+            "断点续传位置无效，正在重新下载".into(),
+        )));
+    }
+    if !status.is_success() {
+        let retryable = status.is_server_error()
+            || status == reqwest::StatusCode::REQUEST_TIMEOUT
+            || status == reqwest::StatusCode::TOO_MANY_REQUESTS;
+        let err = Error::Network(format!("下载安装包失败：HTTP {}", status.as_u16()));
+        return Err(if retryable {
+            AttemptError::Retryable(err)
+        } else {
+            let _ = std::fs::remove_file(part);
+            AttemptError::Permanent(err)
+        });
+    }
+
+    let partial = status == reqwest::StatusCode::PARTIAL_CONTENT && resume_from > 0;
+    if partial {
+        let range_ok = resp
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| content_range_starts_at(v, resume_from));
+        if !range_ok {
+            let _ = std::fs::remove_file(part);
+            return Err(AttemptError::Retryable(Error::Network(
+                "断点续传响应范围不符，正在重新下载".into(),
             )));
         }
     }
-    Ok(done)
+
+    // 206 只追加剩余部分；200 说明服务端忽略了 Range，截断重写。
+    let append = partial;
+    let mut done = if append { resume_from } else { 0 };
+    let expect = asset
+        .size
+        .filter(|s| *s > 0)
+        .or_else(|| resp.content_length().map(|n| n + done));
+    let file = if append {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(part)
+    } else {
+        std::fs::File::create(part)
+    };
+    let mut file = file.map_err(|e| AttemptError::Permanent(e.into()))?;
+    on_progress(done, expect);
+
+    let mut resp = resp;
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| AttemptError::Retryable(Error::Network(format!("下载安装包中断：{e}"))))?
+    {
+        if chunk.is_empty() {
+            continue;
+        }
+        file.write_all(&chunk)
+            .map_err(|e| AttemptError::Permanent(e.into()))?;
+        done += chunk.len() as u64;
+        on_progress(done, expect);
+    }
+    file.flush().map_err(|e| AttemptError::Permanent(e.into()))?;
+
+    if done == 0 {
+        return Err(AttemptError::Retryable(Error::Network(
+            "下载到的安装包是空的".into(),
+        )));
+    }
+    if let Some(expect) = expect {
+        if done < expect {
+            // 连接提前断开：保留 .part，下一次 Range 续传。
+            return Err(AttemptError::Retryable(Error::Network(format!(
+                "安装包不完整：应为 {expect} 字节，实际 {done} 字节"
+            ))));
+        }
+        if done > expect {
+            let _ = std::fs::remove_file(part);
+            return Err(AttemptError::Permanent(Error::Network(format!(
+                "安装包不完整：应为 {expect} 字节，实际 {done} 字节"
+            ))));
+        }
+    }
+    Ok(())
+}
+
+/// `Content-Range: bytes 100-199/200` 的起点是否等于 `start`。
+fn content_range_starts_at(value: &str, start: u64) -> bool {
+    value
+        .trim()
+        .strip_prefix("bytes ")
+        .and_then(|v| v.split_once('-'))
+        .and_then(|(s, _)| s.trim().parse::<u64>().ok())
+        == Some(start)
 }
 
 /// 资产名来自网络，落盘前只保留最后一段，避免路径穿越。
@@ -550,5 +714,287 @@ mod tests {
         assert_eq!(percent(10, Some(0)), None);
         // 大文件也不溢出
         assert_eq!(percent(u64::MAX, Some(u64::MAX)), Some(100));
+    }
+
+    #[test]
+    fn content_range_start_is_checked() {
+        assert!(content_range_starts_at("bytes 5-10/11", 5));
+        assert!(content_range_starts_at(" bytes 0-0/1 ", 0));
+        assert!(!content_range_starts_at("bytes 4-10/11", 5));
+        assert!(!content_range_starts_at("items 5-10/11", 5));
+        assert!(!content_range_starts_at("", 5));
+    }
+
+    #[test]
+    fn reqwest_enables_system_proxy_for_accelerators() {
+        let root = include_str!("../../../Cargo.toml");
+        assert!(
+            root.contains("\"system-proxy\""),
+            "reqwest 需要启用 system-proxy 才能走系统代理"
+        );
+    }
+
+    use std::io::{Read, Write};
+    use std::net::{SocketAddr, TcpListener};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    struct TestServer {
+        addr: SocketAddr,
+        requests: Arc<Mutex<Vec<String>>>,
+        stop: Arc<AtomicBool>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl TestServer {
+        fn start<F>(responder: F) -> Self
+        where
+            F: Fn(usize, &str) -> Vec<u8> + Send + 'static,
+        {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let addr = listener.local_addr().unwrap();
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let stop = Arc::new(AtomicBool::new(false));
+            let requests_thread = Arc::clone(&requests);
+            let stop_thread = Arc::clone(&stop);
+            let handle = std::thread::spawn(move || {
+                let mut index = 0usize;
+                while !stop_thread.load(Ordering::Relaxed) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                            let mut buf = Vec::new();
+                            let mut chunk = [0u8; 1024];
+                            loop {
+                                match stream.read(&mut chunk) {
+                                    Ok(0) => break,
+                                    Ok(n) => {
+                                        buf.extend_from_slice(&chunk[..n]);
+                                        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                                            break;
+                                        }
+                                    }
+                                    Err(_) => break,
+                                }
+                            }
+                            let req = String::from_utf8_lossy(&buf).to_string();
+                            requests_thread.lock().unwrap().push(req.clone());
+                            let response = responder(index, &req);
+                            let _ = stream.write_all(&response);
+                            let _ = stream.flush();
+                            index += 1;
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+            Self {
+                addr,
+                requests,
+                stop,
+                handle: Some(handle),
+            }
+        }
+
+        fn url(&self, path: &str) -> String {
+            format!("http://{}{}", self.addr, path)
+        }
+
+        fn requests(&self) -> Vec<String> {
+            self.requests.lock().unwrap().clone()
+        }
+    }
+
+    impl Drop for TestServer {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+            if let Some(h) = self.handle.take() {
+                let _ = h.join();
+            }
+        }
+    }
+
+    fn local_client() -> reqwest::Client {
+        reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(8))
+            .build()
+            .unwrap()
+    }
+
+    fn download_asset(url: String, size: u64) -> AssetInfo {
+        AssetInfo {
+            name: "PointHub-v-test-x64-setup.exe".into(),
+            url,
+            size: Some(size),
+        }
+    }
+
+    fn temp_download_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "ph-update-dl-{}-{name}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn http_ok(body: &[u8]) -> Vec<u8> {
+        let mut out =
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len())
+                .into_bytes();
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn has_range_from(req: &str, start: u64) -> bool {
+        req.to_ascii_lowercase()
+            .contains(&format!("range: bytes={start}-"))
+    }
+
+    #[tokio::test]
+    async fn download_resumes_from_existing_part() {
+        let full = b"hello world"; // 11 bytes
+        let server = TestServer::start(|_, req| {
+            assert!(has_range_from(req, 5), "应从第 5 字节续传：{req}");
+            let mut out = b"HTTP/1.1 206 Partial Content\r\nContent-Length: 6\r\nContent-Range: bytes 5-10/11\r\nConnection: close\r\n\r\n".to_vec();
+            out.extend_from_slice(b" world");
+            out
+        });
+        let dir = temp_download_dir("resume-part");
+        std::fs::write(dir.join("PointHub-v-test-x64-setup.part"), b"hello").unwrap();
+
+        let mut progress = Vec::new();
+        let path = download_with_client(
+            &local_client(),
+            &download_asset(server.url("/setup.exe"), full.len() as u64),
+            &dir,
+            |done, total| progress.push((done, total)),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(std::fs::read(&path).unwrap(), full);
+        assert!(!dir.join("PointHub-v-test-x64-setup.part").exists());
+        assert_eq!(progress.last(), Some(&(full.len() as u64, Some(full.len() as u64))));
+        assert_eq!(server.requests().len(), 1);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn download_retries_interrupted_stream_with_range() {
+        let full = b"hello world"; // 11 bytes
+        let server = TestServer::start(|index, req| {
+            if index == 0 {
+                let mut out =
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n".to_vec();
+                out.extend_from_slice(b"hello");
+                out
+            } else {
+                assert!(has_range_from(req, 5), "第二次应从第 5 字节续传：{req}");
+                let mut out = b"HTTP/1.1 206 Partial Content\r\nContent-Length: 6\r\nContent-Range: bytes 5-10/11\r\nConnection: close\r\n\r\n".to_vec();
+                out.extend_from_slice(b" world");
+                out
+            }
+        });
+        let dir = temp_download_dir("retry-resume");
+
+        let mut progress = Vec::new();
+        let path = download_with_client(
+            &local_client(),
+            &download_asset(server.url("/setup.exe"), full.len() as u64),
+            &dir,
+            |done, total| progress.push((done, total)),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(std::fs::read(&path).unwrap(), full);
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2, "第一次断线后应重试一次");
+        assert!(has_range_from(&requests[0], 0) == false);
+        assert!(progress.iter().any(|(done, _)| *done == 5));
+        assert_eq!(progress.last(), Some(&(full.len() as u64, Some(full.len() as u64))));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn download_restarts_when_server_ignores_range() {
+        let full = b"fresh-content";
+        let server = TestServer::start(|_, req| {
+            assert!(has_range_from(req, 3), "应先尝试续传：{req}");
+            http_ok(full)
+        });
+        let dir = temp_download_dir("ignore-range");
+        let part = dir.join("PointHub-v-test-x64-setup.part");
+        std::fs::write(&part, b"old").unwrap();
+
+        let mut progress = Vec::new();
+        let path = download_with_client(
+            &local_client(),
+            &download_asset(server.url("/setup.exe"), full.len() as u64),
+            &dir,
+            |done, total| progress.push((done, total)),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(std::fs::read(&path).unwrap(), full);
+        assert!(!part.exists());
+        assert_eq!(progress.last(), Some(&(full.len() as u64, Some(full.len() as u64))));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn download_retries_transient_http_error() {
+        let full = b"ok";
+        let server = TestServer::start(|index, _| {
+            if index == 0 {
+                b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_vec()
+            } else {
+                http_ok(full)
+            }
+        });
+        let dir = temp_download_dir("retry-429");
+
+        let path = download_with_client(
+            &local_client(),
+            &download_asset(server.url("/setup.exe"), full.len() as u64),
+            &dir,
+            |_, _| {},
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(std::fs::read(&path).unwrap(), full);
+        assert_eq!(server.requests().len(), 2);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn download_does_not_retry_permanent_http_error() {
+        let server = TestServer::start(|_, _| {
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+        });
+        let dir = temp_download_dir("no-retry-404");
+
+        let err = download_with_client(
+            &local_client(),
+            &download_asset(server.url("/missing.exe"), 10),
+            &dir,
+            |_, _| {},
+        )
+        .await
+        .unwrap_err();
+
+        assert!(err.to_string().contains("HTTP 404"), "{err}");
+        assert_eq!(server.requests().len(), 1, "404 不应重试");
+        std::fs::remove_dir_all(dir).ok();
     }
 }

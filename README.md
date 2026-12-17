@@ -81,8 +81,8 @@ Trae 网页明细请求 `api.trae.cn`，Cookie 也只取发给该域名的项（
   字符，线上名变成 `PointHub-v<版本>-x64-setup.exe` / `…-portable.zip`。本地文件不变，
   更新器按 `-<架构>-setup.exe` 后缀匹配，不影响下载与升级。
 - 安卓包不随每次发布提供：最新正式包仍是
-  [v0.18.1](https://github.com/Yi-One1/PointHub/releases/tag/v0.18.1)；0.19.0 起只发
-  Windows 包，0.29.0 不出安卓包。
+  [v0.18.1](https://github.com/Yi-One1/PointHub/releases/tag/v0.18.1)；0.19.0 起（含当前
+  0.30.0）只发 Windows 包，不出安卓包。
 
 ## 快速开始
 
@@ -118,7 +118,7 @@ Trae 网页明细请求 `api.trae.cn`，Cookie 也只取发给该域名的项（
 - 下载有进度条、百分比与总大小；更新源可配镜像。
 
 0.28.0 曾额外提供一个旧名 `PointHub_v0.28.0_Setup.exe` 给更早版本的更新器，仅此一次；
-0.28.0 之前的安装版需先升到 0.28.0，再升到最新版（当前为 0.29.0）。
+0.28.0 之前的安装版需先升到 0.28.0，再升到最新版（当前为 0.30.0）。
 
 </details>
 
@@ -185,7 +185,7 @@ pwsh -NoProfile -File scripts/verify-release.ps1 -Remote   # 再比对 GitHub Re
 
 ```powershell
 cargo test --workspace                          # 307 项（另 2 条 perf 探针 ignored）
-cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml   # 97 项
+cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml   # 88 项
 cd apps/desktop/ui; npm test                    # 301 项
 pwsh -NoProfile -File scripts/tests/artifact-names.tests.ps1   # 命名 10 项
 ```

@@ -126,29 +126,47 @@ export default function SettingsScreen({
   notify,
   onClose,
   initialSection,
+  sectionRequestTick,
   initialAnchor,
   update,
   checkingUpdate,
   onCheckUpdate,
-  onUpdateApplied,
+  updateApplying,
+  updateMsg,
+  updateProgress,
+  installerPath,
+  runningInstaller,
+  onApplyUpdate,
+  onRunInstaller,
 }: {
   view: StateView;
   onSave: (s: Settings, silent?: boolean) => Promise<boolean>;
   notify: (t: string, k?: "ok" | "warn") => void;
   onClose: () => void;
-  /** 从总览「有新版本」进来时直接落在更新分区 */
+  /** 从标题栏更新入口进来时直接落在更新分区 */
   initialSection?: SettingsSectionId;
+  /** 每次外部请求切换分区自增；用于已在设置页时再次点击标题栏入口 */
+  sectionRequestTick: number;
   /** 从账号页「凭据存在哪」进来时滚到数据位置 */
   initialAnchor?: "data-location";
-  /** 检查结果由 App 层持有，总览和设置页共用 */
+  /** 检查、下载和安装状态都由 App 层持有，标题栏和设置页共用 */
   update: UpdateCheck | null;
   checkingUpdate: boolean;
   onCheckUpdate: () => void;
-  onUpdateApplied: () => void;
+  updateApplying: boolean;
+  updateMsg: string | null;
+  updateProgress: UpdateProgress | null;
+  installerPath: string | null;
+  runningInstaller: boolean;
+  onApplyUpdate: () => void;
+  onRunInstaller: () => void;
 }) {
   const [active, setActive] = useState<SettingsSectionId>(
     initialSection ?? SETTINGS_SECTIONS[0].id,
   );
+  useEffect(() => {
+    if (initialSection) setActive(initialSection);
+  }, [initialSection, sectionRequestTick]);
   useEffect(() => {
     if (!initialAnchor) return;
     const timer = window.setTimeout(() => {
@@ -179,92 +197,10 @@ export default function SettingsScreen({
   const [code, setCode] = useState("");
   const [connecting, setConnecting] = useState(false);
 
-  // 下载/安装状态；检查结果本身在 App 层。
-  const [applying, setApplying] = useState(false);
-  const [updateMsg, setUpdateMsg] = useState<string | null>(null);
-  const [progress, setProgress] = useState<UpdateProgress | null>(null);
-  const [installerPath, setInstallerPath] = useState<string | null>(null);
-  const [runningInstaller, setRunningInstaller] = useState(false);
   // 旧后端没有这个字段时按安装版处理，保持原有行为。
   const installForm = update?.install_form ?? "installed";
   const isSetupAsset =
     update?.latest?.asset?.name.toLowerCase().endsWith("-setup.exe") ?? false;
-
-  const applyUpdate = async () => {
-    setApplying(true);
-    setUpdateMsg(null);
-    setInstallerPath(null);
-    setProgress(null);
-    notify("开始下载更新…", "ok");
-    try {
-      const r = await api.updateApply();
-      setUpdateMsg(r.detail);
-      if (r.action === "latest") {
-        notify("已经是最新版本", "ok");
-        onUpdateApplied();
-      } else if (r.action === "installing") {
-        notify("安装包已启动，应用即将重新打开", "ok");
-      } else if (r.action === "downloaded") {
-        // 只有安装包可以「运行」；便携包是 zip，需要用户自己解压替换。
-        if (isSetupAsset) setInstallerPath(r.path);
-        notify(isSetupAsset ? "更新包已下载" : "便携包已下载", "ok");
-      } else if (r.action === "permission") {
-        notify("需要先允许安装未知应用", "warn");
-      } else {
-        notify("安装器已打开，请按提示完成安装", "ok");
-      }
-      // 静默安装会结束当前进程：先保持「更新中」；万一安装器没起来，超时后再放开。
-      if (r.action === "installing") {
-        window.setTimeout(() => setApplying(false), 15000);
-      } else {
-        setApplying(false);
-        setProgress(null);
-      }
-    } catch (e) {
-      const msg = String(e);
-      setUpdateMsg(msg);
-      notify(`更新失败：${msg}`, "warn");
-      setApplying(false);
-      setProgress(null);
-    }
-  };
-
-  /** 拉起已下载的安装包（安装向导由用户自己点）。 */
-  const runInstaller = async () => {
-    if (!installerPath) return;
-    setRunningInstaller(true);
-    try {
-      const path = await api.updateRunInstaller(installerPath);
-      setUpdateMsg(`安装包已启动：${path}`);
-      notify("安装包已启动，按提示完成安装", "ok");
-    } catch (e) {
-      notify(String(e), "warn");
-    } finally {
-      setRunningInstaller(false);
-    }
-  };
-
-  // 后端下载时逐块发进度；浏览器预览没有 Tauri 事件，忽略即可。
-  useEffect(() => {
-    let unlisten: (() => void) | undefined;
-    let alive = true;
-    (async () => {
-      try {
-        const { listen } = await import("@tauri-apps/api/event");
-        const un = await listen<UpdateProgress>("ph://update-progress", (e) => {
-          if (alive) setProgress(e.payload);
-        });
-        if (alive) unlisten = un;
-        else un();
-      } catch {
-        /* 纯浏览器预览时没有 tauri 事件 */
-      }
-    })();
-    return () => {
-      alive = false;
-      unlisten?.();
-    };
-  }, []);
 
   useEffect(() => {
     if (!isPhone) return;
@@ -1299,11 +1235,11 @@ export default function SettingsScreen({
                   {update?.latest ? (
                     <button
                       className="btn primary"
-                      onClick={applyUpdate}
-                      disabled={applying || !update.latest.asset}
+                      onClick={onApplyUpdate}
+                      disabled={updateApplying || !update.latest.asset}
                       title={update.latest.asset ? undefined : "这个版本没有本平台的安装包"}
                     >
-                      {applying ? "更新中…" : "更新"}
+                      {updateApplying ? "更新中…" : "更新"}
                     </button>
                   ) : (
                     <button
@@ -1317,7 +1253,7 @@ export default function SettingsScreen({
                 </div>
               </div>
 
-              {(applying || progress) && (
+              {(updateApplying || updateProgress) && (
                 <div className="row row-block">
                   <div className="row-title">
                     正在下载{update?.latest ? ` v${update.latest.version}` : "更新"}
@@ -1326,20 +1262,20 @@ export default function SettingsScreen({
                     <div className="update-progress-track">
                       <div
                         className={`update-progress-fill${
-                          progress?.percent == null ? " is-indeterminate" : ""
+                          updateProgress?.percent == null ? " is-indeterminate" : ""
                         }`}
                         style={
-                          progress?.percent == null
+                          updateProgress?.percent == null
                             ? undefined
-                            : { width: `${progress.percent}%` }
+                            : { width: `${updateProgress.percent}%` }
                         }
                       />
                     </div>
                     <div className="update-progress-meta">
-                      {progress?.percent != null
-                        ? `${progress.percent}% · ${formatBytes(progress.downloaded)}${
-                            progress.total
-                              ? ` / ${formatBytes(progress.total)}`
+                      {updateProgress?.percent != null
+                        ? `${updateProgress.percent}% · ${formatBytes(updateProgress.downloaded)}${
+                            updateProgress.total
+                              ? ` / ${formatBytes(updateProgress.total)}`
                               : ""
                           }`
                         : "正在连接更新源…"}
@@ -1357,7 +1293,7 @@ export default function SettingsScreen({
                   <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
                     <button
                       className="btn primary"
-                      onClick={runInstaller}
+                      onClick={onRunInstaller}
                       disabled={runningInstaller}
                     >
                       {runningInstaller ? "启动中…" : "运行安装包"}

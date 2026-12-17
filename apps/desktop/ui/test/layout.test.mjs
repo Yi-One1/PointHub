@@ -77,12 +77,12 @@ test("自绘标题栏：主窗口去掉系统边框，按钮齐全", () => {
   assert.ok(!("titleBarStyle" in main), "titleBarStyle 只对 macOS 生效，已由自绘标题栏取代");
 
   assert.equal(
-    (APP.match(/<TitleBar title="积分枢纽 PointHub"/g) ?? []).length,
+    (APP.match(/<TitleBar\b/g) ?? []).length,
     2,
     "加载页与主界面都要有标题栏，否则启动阶段窗口无法拖动",
   );
   assert.ok(
-    APP.includes('<TitleBar title="积分枢纽 PointHub" version={view.version} />'),
+    APP.includes("version={view.version}"),
     "主界面标题栏应在名称右侧显示版本号",
   );
   assert.ok(APP.includes('className="shell"'), "标题栏与内容应包在 .shell 里");
@@ -133,6 +133,21 @@ test("标题栏图标尺寸与设置页让位", () => {
   // 设置页是固定定位的全屏层，不跳过标题栏就会把窗口按钮盖住。
   assert.match(rule(".settings-screen"), /top:\s*38px;/);
   assert.match(CSS, /@media \(max-width: 760px\)[\s\S]*?\.settings-screen \{\s*top: 0;/);
+});
+
+test("检查到新版本时标题栏显示提示胶囊与更新按钮", () => {
+  assert.ok(TITLEBAR.includes("tb-update-pill"), "标题栏缺少新版本胶囊");
+  assert.ok(TITLEBAR.includes("tb-update-btn"), "标题栏缺少更新按钮");
+  assert.ok(TITLEBAR.includes("新版本 v{updateVersion}"), "胶囊应显示新版本号");
+  assert.ok(TITLEBAR.includes("onClick={onOpenUpdate}"), "点击胶囊应打开设置→更新");
+  assert.ok(TITLEBAR.includes("onClick={onApplyUpdate}"), "更新按钮应直接执行更新");
+  assert.ok(TITLEBAR.includes("更新中"), "更新中应显示进度状态");
+  assert.match(CSS, /\.tb-update\s*\{[^}]*flex:\s*none;/);
+  assert.match(CSS, /\.tb-update-pill,\s*\.tb-update-btn\s*\{[^}]*border-radius:\s*999px;/);
+  assert.match(CSS, /\.tb-update-btn\s*\{[^}]*background:\s*var\(--accent\);/);
+  // 旧的总览「有新版本」按钮已移到标题栏，不再重复出现。
+  assert.ok(!APP.includes("update-hint"), "总览不应保留旧的新版本提示按钮");
+  assert.ok(!CSS.includes(".btn.update-hint"), "旧顶部按钮样式应删除");
 });
 
 test("窗口按钮的权限已声明", () => {

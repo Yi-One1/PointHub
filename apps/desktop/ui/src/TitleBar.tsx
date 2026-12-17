@@ -10,7 +10,27 @@ function inTauri(): boolean {
 ///
 /// 主窗口已关闭系统边框（`decorations: false`），这一条同时承担窗口拖动与按钮；
 /// 颜色全部取自主题变量，切换深浅色时与界面一起变化。
-export function TitleBar({ title, version }: { title: string; version?: string }) {
+export function TitleBar({
+  title,
+  version,
+  updateVersion,
+  updateCanApply = false,
+  updateBusy = false,
+  updatePercent = null,
+  onOpenUpdate,
+  onApplyUpdate,
+}: {
+  title: string;
+  version?: string;
+  /** 已发现的新版本号；null/空时不显示更新胶囊 */
+  updateVersion?: string | null;
+  /** 该版本是否有本平台安装包；没有时更新按钮置灰 */
+  updateCanApply?: boolean;
+  updateBusy?: boolean;
+  updatePercent?: number | null;
+  onOpenUpdate?: () => void;
+  onApplyUpdate?: () => void;
+}) {
   const tauri = inTauri();
   const [maximized, setMaximized] = useState(false);
 
@@ -66,6 +86,35 @@ export function TitleBar({ title, version }: { title: string; version?: string }
           {version ? <span className="tb-ver">v{version}</span> : null}
         </span>
       </div>
+      {updateVersion && (
+        <div className="tb-update">
+          <button
+            type="button"
+            className="tb-update-pill"
+            title={`发现新版本 v${updateVersion}，点击查看更新内容`}
+            onClick={onOpenUpdate}
+          >
+            新版本 v{updateVersion}
+          </button>
+          <button
+            type="button"
+            className="tb-update-btn"
+            title={
+              updateCanApply
+                ? "下载并安装更新"
+                : "这个版本没有本平台的安装包，点击左侧提示查看详情"
+            }
+            onClick={onApplyUpdate}
+            disabled={updateBusy || !updateCanApply}
+          >
+            {updateBusy
+              ? updatePercent != null
+                ? `更新中 ${updatePercent}%`
+                : "更新中…"
+              : "更新"}
+          </button>
+        </div>
+      )}
       {tauri && (
         <div className="tb-controls">
           <button

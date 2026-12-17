@@ -24,6 +24,7 @@ import type {
   Settings,
   StateView,
   UpdateCheck,
+  UpdateProgress,
 } from "./types";
 
 /** 排序拖拽进行中的状态。vendor 只在账号排序时有意义。 */
@@ -200,12 +201,18 @@ export default function App() {
   const [usageModalId, setUsageModalId] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(launchView?.settingsOpen ?? false);
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId | null>(null);
+  const [settingsSectionTick, setSettingsSectionTick] = useState(0);
   const [settingsAnchor, setSettingsAnchor] = useState<"data-location" | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  // 更新检查结果放在 App 层：总览右侧的「有新版本」提示和设置页共用同一份。
+  // 更新检查与下载安装状态放在 App 层：标题栏和设置页共用同一份。
   const [update, setUpdate] = useState<UpdateCheck | null>(null);
   const [updateChecking, setUpdateChecking] = useState(false);
   const updateChecked = useRef(false);
+  const [updateApplying, setUpdateApplying] = useState(false);
+  const [updateMsg, setUpdateMsg] = useState<string | null>(null);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
+  const [installerPath, setInstallerPath] = useState<string | null>(null);
+  const [runningInstaller, setRunningInstaller] = useState(false);
   const [toasts, setToasts] = useState<{ id: number; text: string; kind: "ok" | "warn" }[]>([]);
   const toastSeq = useRef(0);
 
@@ -301,6 +308,97 @@ export default function App() {
     updateChecked.current = true;
     void checkUpdate(true);
   }, [view?.version, updateEnabled, checkUpdate]);
+
+  const openUpdateSettings = useCallback(() => {
+    setSettingsSection("update");
+    setSettingsAnchor(null);
+    setSettingsOpen(true);
+    // 设置页已打开且停在别的分区时，也强制切回「更新」。
+    setSettingsSectionTick((n) => n + 1);
+  }, []);
+
+  // 更新下载/安装由 App 层执行：标题栏「更新」和设置页按钮走同一套流程。
+  const applyUpdate = useCallback(async () => {
+    if (updateApplying) return;
+    const latest = update?.latest;
+    if (!latest?.asset) return;
+    const isSetupAsset = latest.asset.name.toLowerCase().endsWith("-setup.exe");
+    setUpdateApplying(true);
+    setUpdateMsg(null);
+    setInstallerPath(null);
+    setUpdateProgress(null);
+    notify("开始下载更新…", "ok");
+    try {
+      const r = await api.updateApply();
+      setUpdateMsg(r.detail);
+      if (r.action === "latest") {
+        notify("已经是最新版本", "ok");
+        setUpdate(null);
+      } else if (r.action === "installing") {
+        notify("安装包已启动，应用即将重新打开", "ok");
+      } else if (r.action === "downloaded") {
+        if (isSetupAsset) {
+          setInstallerPath(r.path);
+          // 从标题栏发起时自动落到更新页，方便直接点「运行安装包」。
+          openUpdateSettings();
+        }
+        notify(isSetupAsset ? "更新包已下载" : "便携包已下载", "ok");
+      } else if (r.action === "permission") {
+        notify("需要先允许安装未知应用", "warn");
+      } else {
+        notify("安装器已打开，请按提示完成安装", "ok");
+      }
+      // 静默安装会结束当前进程：先保持「更新中」；万一安装器没起来，超时后再放开。
+      if (r.action === "installing") {
+        window.setTimeout(() => setUpdateApplying(false), 15000);
+      } else {
+        setUpdateApplying(false);
+        setUpdateProgress(null);
+      }
+    } catch (e) {
+      const msg = String(e);
+      setUpdateMsg(msg);
+      notify(`更新失败：${msg}`, "warn");
+      setUpdateApplying(false);
+      setUpdateProgress(null);
+    }
+  }, [updateApplying, update, notify, openUpdateSettings]);
+
+  const runInstaller = useCallback(async () => {
+    if (!installerPath || runningInstaller) return;
+    setRunningInstaller(true);
+    try {
+      const path = await api.updateRunInstaller(installerPath);
+      setUpdateMsg(`安装包已启动：${path}`);
+      notify("安装包已启动，按提示完成安装", "ok");
+    } catch (e) {
+      notify(String(e), "warn");
+    } finally {
+      setRunningInstaller(false);
+    }
+  }, [installerPath, runningInstaller, notify]);
+
+  // 后端下载时逐块发进度；浏览器预览没有 Tauri 事件，忽略即可。
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let alive = true;
+    (async () => {
+      try {
+        const { listen } = await import("@tauri-apps/api/event");
+        const un = await listen<UpdateProgress>("ph://update-progress", (e) => {
+          if (alive) setUpdateProgress(e.payload);
+        });
+        if (alive) unlisten = un;
+        else un();
+      } catch {
+        /* 纯浏览器预览时没有 tauri 事件 */
+      }
+    })();
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, []);
 
   // 后台调度或悬浮球改了东西时，后端会推一条事件；收到就重拉，不做轮询。
   useEffect(() => {
@@ -476,7 +574,16 @@ export default function App() {
 
   return (
     <div className="shell">
-      <TitleBar title="积分枢纽 PointHub" version={view.version} />
+      <TitleBar
+        title="积分枢纽 PointHub"
+        version={view.version}
+        updateVersion={update?.latest?.version ?? null}
+        updateCanApply={Boolean(update?.latest?.asset)}
+        updateBusy={updateApplying}
+        updatePercent={updateProgress?.percent ?? null}
+        onOpenUpdate={openUpdateSettings}
+        onApplyUpdate={() => void applyUpdate()}
+      />
       <div className="app">
         <aside className="rail">
         <div className="brand">
@@ -558,12 +665,6 @@ export default function App() {
             onAdd={() => setTab("accounts")}
             onOpenTrends={openTrends}
             onOpenUsage={(id) => setUsageModalId(id)}
-            updateVersion={update?.latest?.version ?? null}
-            onOpenUpdate={() => {
-              setSettingsSection("update");
-              setSettingsAnchor(null);
-              setSettingsOpen(true);
-            }}
             onOpenCheckinSettings={() => {
               setSettingsSection("checkin");
               setSettingsAnchor(null);
@@ -629,11 +730,18 @@ export default function App() {
             setSettingsAnchor(null);
           }}
           initialSection={settingsSection ?? undefined}
+          sectionRequestTick={settingsSectionTick}
           initialAnchor={settingsAnchor ?? undefined}
           update={update}
           checkingUpdate={updateChecking}
           onCheckUpdate={() => void checkUpdate()}
-          onUpdateApplied={() => setUpdate(null)}
+          updateApplying={updateApplying}
+          updateMsg={updateMsg}
+          updateProgress={updateProgress}
+          installerPath={installerPath}
+          runningInstaller={runningInstaller}
+          onApplyUpdate={() => void applyUpdate()}
+          onRunInstaller={() => void runInstaller()}
         />
       )}
 
@@ -685,8 +793,6 @@ function Overview({
   onAdd,
   onOpenTrends,
   onOpenUsage,
-  updateVersion,
-  onOpenUpdate,
   onOpenCheckinSettings,
   onChanged,
   notify,
@@ -705,9 +811,6 @@ function Overview({
   onOpenTrends: (vendor: string | null) => void;
   /** 打开某账号的积分明细弹窗 */
   onOpenUsage: (accountId: string) => void;
-  /** 发现的新版本号；null 表示没有可更新的版本 */
-  updateVersion: string | null;
-  onOpenUpdate: () => void;
   /** 打开设置并落在「签到与通知」分区（各平台签到时间在同一处） */
   onOpenCheckinSettings: () => void;
   /** 排序保存后更新整个 StateView */
@@ -805,15 +908,6 @@ function Overview({
           </p>
         </div>
         <div className="acts">
-          {updateVersion && (
-            <button
-              className="btn update-hint"
-              onClick={onOpenUpdate}
-              title="前往设置 → 更新"
-            >
-              有新版本 v{updateVersion} 可更新
-            </button>
-          )}
           <button className="btn" onClick={onRefresh} disabled={busy !== null}>
             {busy === "refresh" ? "刷新中…" : "刷新"}
           </button>

@@ -70,7 +70,10 @@ test("G9 启动时把快捷方式迁移成中文名，卸载时清理", () => {
   assert.ok(LIB.includes('const SHORTCUT_NAME: &str = "积分枢纽PointHub.lnk";'));
   assert.ok(LIB.includes("migrate_shortcut_names(app.handle());"));
   assert.ok(LIB.includes("std::fs::rename(&old, &new)"), "旧名应原地改名");
-  // 卸载器只认安装包创建的名字，改名后的中文快捷方式要在这里补删。
-  assert.match(HOOKS, /Delete "\$DESKTOP\\\*PointHub\*\.lnk"/);
-  assert.match(HOOKS, /Delete "\$SMPROGRAMS\\\*PointHub\*\.lnk"/);
+  // D71：卸载只删目标确实指向 pointhub.exe 的快捷方式，不能按文件名通配误删用户入口。
+  assert.ok(HOOKS.includes('!define PH_SHORTCUT_CN "积分枢纽PointHub.lnk"'));
+  assert.ok(HOOKS.includes("PH_DELETE_OWN_SHORTCUTS"));
+  assert.ok(HOOKS.includes("IsShortcutTarget"));
+  assert.ok(!HOOKS.includes('Delete "$DESKTOP\\*PointHub*.lnk"'), "不能通配删除用户快捷方式");
+  assert.ok(!HOOKS.includes('Delete "$SMPROGRAMS\\*PointHub*.lnk"'), "不能通配删除用户快捷方式");
 });

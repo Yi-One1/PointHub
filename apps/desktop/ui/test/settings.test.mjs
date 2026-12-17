@@ -15,6 +15,7 @@ const UI_DIR = path.resolve(HERE, "..");
 const SETTINGS = readFileSync(path.join(UI_DIR, "src", "settings.ts"), "utf8");
 const TYPES = readFileSync(path.join(UI_DIR, "src", "types.ts"), "utf8");
 const APP = readFileSync(path.join(UI_DIR, "src", "App.tsx"), "utf8");
+const TITLEBAR = readFileSync(path.join(UI_DIR, "src", "TitleBar.tsx"), "utf8");
 const SCREEN = readFileSync(path.join(UI_DIR, "src", "SettingsScreen.tsx"), "utf8");
 const ICONS = readFileSync(path.join(UI_DIR, "src", "icons.tsx"), "utf8");
 const CSS = readFileSync(path.join(UI_DIR, "src", "styles.css"), "utf8");
@@ -223,23 +224,29 @@ test("镜像有默认地址", () => {
   assert.match(SCREEN, /https:\/\/ghfast\.top\//);
 });
 
-test("检查到新版本时原地变「更新」，总览提示可跳转", () => {
+test("检查到新版本时原地变「更新」，标题栏与设置页共用更新入口", () => {
   // 设置页：查到新版本后同一个按钮变成「更新」，不再单开一行「下载并安装」。
   assert.match(SCREEN, /update\?\.latest \? \(/);
-  assert.match(SCREEN, /applying \? "更新中…" : "更新"/);
+  assert.match(SCREEN, /updateApplying \? "更新中…" : "更新"/);
   assert.doesNotMatch(SCREEN, /下载并安装/);
-  // 检查结果提升到 App 层，总览与设置共用。
-  assert.match(APP, /updateVersion/);
-  assert.match(APP, /有新版本 v\{updateVersion\} 可更新/);
+  // 检查结果与下载状态提升到 App 层，标题栏和设置页共用。
+  assert.match(APP, /updateVersion=\{update\?\.latest\?\.version \?\? null\}/);
+  assert.match(APP, /openUpdateSettings/);
   assert.match(APP, /setSettingsSection\("update"\)/);
+  assert.match(APP, /sectionRequestTick=\{settingsSectionTick\}/);
+  assert.match(SCREEN, /sectionRequestTick/);
   assert.match(APP, /initialSection/);
   assert.match(APP, /api\.updateCheck\(\)/);
   assert.match(APP, /settings\.update\.enabled/);
+  assert.ok(!APP.includes("有新版本 v{updateVersion} 可更新"), "总览旧提示已移到标题栏");
+  assert.match(TITLEBAR, /新版本 v\{updateVersion\}/);
+  assert.match(TITLEBAR, /tb-update-pill/);
+  assert.match(TITLEBAR, /tb-update-btn/);
 });
 
 test("安装版更新：静默安装、自动重启，不再让人点向导", () => {
   // installing = 进程马上会被安装器结束，不能立刻把按钮恢复成可点。
-  assert.match(SCREEN, /r\.action === "installing"/);
+  assert.match(APP, /r\.action === "installing"/);
   assert.match(SCREEN, /自动下载、静默安装并重新打开/);
   assert.match(TYPES, /latest \| installing \| installer \| downloaded \| permission/);
   // 后端只对 -setup.exe 走静默安装；便携包是 zip，仍提示手动解压替换。
@@ -268,11 +275,12 @@ test("预览版/便携版更新：先说明形态，再给「运行安装包」�
 
 test("更新下载有进度条、百分比和开始/成功/失败提示", () => {
   assert.match(TYPES, /interface UpdateProgress/);
-  assert.match(SCREEN, /ph:\/\/update-progress/);
+  assert.match(APP, /ph:\/\/update-progress/);
   assert.match(SCREEN, /update-progress-fill/);
   assert.match(SCREEN, /formatBytes/);
-  assert.match(SCREEN, /开始下载更新/);
-  assert.match(SCREEN, /更新失败/);
+  assert.match(APP, /开始下载更新/);
+  assert.match(APP, /更新失败/);
+  assert.match(APP, /api\.updateApply\(\)/);
   assert.match(SCREEN, /安装包已下载/);
   assert.match(CSS, /\.update-progress-fill/);
 });

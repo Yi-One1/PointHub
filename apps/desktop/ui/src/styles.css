@@ -145,6 +145,55 @@ button:disabled {
   color: var(--faint);
 }
 
+/* 标题栏更新入口：胶囊看更新内容，按钮直接下载安装 */
+.tb-update {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-right: 8px;
+}
+
+.tb-update-pill,
+.tb-update-btn {
+  height: 22px;
+  border: 0;
+  border-radius: 999px;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 22px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.tb-update-pill {
+  padding: 0 9px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.tb-update-pill:hover {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.tb-update-btn {
+  padding: 0 11px;
+  background: var(--accent);
+  color: #fff;
+  cursor: pointer;
+}
+
+.tb-update-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 88%, #000);
+}
+
+.tb-update-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
 .tb-controls {
   flex: none;
   display: flex;
@@ -388,12 +437,6 @@ h1 {
   background: var(--accent);
   border-color: var(--accent);
   color: #fff;
-}
-
-/* 总览右侧的新版本提示：可点击，跳转到设置 → 更新 */
-.btn.update-hint {
-  color: var(--accent);
-  border-color: var(--accent);
 }
 
 /* 总览：今日签到异常提示。退避后不再重复弹通知，但必须在界面上留痕。 */

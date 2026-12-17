@@ -11,6 +11,39 @@
 
 ---
 
+## D71 安装/更新/卸载保护用户自定义 PointHub.lnk（2026-12-17，未发布）
+
+**背景**：用户把预览脚本快捷方式命名为 `PointHub.lnk`。旧卸载钩子用
+`Delete "$DESKTOP\*PointHub*.lnk"` 通配删除，`purge.rs` 也按文件名直接删
+`PointHub.lnk`；同时 Tauri 安装器按 `productName` 创建 `PointHub.lnk`，升级或
+手动安装时会覆盖同名入口，应用启动迁移再把它改名，用户的快捷方式就消失了。
+
+**决定**：
+
+- **卸载只删自己的**：`purge.rs` 和 `hooks.nsh` 都先用 `IsShortcutTarget` /
+  `shortcut_is_pointhub` 校验目标确实包含 `pointhub.exe`，再删
+  `PointHub.lnk` 与 `积分枢纽PointHub.lnk`；用户脚本、普通文件和其他目标一律保留。
+- **安装不碰用户的 `PointHub.lnk`**：安装器自定义模板在 `.onInit` 末尾新增
+  `NSIS_HOOK_PREINIT`，在重装页可能调用旧版卸载器之前，先把用户自建的
+  `PointHub.lnk` 复制到临时备份；安装阶段只把 Tauri 创建且目标为
+  `pointhub.exe` 的快捷方式整理成 `积分枢纽PointHub.lnk`，`POSTINSTALL` 恢复
+  用户备份；完成页的「创建桌面快捷方式」也只创建/刷新中文名。
+- **`/UPDATE` 不碰快捷方式**：静默原地更新跳过全部备份、整理和删除步骤，保留
+  已有中文快捷方式与用户快捷方式原样不动。
+- **自定义模板**：`apps/desktop/src-tauri/windows/installer.nsi` 基于 Tauri
+  模板，仅新增 `NSIS_HOOK_PREINIT` 插入点，并补上 Tauri CLI 2.13 自带重装页
+  需要的 `GetPreviousInstallLocation`；`tauri.conf.json` 通过 `nsis.template`
+  指向它。以后升级 Tauri 时需要同步这份模板。
+
+**原因与代价**：
+
+- 不改 `productName`：它还决定安装目录、卸载注册表项和 `$INSTDIR` 记录，改中文名
+  会让旧安装无法原地更新；只在快捷方式层处理名字。
+- 复制而非改名备份：用户在安装中途取消时原快捷方式仍在；临时备份在安装完成后
+  清理，残留也只是 `%TEMP%` 下的小文件。
+
+---
+
 ## D70 四次验收修复：悬浮胶囊展开闪烁根治——固定窗口 + 透明区点击穿透（2026-12-17，0.29.0 落地）
 
 **背景**：D69 改成单次原生 `SetWindowPos` 同时移动与缩放后，用户复验仍报「每次点击

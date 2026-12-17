@@ -167,33 +167,61 @@ fn is_ours(name: &str, value: &windows_registry::Value) -> bool {
 }
 
 fn remove_shortcuts(failures: &mut Vec<String>) {
-    let mut targets: Vec<PathBuf> = Vec::new();
-    if let Some(p) = std::env::var_os("APPDATA") {
-        let programs = PathBuf::from(p).join(r"Microsoft\Windows\Start Menu\Programs");
-        for name in ["PointHub.lnk", "积分枢纽 PointHub.lnk"] {
-            targets.push(programs.join(name));
-        }
-        // 配了 startMenuFolder 时快捷方式在文件夹里。
-        targets.push(programs.join("PointHub"));
-    }
-    if let Some(p) = std::env::var_os("USERPROFILE") {
-        let desktop = PathBuf::from(p).join("Desktop");
-        for name in ["PointHub.lnk", "积分枢纽 PointHub.lnk"] {
-            targets.push(desktop.join(name));
-        }
-    }
-    for t in targets {
-        if !t.exists() {
+    let desktop = std::env::var_os("USERPROFILE")
+        .map(PathBuf::from)
+        .unwrap_or_default()
+        .join("Desktop");
+    let programs = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_default()
+        .join(r"Microsoft\Windows\Start Menu\Programs");
+    remove_shortcuts_in(&desktop, &programs, failures);
+}
+
+/// 只删目标确实是 `pointhub.exe` 的快捷方式。用户可能把预览脚本等快捷方式
+/// 也命名为 `PointHub.lnk`，不能按文件名通配删除。
+fn remove_shortcuts_in(
+    desktop: &std::path::Path,
+    programs: &std::path::Path,
+    failures: &mut Vec<String>,
+) {
+    for dir in [desktop, programs] {
+        if dir.as_os_str().is_empty() {
             continue;
         }
-        let res = if t.is_dir() {
-            std::fs::remove_dir_all(&t)
-        } else {
-            std::fs::remove_file(&t)
-        };
-        if let Err(e) = res {
-            failures.push(format!("删除快捷方式 {} 失败：{e}", t.display()));
+        for name in ["PointHub.lnk", "积分枢纽PointHub.lnk"] {
+            remove_own_shortcut(&dir.join(name), failures);
         }
+    }
+    // 兼容旧版本在开始菜单建过的同名文件夹：只清里面的自家快捷方式，
+    // 文件夹空了才顺手删掉，不递归删除用户文件。
+    if programs.as_os_str().is_empty() {
+        return;
+    }
+    let folder = programs.join("PointHub");
+    if !folder.is_dir() {
+        return;
+    }
+    if let Ok(entries) = std::fs::read_dir(&folder) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
+            {
+                remove_own_shortcut(&p, failures);
+            }
+        }
+    }
+    let _ = std::fs::remove_dir(&folder);
+}
+
+fn remove_own_shortcut(path: &std::path::Path, failures: &mut Vec<String>) {
+    if !path.is_file() || !crate::shortcut_is_pointhub(path) {
+        return;
+    }
+    if let Err(e) = std::fs::remove_file(path) {
+        failures.push(format!("删除快捷方式 {} 失败：{e}", path.display()));
     }
 }
 
@@ -221,5 +249,98 @@ mod tests {
         assert!(is_ours("Something", &windows_registry::Value::from(
             "C:\\Program Files\\PointHub\\pointhub.exe --autostart"
         )));
+    }
+
+    fn temp_case(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "pointhub-purge-test-{}-{name}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn own_lnk() -> Vec<u8> {
+        let mut bytes = b"\x01\x00".to_vec();
+        bytes.extend_from_slice(b"C:\\Users\\x\\AppData\\Local\\PointHub\\pointhub.exe\0");
+        bytes
+    }
+
+    fn user_lnk() -> Vec<u8> {
+        let mut bytes = b"\x01\x00".to_vec();
+        bytes.extend_from_slice(b"powershell.exe -File G:\\PointHub\\1. preview.ps1\0");
+        bytes
+    }
+
+    #[test]
+    fn uninstall_removes_only_own_shortcuts() {
+        let root = temp_case("shortcuts");
+        let desktop = root.join("Desktop");
+        let programs = root.join("Programs");
+        std::fs::create_dir_all(desktop.join("PointHub")).unwrap();
+        std::fs::create_dir_all(programs.join("PointHub")).unwrap();
+
+        let user_desktop = desktop.join("PointHub.lnk");
+        let own_desktop = desktop.join("积分枢纽PointHub.lnk");
+        let own_menu = programs.join("PointHub.lnk");
+        let user_menu = programs.join("积分枢纽PointHub.lnk");
+        let own_in_folder = programs.join("PointHub").join("积分枢纽PointHub.lnk");
+        let keep_in_folder = programs.join("PointHub").join("readme.txt");
+        std::fs::write(&user_desktop, user_lnk()).unwrap();
+        std::fs::write(&own_desktop, own_lnk()).unwrap();
+        std::fs::write(&own_menu, own_lnk()).unwrap();
+        std::fs::write(&user_menu, user_lnk()).unwrap();
+        std::fs::write(&own_in_folder, own_lnk()).unwrap();
+        std::fs::write(&keep_in_folder, b"user file").unwrap();
+
+        let mut failures = Vec::new();
+        remove_shortcuts_in(&desktop, &programs, &mut failures);
+
+        assert!(failures.is_empty());
+        assert!(user_desktop.is_file(), "用户桌面 PointHub.lnk 必须保留");
+        assert!(user_menu.is_file(), "用户开始菜单 PointHub.lnk 必须保留");
+        assert!(!own_desktop.exists(), "中文名自家快捷方式应删除");
+        assert!(!own_menu.exists(), "旧名自家快捷方式应删除");
+        assert!(!own_in_folder.exists(), "旧文件夹里的自家快捷方式应删除");
+        assert!(keep_in_folder.is_file(), "同名文件夹里的用户文件不能删");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn uninstall_cleans_empty_legacy_folder() {
+        let root = temp_case("empty-folder");
+        let desktop = root.join("Desktop");
+        let programs = root.join("Programs");
+        std::fs::create_dir_all(&desktop).unwrap();
+        std::fs::create_dir_all(programs.join("PointHub")).unwrap();
+        std::fs::write(programs.join("PointHub").join("积分枢纽PointHub.lnk"), own_lnk()).unwrap();
+
+        let mut failures = Vec::new();
+        remove_shortcuts_in(&desktop, &programs, &mut failures);
+
+        assert!(failures.is_empty());
+        assert!(!programs.join("PointHub").exists(), "清空后的旧文件夹应删除");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn installer_hooks_protect_user_shortcuts() {
+        let hooks = include_str!("../windows/hooks.nsh");
+        assert!(!hooks.contains(r#"Delete "$DESKTOP\*PointHub*.lnk""#));
+        assert!(!hooks.contains(r#"Delete "$SMPROGRAMS\*PointHub*.lnk""#));
+        for needle in [
+            "PH_BACKUP_USER_SHORTCUT",
+            "PH_RESTORE_USER_SHORTCUT",
+            "PH_DELETE_OWN_SHORTCUTS",
+            "PH_SETTLE_SHORTCUT",
+            "PH_CreateDesktopShortcut",
+            "$UpdateMode <> 1",
+            "IsShortcutTarget",
+        ] {
+            assert!(hooks.contains(needle), "hooks.nsh 缺少 {needle}");
+        }
+        let template = include_str!("../windows/installer.nsi");
+        assert!(template.contains("NSIS_HOOK_PREINIT"));
     }
 }

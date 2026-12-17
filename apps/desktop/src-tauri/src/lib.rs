@@ -511,7 +511,7 @@ fn rename_shortcut_in(dir: &std::path::Path) -> bool {
 
 /// `.lnk` 二进制里的目标路径可能是 ANSI 或 UTF-16LE，两种都查一遍 `pointhub.exe`。
 #[cfg(all(desktop, windows))]
-fn shortcut_is_pointhub(path: &std::path::Path) -> bool {
+pub(crate) fn shortcut_is_pointhub(path: &std::path::Path) -> bool {
     let Ok(bytes) = std::fs::read(path) else {
         return false;
     };

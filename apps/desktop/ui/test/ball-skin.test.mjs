@@ -64,6 +64,32 @@ test("展开先渲染面板再放大窗口，收起先缩窗口再卸载面板",
   );
 });
 
+test("面板外投影等窗口放大后再开启，避免从收起窗口底边漏出", () => {
+  const panelRule = CSS.match(/\.ball-panel\s*\{([\s\S]*?)\}/)?.[1] ?? "";
+  assert.ok(panelRule, "缺少 .ball-panel 基础样式");
+  assert.ok(!panelRule.includes("box-shadow"), "基础面板样式里不能带外投影");
+  assert.match(CSS, /\.ball-shell\.is-expanded \.ball-panel\s*\{[\s\S]*?box-shadow:/);
+  assert.match(CSS, /html\[data-theme="dark"\] \.ball-shell\.is-expanded \.ball-panel/);
+  assert.match(BALL, /const \[windowExpanded, setWindowExpanded\] = useState\(false\)/);
+  assert.match(BALL, /await api\.setBallExpanded\(true\);\s*setWindowExpanded\(true\)/);
+  assert.match(BALL, /windowExpanded \? "is-expanded" : ""/);
+});
+
+test("悬浮窗展开用单次原生 SetWindowPos 完成移动与缩放", () => {
+  const start = COMMANDS.indexOf("pub fn set_ball_expanded(");
+  const end = COMMANDS.indexOf("/// 悬浮球绑定哪个账号", start);
+  assert.ok(start >= 0 && end > start, "缺少 set_ball_expanded");
+  const body = COMMANDS.slice(start, end);
+  const winStart = body.indexOf("#[cfg(windows)]");
+  assert.ok(winStart >= 0, "缺少 Windows 原生分支");
+  const fallback = body.indexOf("#[cfg(not(windows))]", winStart);
+  const native = body.slice(winStart, fallback > winStart ? fallback : undefined);
+  assert.match(native, /SetWindowPos\(/);
+  assert.ok(!/\.set_position\(/.test(native), "不能先异步移动窗口");
+  assert.ok(!/\.set_size\(/.test(native), "不能后异步缩放窗口");
+  assert.match(native, /SWP_NOZORDER \| SWP_NOACTIVATE/);
+});
+
 test("窗口尺寸：收起 304×100 / 展开 360×512，与胶囊 276×72 + 14px 留白一致", () => {
   assert.match(COMMANDS, /const BALL_COLLAPSED_W: f64 = 304\.0;/);
   assert.match(COMMANDS, /const BALL_COLLAPSED_H: f64 = 100\.0;/);

@@ -37,6 +37,8 @@ function nextPaint(): Promise<void> {
 export default function Ball() {
   const [view, setView] = useState<StateView | null>(null);
   const [expanded, setExpanded] = useState(false);
+  // 窗口放大完成后再显示面板投影：提前渲染时投影会从 100px 高的收起窗口底边漏出一截。
+  const [windowExpanded, setWindowExpanded] = useState(false);
   const [dragging, setDragging] = useState(false);
   const down = useRef<{ x: number; y: number; moved: boolean } | null>(null);
   const clickTimer = useRef<number | null>(null);
@@ -92,12 +94,13 @@ export default function Ball() {
   const toggle = useCallback(async (next: boolean) => {
     expandedRef.current = next;
     if (next) {
-      // 先渲染面板（固定宽高，位于收起窗口下方被裁剪），等画好再放大窗口；
+      // 先渲染面板（固定宽高、无投影，位于收起窗口下方被完全裁剪），等画好再原子放大窗口；
       // 反过来先放大窗口时面板还没渲染，会露出空白窗口闪一下。
       setExpanded(true);
       await nextPaint();
       try {
         await api.setBallExpanded(true);
+        setWindowExpanded(true);
       } catch {
         /* 窗口操作失败不影响显示 */
       }
@@ -109,6 +112,7 @@ export default function Ball() {
         /* 窗口操作失败不影响显示 */
       }
       setExpanded(false);
+      setWindowExpanded(false);
     }
   }, []);
 
@@ -339,7 +343,7 @@ export default function Ball() {
   );
 
   return (
-    <div className={`ball-shell ${expanded ? "is-expanded" : ""}`} data-ball-skin={skin}>
+    <div className={`ball-shell ${windowExpanded ? "is-expanded" : ""}`} data-ball-skin={skin}>
       <div className="ball-stack">
         {capsule}
         {expanded && (

@@ -51,8 +51,8 @@ ndk-context = "0.1"
 # 卸载清理要读/删 HKCU Run 里的自启项
 [target.'cfg(windows)'.dependencies]
 windows-registry = "0.6"
-# 覆盖升级后通知 Explorer 重读快捷方式图标（SHChangeNotify）
-windows-sys = { version = "0.52", features = ["Win32_UI_Shell"] }
+# 覆盖升级后通知 Explorer 重读快捷方式图标（SHChangeNotify）；悬浮窗用 SetWindowPos 原子改窗口外框
+windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [features]
 default = ["custom-protocol"]

@@ -2115,16 +2115,56 @@ const BALL_COLLAPSED_H: f64 = 100.0;
 const BALL_PANEL_W: f64 = 360.0;
 const BALL_PANEL_H: f64 = 512.0;
 
+/// 计算展开 / 收起后的窗口外框（物理像素）：右边缘锚定，再夹紧到当前显示器。
+fn ball_frame(
+    pos_x: i32,
+    pos_y: i32,
+    cur_w: i32,
+    scale: f64,
+    expanded: bool,
+    monitor: Option<(i32, i32, i32, i32)>,
+) -> (i32, i32, i32, i32) {
+    let (lw, lh) = if expanded {
+        (BALL_PANEL_W, BALL_PANEL_H)
+    } else {
+        (BALL_COLLAPSED_W, BALL_COLLAPSED_H)
+    };
+    let new_w = (lw * scale).round().max(1.0) as i32;
+    let new_h = (lh * scale).round().max(1.0) as i32;
+    let mut x = pos_x + cur_w - new_w;
+    let mut y = pos_y;
+
+    if let Some((mx, my, mw, mh)) = monitor {
+        let (left, top) = (mx, my);
+        let (right_lim, bottom_lim) = (mx + mw, my + mh);
+        if x + new_w > right_lim {
+            x = right_lim - new_w;
+        }
+        if x < left {
+            x = left;
+        }
+        if y + new_h > bottom_lim {
+            y = bottom_lim - new_h;
+        }
+        if y < top {
+            y = top;
+        }
+    }
+    (x, y, new_w, new_h)
+}
+
 /// 展开 / 收起悬浮球窗口。
 ///
 /// 关键点：**右边缘锚定**。球贴在屏幕右侧时，若向左扩展且不锚定，
 /// 面板会直接飞出屏幕；锚定后球体位置看不出变化，面板从它下面长出来。
 /// 再对四边做一次夹紧，防止贴边时露到屏幕外。
+///
+/// 移动和缩放必须合成一次 `SetWindowPos`：Tauri 的 `set_position` / `set_size`
+/// 底层都是 `SWP_ASYNCWINDOWPOS`，分两次调用会先画出“胶囊左移 56px”的中间帧。
 #[tauri::command]
 pub fn set_ball_expanded(app: AppHandle, expanded: bool) -> Result<(), String> {
     #[cfg(desktop)]
     {
-        use tauri::{PhysicalPosition, PhysicalSize};
         let w = match app.get_webview_window("ball") {
             Some(w) => w,
             None => return Ok(()),
@@ -2132,45 +2172,51 @@ pub fn set_ball_expanded(app: AppHandle, expanded: bool) -> Result<(), String> {
         let scale = w.scale_factor().map_err(|e| e.to_string())?;
         let pos = w.outer_position().map_err(|e| e.to_string())?;
         let size = w.outer_size().map_err(|e| e.to_string())?;
-
-        let (lw, lh) = if expanded {
-            (BALL_PANEL_W, BALL_PANEL_H)
-        } else {
-            (BALL_COLLAPSED_W, BALL_COLLAPSED_H)
-        };
-        let new_w = (lw * scale).round().max(1.0) as i32;
-        let new_h = (lh * scale).round().max(1.0) as i32;
-
-        let right = pos.x + size.width as i32;
-        let mut x = right - new_w;
-        let mut y = pos.y;
-
-        if let Ok(Some(m)) = w.current_monitor() {
+        let monitor = w.current_monitor().ok().flatten().map(|m| {
             let ms = m.size();
             let mp = m.position();
-            let left = mp.x;
-            let top = mp.y;
-            let right_lim = mp.x + ms.width as i32;
-            let bottom_lim = mp.y + ms.height as i32;
-            if x + new_w > right_lim {
-                x = right_lim - new_w;
-            }
-            if x < left {
-                x = left;
-            }
-            if y + new_h > bottom_lim {
-                y = bottom_lim - new_h;
-            }
-            if y < top {
-                y = top;
+            (mp.x, mp.y, ms.width as i32, ms.height as i32)
+        });
+        let (x, y, new_w, new_h) = ball_frame(
+            pos.x,
+            pos.y,
+            size.width as i32,
+            scale,
+            expanded,
+            monitor,
+        );
+
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Foundation::HWND;
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER,
+            };
+
+            let hwnd = w.hwnd().map_err(|e| e.to_string())?.0 as HWND;
+            let ok = unsafe {
+                SetWindowPos(
+                    hwnd,
+                    0,
+                    x,
+                    y,
+                    new_w,
+                    new_h,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                )
+            };
+            if ok == 0 {
+                return Err("调整悬浮窗位置或大小失败".into());
             }
         }
-
-        // 先定位再改尺寸：反过来的话窗口会先缩小/放大再跳一下，肉眼可见。
-        w.set_position(PhysicalPosition::new(x, y))
-            .map_err(|e| e.to_string())?;
-        w.set_size(PhysicalSize::new(new_w as u32, new_h as u32))
-            .map_err(|e| e.to_string())?;
+        #[cfg(not(windows))]
+        {
+            use tauri::{PhysicalPosition, PhysicalSize};
+            w.set_position(PhysicalPosition::new(x, y))
+                .map_err(|e| e.to_string())?;
+            w.set_size(PhysicalSize::new(new_w as u32, new_h as u32))
+                .map_err(|e| e.to_string())?;
+        }
         ops::log(
             &app,
             if expanded {
@@ -3369,6 +3415,82 @@ mod show_main_tests {
         assert!(
             !body.contains("crate::bring_main_window(&app);"),
             "不能在 IPC 回调里同步调用 bring_main_window"
+        );
+    }
+}
+
+#[cfg(test)]
+mod ball_frame_tests {
+    use super::ball_frame;
+
+    const SRC: &str = include_str!("commands.rs");
+
+    #[test]
+    fn expands_to_the_left_keeping_right_edge() {
+        assert_eq!(
+            ball_frame(1000, 100, 304, 1.0, true, None),
+            (944, 100, 360, 512)
+        );
+        assert_eq!(
+            ball_frame(944, 100, 360, 1.0, false, None),
+            (1000, 100, 304, 100)
+        );
+    }
+
+    #[test]
+    fn clamps_to_monitor_bounds() {
+        // 底部超出 1080 → 上移贴底；右边缘已在屏外 → 左移贴右边。
+        assert_eq!(
+            ball_frame(1600, 700, 304, 1.0, true, Some((0, 0, 1920, 1080))),
+            (1544, 568, 360, 512)
+        );
+        assert_eq!(
+            ball_frame(2000, 100, 304, 1.0, true, Some((0, 0, 1920, 1080))),
+            (1560, 100, 360, 512)
+        );
+        assert_eq!(
+            ball_frame(-500, -300, 304, 1.0, true, Some((0, 0, 1920, 1080))),
+            (0, 0, 360, 512)
+        );
+    }
+
+    #[test]
+    fn honours_display_scale() {
+        assert_eq!(
+            ball_frame(300, 100, 456, 1.5, true, None),
+            (216, 100, 540, 768)
+        );
+    }
+
+    #[test]
+    fn expands_with_one_native_window_call() {
+        let start = SRC
+            .find("pub fn set_ball_expanded(")
+            .expect("set_ball_expanded 应存在");
+        let end = start
+            + SRC[start..]
+                .find("/// 悬浮球绑定哪个账号")
+                .expect("后面应是 set_ball_account");
+        let body = &SRC[start..end];
+        let win_start = body
+            .find("#[cfg(windows)]")
+            .expect("Windows 分支应调用原生窗口 API");
+        let win_end = body[win_start..]
+            .find("#[cfg(not(windows))]")
+            .map(|i| win_start + i)
+            .unwrap_or(body.len());
+        let native = &body[win_start..win_end];
+        assert!(
+            native.contains("SetWindowPos("),
+            "展开/收起必须用一次 SetWindowPos 同时移动和缩放"
+        );
+        assert!(
+            !native.contains(".set_position(") && !native.contains(".set_size("),
+            "不能再分别调用 Tauri 的异步 set_position / set_size，否则会露出中间帧"
+        );
+        assert!(
+            native.contains("SWP_NOZORDER | SWP_NOACTIVATE"),
+            "原生调用不能改变置顶层级或抢焦点"
         );
     }
 }

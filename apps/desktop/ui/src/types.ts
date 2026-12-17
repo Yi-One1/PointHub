@@ -8,6 +8,8 @@ export type BallSkin = "capsule";
 export type AppMode = "local" | "remote";
 /** 托盘左键单击 / 双击的动作：无操作 / 打开软件界面 */
 export type TrayAction = "none" | "open";
+/** 悬浮胶囊左键单击 / 双击的动作：无操作 / 展开收起卡片 / 打开软件界面 */
+export type BallAction = "none" | "toggle" | "open";
 /** 主窗口顶层页面 */
 export type MainPage = "overview" | "accounts" | "trends" | "usage";
 export interface MainViewState {
@@ -26,6 +28,10 @@ export interface BallSettings {
   selected: string | null;
   /** 悬浮造型（默认能量胶囊） */
   skin: BallSkin;
+  /** 左键单击悬浮胶囊的动作：无操作 / 展开收起卡片（默认） / 打开软件界面 */
+  single_click: BallAction;
+  /** 左键双击悬浮胶囊的动作：无操作 / 展开收起卡片 / 打开软件界面（默认） */
+  double_click: BallAction;
 }
 
 export interface SyncSettings {

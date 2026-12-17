@@ -35,11 +35,33 @@ test("悬浮球改成横向能量胶囊，不再是 96px 圆球", () => {
   assert.match(CSS, /html\[data-theme="dark"\]\s+\.ball-capsule\s*\{/, "深色主题要有独立胶囊配色");
 });
 
-test("展开面板与胶囊纵向排列，不再铺满整窗盖住胶囊", () => {
+test("展开面板与胶囊纵向排列，固定内容尺寸避免扩窗时重排闪烁", () => {
   assert.match(BALL, /className="ball-stack"/);
   assert.match(BALL, /className="ball-panel"/);
   assert.match(CSS, /\.ball-stack\s*\{[\s\S]*?min-width:\s*0;[\s\S]*?flex-direction:\s*column;[\s\S]*?align-items:\s*flex-end;/);
-  assert.match(CSS, /\.ball-panel\s*\{[\s\S]*?min-width:\s*0;[\s\S]*?flex:\s*1;[\s\S]*?border-radius:\s*24px;/);
+  assert.match(
+    CSS,
+    /\.ball-panel\s*\{[\s\S]*?width:\s*332px;[\s\S]*?height:\s*398px;[\s\S]*?margin-top:\s*4px;[\s\S]*?flex:\s*none;[\s\S]*?border-radius:\s*24px;/,
+    "面板应固定为展开后的尺寸，收起时位于裁剪区下方（y=100），不会露出来",
+  );
+  // 面板 72 + 10 + 4 + 398 + 28 留白 = 512，和窗口高度一致。
+  assert.equal(14 * 2 + 72 + 10 + 4 + 398, 512);
+});
+
+test("展开先渲染面板再放大窗口，收起先缩窗口再卸载面板", () => {
+  const expand = BALL.indexOf("if (next) {");
+  const collapse = BALL.indexOf("} else {", expand);
+  assert.ok(expand >= 0 && collapse > expand, "toggle 应有展开与收起两条分支");
+  assert.match(
+    BALL.slice(expand, collapse),
+    /setExpanded\(true\);\s*await nextPaint\(\);\s*try\s*\{\s*await api\.setBallExpanded\(true\)/,
+    "展开时先渲染面板并等一帧，再改窗口尺寸",
+  );
+  assert.match(
+    BALL.slice(collapse),
+    /await api\.setBallExpanded\(false\)[\s\S]*?setExpanded\(false\)/,
+    "收起时先缩窗口，再卸载面板",
+  );
 });
 
 test("窗口尺寸：收起 304×100 / 展开 360×512，与胶囊 276×72 + 14px 留白一致", () => {
@@ -71,16 +93,24 @@ test("悬浮造型字段默认 capsule，为以后多造型切换留好入口", 
   assert.match(BALL, /data-ball-skin=\{skin\}/, "根节点应带 data-ball-skin，便于按造型切换样式");
 });
 
-test("胶囊交互保留：单击展开/收起、拖动阈值、双击主窗口、Esc 收起", () => {
+test("胶囊交互保留：单击展开/收起、拖动阈值、双击动作、Esc 收起", () => {
   assert.match(BALL, /Math\.hypot\(e\.clientX - d\.x, e\.clientY - d\.y\) > 5/);
   assert.match(BALL, /const CLICK_DELAY_MS = 260;/);
   assert.match(BALL, /clickTimer\.current = window\.setTimeout/);
-  assert.match(BALL, /void toggle\(!expanded\)/);
-  assert.match(BALL, /clearPendingClick\(\);\s*void openMain\(\)/, "双击要取消待执行的单击并打开主窗口");
-  assert.ok(!BALL.includes("onDoubleClick={openMain}"), "不能依赖原生 dblclick：单击可能已先改窗口尺寸");
+  assert.match(BALL, /performAction\(singleAction\)/);
+  assert.match(BALL, /clearPendingClick\(\);\s*performAction\(doubleAction\)/, "双击要取消待执行的单击并执行双击动作");
+  assert.match(BALL, /Date\.now\(\) - dblHandledAt\.current < 500/, "慢速双击由原生 dblclick 补执行，快速双击不重复触发");
+  assert.match(BALL, /onDoubleClick=\{onDoubleClick\}/);
   assert.match(BALL, /e\.key === "Escape"/);
-  assert.match(BALL, /await api\.setBallExpanded\(next\)/);
+  assert.match(BALL, /await api\.setBallExpanded\(true\)/);
   assert.match(BALL, /api\.currentState\(\)/);
+});
+
+test("点击动作读取设置并分派：toggle 切换卡片、open 打开主界面、none 不动作", () => {
+  assert.match(BALL, /view\?\.settings\.ball\.single_click/);
+  assert.match(BALL, /view\?\.settings\.ball\.double_click/);
+  assert.match(BALL, /action === "toggle"\) void toggle\(!expandedRef\.current\)/);
+  assert.match(BALL, /action === "open"\) void openMain\(\)/);
 });
 
 test("展开卡片底部按钮已删除，状态小字紧跟标题并替换旧进度文案", () => {

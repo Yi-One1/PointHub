@@ -715,6 +715,48 @@ export default function SettingsScreen({
                       </button>
                     </div>
                   </div>
+
+                  <div className="row">
+                    <div>
+                      <div className="row-title">左键单击悬浮胶囊</div>
+                    </div>
+                    <div className="seg">
+                      {([
+                        ["none", "无操作"],
+                        ["toggle", "展开/收起卡片"],
+                        ["open", "打开软件界面"],
+                      ] as const).map(([v, label]) => (
+                        <button
+                          key={v}
+                          className={`seg-item ${draft.ball.single_click === v ? "active" : ""}`}
+                          onClick={() => change({ ...draft, ball: { ...draft.ball, single_click: v } })}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="row">
+                    <div>
+                      <div className="row-title">左键双击悬浮胶囊</div>
+                    </div>
+                    <div className="seg">
+                      {([
+                        ["none", "无操作"],
+                        ["toggle", "展开/收起卡片"],
+                        ["open", "打开软件界面"],
+                      ] as const).map(([v, label]) => (
+                        <button
+                          key={v}
+                          className={`seg-item ${draft.ball.double_click === v ? "active" : ""}`}
+                          onClick={() => change({ ...draft, ball: { ...draft.ball, double_click: v } })}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                 </>
               )}
               </section>

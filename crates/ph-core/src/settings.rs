@@ -37,7 +37,7 @@ impl Default for ThemeMode {
 }
 
 /// 悬浮球设置。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BallSettings {
     pub enabled: bool,
     /// 屏幕坐标；None 时由程序放到右上角。
@@ -62,6 +62,35 @@ pub struct BallSettings {
     /// 悬浮造型。当前只有能量胶囊；嫩芽灵宠 / 积分小管家 / 能量星环留待后续接入。
     #[serde(default)]
     pub skin: BallSkin,
+    /// 左键单击悬浮胶囊的动作：无操作 / 展开收起卡片（默认） / 打开软件界面。
+    #[serde(default = "default_ball_single_click")]
+    pub single_click: BallAction,
+    /// 左键双击悬浮胶囊的动作：无操作 / 展开收起卡片 / 打开软件界面（默认打开）。
+    #[serde(default = "default_ball_double_click")]
+    pub double_click: BallAction,
+}
+
+/// 悬浮胶囊左键单击 / 双击的动作。
+///
+/// 与托盘的 `TrayAction` 分开：悬浮胶囊多了「展开/收起卡片」这一项。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BallAction {
+    /// 不做任何事。
+    #[default]
+    None,
+    /// 展开账户卡片；卡片已展开时再次触发则收起。
+    Toggle,
+    /// 打开软件界面（恢复上次隐藏到托盘时所在的页面）。
+    Open,
+}
+
+fn default_ball_single_click() -> BallAction {
+    BallAction::Toggle
+}
+
+fn default_ball_double_click() -> BallAction {
+    BallAction::Open
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,6 +136,8 @@ impl Default for BallSettings {
             show: BallContent::TotalCredits,
             selected: None,
             skin: BallSkin::Capsule,
+            single_click: default_ball_single_click(),
+            double_click: default_ball_double_click(),
         }
     }
 }
@@ -500,6 +531,16 @@ mod tests {
         assert_eq!(s.theme, ThemeMode::Dark);
         assert!(s.ball.enabled);
         assert_eq!(s.ball.skin, BallSkin::Capsule, "老配置缺 skin 时默认能量胶囊");
+        assert_eq!(
+            s.ball.single_click,
+            BallAction::Toggle,
+            "老配置缺单击动作时默认展开/收起卡片"
+        );
+        assert_eq!(
+            s.ball.double_click,
+            BallAction::Open,
+            "老配置缺双击动作时默认打开软件界面"
+        );
         assert_eq!(s.sync.port, 47821);
         // 老设置里没有 update 段，也要能补出默认值
         assert!(s.update.enabled);
@@ -605,6 +646,37 @@ mod tests {
         );
         assert!(
             default_json.contains(r#""tray_double_click":"open""#),
+            "{default_json}"
+        );
+    }
+
+    #[test]
+    fn ball_click_actions_round_trip_as_lowercase() {
+        let d = BallSettings::default();
+        assert_eq!(d.single_click, BallAction::Toggle, "单击默认展开/收起卡片");
+        assert_eq!(d.double_click, BallAction::Open, "双击默认打开软件界面");
+
+        let old: BallSettings = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
+        assert_eq!(old.single_click, BallAction::Toggle);
+        assert_eq!(old.double_click, BallAction::Open);
+
+        let custom: BallSettings = serde_json::from_str(
+            r#"{"enabled":true,"single_click":"none","double_click":"toggle"}"#,
+        )
+        .unwrap();
+        assert_eq!(custom.single_click, BallAction::None);
+        assert_eq!(custom.double_click, BallAction::Toggle);
+
+        let back = serde_json::to_string(&custom).unwrap();
+        assert!(back.contains(r#""single_click":"none""#), "{back}");
+        assert!(back.contains(r#""double_click":"toggle""#), "{back}");
+        let default_json = serde_json::to_string(&d).unwrap();
+        assert!(
+            default_json.contains(r#""single_click":"toggle""#),
+            "{default_json}"
+        );
+        assert!(
+            default_json.contains(r#""double_click":"open""#),
             "{default_json}"
         );
     }

@@ -2411,10 +2411,14 @@ html[data-theme="dark"] .ball-ring-bar {
   font-size: 12px;
 }
 
+/* 展开态内容尺寸固定为 332×398，加上上方 4px 间距正好填满 360×512 窗口：
+   收起窗口时它位于裁剪区下方（y=100 起），不会露出来，可以先渲染好再放大窗口。 */
 .ball-panel {
-  width: 100%;
+  width: 332px;
+  height: 398px;
+  margin-top: 4px;
+  flex: none;
   min-width: 0;
-  flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;

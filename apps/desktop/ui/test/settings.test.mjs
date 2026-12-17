@@ -462,6 +462,29 @@ test("托盘左键：单击 / 双击各一项，用分段控件且无小字提�
   assert.ok(COMMANDS.includes("tray_double_open"));
 });
 
+test("悬浮胶囊左键：单击 / 双击各一项，用分段控件且无小字提示", () => {
+  assert.ok(SCREEN.includes("左键单击悬浮胶囊"), "缺少「左键单击悬浮胶囊」这一行");
+  assert.ok(SCREEN.includes("左键双击悬浮胶囊"), "缺少「左键双击悬浮胶囊」这一行");
+  assert.ok(SCREEN.includes('"toggle", "展开/收起卡片"'), "缺少「展开/收起卡片」选项");
+  assert.match(SCREEN, /draft\.ball\.single_click === v/);
+  assert.match(SCREEN, /draft\.ball\.double_click === v/);
+  assert.match(SCREEN, /change\(\{ \.\.\.draft, ball: \{ \.\.\.draft\.ball, single_click: v \} \}\)/);
+  assert.match(SCREEN, /change\(\{ \.\.\.draft, ball: \{ \.\.\.draft\.ball, double_click: v \} \}\)/);
+  const clickStart = SCREEN.indexOf("左键单击悬浮胶囊");
+  const clickEnd = SCREEN.indexOf("</>", clickStart);
+  const clickRows = SCREEN.slice(clickStart, clickEnd);
+  assert.ok(!clickRows.includes("row-desc"), "悬浮胶囊点击动作不应带小字提示");
+
+  // 后端默认值只定义在 Rust：单击展开/收起、双击打开软件界面。
+  assert.match(RUST_SETTINGS, /pub enum BallAction\s*\{[\s\S]*?None,[\s\S]*?Toggle,[\s\S]*?Open,/);
+  assert.match(RUST_SETTINGS, /fn default_ball_single_click\(\) -> BallAction \{\s*BallAction::Toggle\s*\}/);
+  assert.match(RUST_SETTINGS, /fn default_ball_double_click\(\) -> BallAction \{\s*BallAction::Open\s*\}/);
+  assert.match(RUST_SETTINGS, /pub single_click: BallAction/);
+  assert.match(RUST_SETTINGS, /pub double_click: BallAction/);
+  assert.match(TYPES, /export type BallAction = "none" \| "toggle" \| "open";/);
+  assert.ok(COMMANDS.includes("prev_ball != saved.ball"), "设置里改了悬浮球字段要通知悬浮窗重读");
+});
+
 test("关闭窗口时：分段控件两项，切到退出程序有二次确认", () => {
   assert.ok(SCREEN.includes(">关闭窗口时<"), "标题应为「关闭窗口时」");
   assert.ok(!SCREEN.includes("关闭窗口时最小化到托盘"), "旧标题应删除");

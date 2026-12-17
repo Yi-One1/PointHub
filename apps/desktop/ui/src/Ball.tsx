@@ -4,7 +4,7 @@ import { api } from "./api";
 import { useTheme } from "./theme";
 import { PointsIcon } from "./PointsIcon";
 import { VendorIcon } from "./VendorIcon";
-import type { AccountView, StateView } from "./types";
+import type { AccountView, BallAction, StateView } from "./types";
 
 /** 进度环半径 21 的周长；用于 SVG stroke-dasharray。 */
 const RING_C = 2 * Math.PI * 21;
@@ -15,16 +15,21 @@ const RING_C = 2 * Math.PI * 21;
  */
 const CLICK_DELAY_MS = 260;
 
+/** 等两帧，让面板先完成布局与绘制，再改窗口尺寸，避免展开时闪一帧空白。 */
+function nextPaint(): Promise<void> {
+  return new Promise((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  });
+}
+
 /**
  * 桌面悬浮胶囊（B 方案「能量胶囊」）。
  *
  * 交互：
  * - 胶囊默认显示「全部账号合计」，也可在设置里或展开面板里指定某个账号；
  * - 显示积分时，右侧进度环表示今日已签比例，环心是待签数（全部签完显示 ✓）；
- * - **单击展开 / 收起**：账户卡片从胶囊下方滑出，按平台列出全部账号的积分，
- *   点某一行就把胶囊换成那个号；
- * - **按住拖动**：移动超过 5px 才触发窗口拖动，所以轻点不会误拖；
- * - **双击打开主窗口**。
+ * - **左键单击 / 双击**：动作可在「设置 → 外观与桌面」里配置，默认单击展开 / 收起、双击打开主界面；
+ * - **按住拖动**：移动超过 5px 才触发窗口拖动，所以轻点不会误拖。
  *
  * 为什么点击与拖动要自己算：Tauri 的 `startDragging` 一旦触发就把鼠标交给系统，
  * 之后再收不到 click。用位移阈值区分是最稳的做法。
@@ -35,6 +40,8 @@ export default function Ball() {
   const [dragging, setDragging] = useState(false);
   const down = useRef<{ x: number; y: number; moved: boolean } | null>(null);
   const clickTimer = useRef<number | null>(null);
+  const expandedRef = useRef(false);
+  const dblHandledAt = useRef(0);
 
   const clearPendingClick = useCallback(() => {
     if (clickTimer.current !== null) {
@@ -78,14 +85,31 @@ export default function Ball() {
     };
   }, [load]);
 
+  useEffect(() => {
+    expandedRef.current = expanded;
+  }, [expanded]);
+
   const toggle = useCallback(async (next: boolean) => {
-    // 先改窗口尺寸再换内容：否则卡片会先挤在胶囊窗口里闪一下。
-    try {
-      await api.setBallExpanded(next);
-    } catch {
-      /* 窗口操作失败不影响显示 */
+    expandedRef.current = next;
+    if (next) {
+      // 先渲染面板（固定宽高，位于收起窗口下方被裁剪），等画好再放大窗口；
+      // 反过来先放大窗口时面板还没渲染，会露出空白窗口闪一下。
+      setExpanded(true);
+      await nextPaint();
+      try {
+        await api.setBallExpanded(true);
+      } catch {
+        /* 窗口操作失败不影响显示 */
+      }
+    } else {
+      // 收起反过来：先缩窗口裁掉面板，再卸载内容，避免大窗口里空一块。
+      try {
+        await api.setBallExpanded(false);
+      } catch {
+        /* 窗口操作失败不影响显示 */
+      }
+      setExpanded(false);
     }
-    setExpanded(next);
   }, []);
 
   // Esc 收起，符合直觉
@@ -128,6 +152,8 @@ export default function Ball() {
   const selected = view?.settings.ball.selected ?? null;
   const account = selected ? view?.accounts.find((a) => a.id === selected) ?? null : null;
   const show = view?.settings.ball.show ?? "total_credits";
+  const singleAction: BallAction = view?.settings.ball.single_click ?? "toggle";
+  const doubleAction: BallAction = view?.settings.ball.double_click ?? "open";
   const total = view?.aggregate.total_balance ?? 0;
   const pending = view?.aggregate.pending_count ?? 0;
   const ready = view?.aggregate.account_count ?? 0;
@@ -159,13 +185,21 @@ export default function Ball() {
     }
   };
 
-  const openMain = async () => {
+  const openMain = useCallback(async () => {
     try {
       await api.showMain();
     } catch {
       /* 忽略 */
     }
-  };
+  }, []);
+
+  const performAction = useCallback(
+    (action: BallAction) => {
+      if (action === "toggle") void toggle(!expandedRef.current);
+      else if (action === "open") void openMain();
+    },
+    [toggle, openMain],
+  );
 
   const onPointerDown = (e: ReactPointerEvent) => {
     if (e.button !== 0) return;
@@ -185,16 +219,25 @@ export default function Ball() {
     const d = down.current;
     down.current = null;
     if (!d || d.moved) return;
-    // 上一次轻点的单击动作还没执行：这次是双击的第二下，取消单击并开主窗口。
+    // 上一次轻点的单击动作还没执行：这次是双击的第二下，取消单击并执行双击动作。
     if (clickTimer.current !== null) {
       clearPendingClick();
-      void openMain();
+      dblHandledAt.current = Date.now();
+      performAction(doubleAction);
       return;
     }
     clickTimer.current = window.setTimeout(() => {
       clickTimer.current = null;
-      void toggle(!expanded);
+      performAction(singleAction);
     }, CLICK_DELAY_MS);
+  };
+
+  // 慢速双击（两次点击间隔超过 CLICK_DELAY_MS）时第一次单击可能已经执行；
+  // 原生 dblclick 仍会到来，这里补执行双击动作。快速双击已在 pointerup 里处理，跳过避免重复触发。
+  const onDoubleClick = () => {
+    if (Date.now() - dblHandledAt.current < 500) return;
+    clearPendingClick();
+    performAction(doubleAction);
   };
 
   const pick = async (id: string | null) => {
@@ -208,17 +251,31 @@ export default function Ball() {
   };
 
   const ringCount = pending > 99 ? "99+" : String(pending);
+  const singleHint =
+    singleAction === "toggle"
+      ? "单击展开/收起账号"
+      : singleAction === "open"
+        ? "单击打开软件界面"
+        : null;
+  const doubleHint =
+    doubleAction === "toggle"
+      ? "双击展开/收起账号"
+      : doubleAction === "open"
+        ? "双击打开软件界面"
+        : null;
+  const gestureHint = [singleHint, doubleHint, "拖动移动"].filter(Boolean).join(" · ");
   const capsule = (
     <div
       className={`ball-capsule ${dragging ? "ball-dragging" : ""}`}
       role="button"
-      aria-label={`${caption} ${value}${show === "pending_count" ? "" : " 积分"}，今日 ${done}/${ready} 已签。单击展开或收起账号，拖动移动，双击打开主窗口`}
+      aria-label={`${caption} ${value}${show === "pending_count" ? "" : " 积分"}，今日 ${done}/${ready} 已签。${gestureHint}`}
       aria-expanded={expanded}
-      title="单击展开或收起全部账号 · 拖动移动 · 双击打开主窗口"
+      title={gestureHint}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={() => (down.current = null)}
+      onDoubleClick={onDoubleClick}
     >
       <span className="ball-icon" aria-hidden>
         <svg viewBox="0 0 48 48" width="46" height="46" fill="none">

@@ -1843,12 +1843,14 @@ pub async fn save_settings(
     state: State<'_, SharedState>,
     settings: Settings,
 ) -> Result<StateView, String> {
-    {
+    let prev_ball = {
         let mut engine = state.engine.lock().await;
+        let prev = engine.settings().ball.clone();
         engine
             .update_settings(settings.clone())
             .map_err(|e| e.user_message())?;
-    }
+        prev
+    };
 
     state
         .minimize_to_tray
@@ -1898,6 +1900,10 @@ pub async fn save_settings(
         let engine = state.engine.lock().await;
         (engine.settings().clone(), build_state(&engine))
     };
+    // 悬浮球是独立窗口：设置里改了球面内容或点击动作后立刻通知它重读，不用等轮询。
+    if prev_ball != saved.ball {
+        let _ = app.emit("ph://changed", ());
+    }
     if saved.mode == AppMode::Remote {
         return Ok(remote_state(state.inner(), saved, local).await);
     }
@@ -1955,7 +1961,7 @@ pub fn set_ball(app: AppHandle, enabled: bool) -> Result<(), String> {
 /// 悬浮胶囊收起 / 展开时的窗口尺寸（逻辑像素）。
 ///
 /// 收起 304×100：276×72 胶囊 + 四周 14px 投影留白；展开 360×512：
-/// 胶囊 72 + 间距 10 + 账户卡片 402 + 上下留白 28。
+/// 胶囊 72 + 间距 10 + 顶部留白 4 + 账户卡片 398 + 上下留白 28。
 const BALL_COLLAPSED_W: f64 = 304.0;
 const BALL_COLLAPSED_H: f64 = 100.0;
 const BALL_PANEL_W: f64 = 360.0;

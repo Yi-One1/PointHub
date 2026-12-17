@@ -824,6 +824,10 @@ pub fn bring_main_window(_app: &tauri::AppHandle) {
     // 移动端只有一个窗口，且总是前台。
 }
 
+/// 悬浮胶囊当前是否展开；桌面指针轮询线程据此决定窗口是否接收鼠标。
+#[cfg(desktop)]
+pub(crate) static BALL_EXPANDED: AtomicBool = AtomicBool::new(false);
+
 /// 打开（或聚焦）悬浮球窗口。移动端无此概念，调用即为空操作。
 #[cfg(desktop)]
 pub fn open_ball(app: &tauri::AppHandle) -> tauri::Result<()> {
@@ -835,8 +839,9 @@ pub fn open_ball(app: &tauri::AppHandle) -> tauri::Result<()> {
     }
     let w = WebviewWindowBuilder::new(app, "ball", WebviewUrl::App("index.html?ball=1".into()))
         .title("PointHub Ball")
-        // 能量胶囊收起尺寸：276×72 胶囊 + 14px 投影留白（与前端 / set_ball_expanded 对齐）。
-        .inner_size(304.0, 100.0)
+        // 窗口固定为展开尺寸 360×512：透明 WebView2 窗口只要 resize 就会整窗闪一下，
+        // 所以展开 / 收起绝不再改窗口尺寸；收起态靠点击穿透把胶囊之外的透明区域让出去。
+        .inner_size(commands::BALL_WINDOW_W, commands::BALL_WINDOW_H)
         .resizable(false)
         .decorations(false)
         .transparent(true)
@@ -845,7 +850,8 @@ pub fn open_ball(app: &tauri::AppHandle) -> tauri::Result<()> {
         .skip_taskbar(true)
         .focused(false)
         .build()?;
-    // 默认贴右上角；具体坐标由前端首次拖拽后写回设置。
+    // 默认贴右上角；窗口右边缘与屏幕保持 24px，胶囊在窗口右侧再留 14px 投影留白，
+    // 屏幕位置与旧版 304×100 收起窗口完全一致。
     //
     // 位置必须按**窗口实际尺寸**算，不能按常量算：WebView 实际尺寸
     // 可能和请求值有出入，按常量算会让胶囊贴出屏幕边缘（被裁掉一条）。
@@ -856,13 +862,95 @@ pub fn open_ball(app: &tauri::AppHandle) -> tauri::Result<()> {
         let win_w = w
             .outer_size()
             .map(|s| s.width as i32)
-            .unwrap_or((304.0 * scale) as i32);
+            .unwrap_or((commands::BALL_WINDOW_W * scale) as i32);
         let margin = (24.0 * scale) as i32;
         let x = origin.x + size.width as i32 - win_w - margin;
         let y = origin.y + (60.0 * scale) as i32;
         let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
     }
+    #[cfg(windows)]
+    {
+        BALL_EXPANDED.store(false, Ordering::Relaxed);
+        // 收起态先整窗忽略鼠标，指针进入胶囊区域后由轮询线程放开。
+        let _ = w.set_ignore_cursor_events(true);
+        if let Ok(hwnd) = w.hwnd() {
+            spawn_ball_pointer_watcher(app.clone(), hwnd.0 as isize);
+        }
+    }
     Ok(())
+}
+
+/// 轮询全局光标，只在指针位于胶囊（收起）或面板（展开）时让窗口接收鼠标。
+///
+/// 为什么不直接改窗口尺寸 / 设窗口区域 / 拦 WM_NCHITTEST：
+/// - 透明 WebView2 窗口 resize 会闪（这是展开闪烁的根因）；
+/// - WebView2 自绘子窗口，父窗口的 WM_NCHITTEST 收不到鼠标，SetWindowRgn 也可能破坏自绘；
+/// - Tauri 官方 `set_ignore_cursor_events` + 光标轮询是同类 Windows 桌面挂件验证过的做法。
+#[cfg(windows)]
+fn spawn_ball_pointer_watcher(app: tauri::AppHandle, hwnd: isize) {
+    use std::thread;
+    use std::time::Duration;
+    use windows_sys::Win32::Foundation::{POINT, RECT};
+    use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetClientRect, GetCursorPos, IsWindow,
+    };
+
+    thread::spawn(move || {
+        let mut ignoring = true;
+        loop {
+            if unsafe { IsWindow(hwnd) } == 0 {
+                return;
+            }
+            let expanded = BALL_EXPANDED.load(Ordering::Relaxed);
+            // 按住左键时不切穿透：拖动窗口（startDragging）期间 cursor 可能短暂移出胶囊，
+            // 若这时把窗口设成忽略鼠标，系统拖动会被打断。
+            let button_down = unsafe { GetAsyncKeyState(VK_LBUTTON as i32) } < 0;
+            let mut want_ignore = false;
+            if !expanded && !button_down {
+                let mut pt = POINT { x: 0, y: 0 };
+                let mut client = RECT {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                };
+                let ok = unsafe { GetCursorPos(&mut pt) } != 0
+                    && unsafe { ScreenToClient(hwnd, &mut pt) } != 0
+                    && unsafe { GetClientRect(hwnd, &mut client) } != 0;
+                if !ok {
+                    want_ignore = true;
+                } else {
+                    let cw = client.right - client.left;
+                    let ch = client.bottom - client.top;
+                    let scale = cw as f64 / commands::BALL_WINDOW_W;
+                    let hit_w = (commands::BALL_HIT_W * scale).round() as i32;
+                    let hit_h = (commands::BALL_HIT_H * scale).round() as i32;
+                    // 胶囊在固定窗口右上角：右侧 276+14×2=304、顶部 72+14×2=100 逻辑像素。
+                    let inside = cw > 0
+                        && ch > 0
+                        && pt.x >= cw - hit_w
+                        && pt.x < cw
+                        && pt.y >= 0
+                        && pt.y < hit_h;
+                    want_ignore = !inside;
+                }
+            }
+            if want_ignore != ignoring {
+                let Some(w) = app.get_webview_window("ball") else {
+                    return;
+                };
+                if w.set_ignore_cursor_events(want_ignore).is_ok() {
+                    ignoring = want_ignore;
+                    // Tao 切换该样式时会整体重写扩展样式，这里补一次跳过任务栏，
+                    // 防止指针进出胶囊后窗口又出现在任务栏。
+                    let _ = w.set_skip_taskbar(true);
+                }
+            }
+            thread::sleep(Duration::from_millis(16));
+        }
+    });
 }
 
 #[cfg(mobile)]
@@ -872,6 +960,7 @@ pub fn open_ball(_app: &tauri::AppHandle) -> tauri::Result<()> {
 
 #[cfg(desktop)]
 pub fn close_ball(app: &tauri::AppHandle) {
+    BALL_EXPANDED.store(false, Ordering::Relaxed);
     if let Some(w) = app.get_webview_window("ball") {
         let _ = w.close();
     }

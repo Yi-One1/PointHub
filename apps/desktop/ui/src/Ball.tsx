@@ -11,16 +11,9 @@ const RING_C = 2 * Math.PI * 21;
 
 /**
  * 轻点后等一小会儿再执行单击动作；等待期间第二次轻点视为双击。
- * 不等的话，双击的第一下会先把卡片展开并改窗口尺寸，第二下再开主窗口。
+ * 不等的话，双击的第一下会先把卡片展开，第二下再开主窗口。
  */
 const CLICK_DELAY_MS = 260;
-
-/** 等两帧，让面板先完成布局与绘制，再改窗口尺寸，避免展开时闪一帧空白。 */
-function nextPaint(): Promise<void> {
-  return new Promise((resolve) => {
-    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-  });
-}
 
 /**
  * 桌面悬浮胶囊（B 方案「能量胶囊」）。
@@ -37,8 +30,6 @@ function nextPaint(): Promise<void> {
 export default function Ball() {
   const [view, setView] = useState<StateView | null>(null);
   const [expanded, setExpanded] = useState(false);
-  // 窗口放大完成后再显示面板投影：提前渲染时投影会从 100px 高的收起窗口底边漏出一截。
-  const [windowExpanded, setWindowExpanded] = useState(false);
   const [dragging, setDragging] = useState(false);
   const down = useRef<{ x: number; y: number; moved: boolean } | null>(null);
   const clickTimer = useRef<number | null>(null);
@@ -93,26 +84,13 @@ export default function Ball() {
 
   const toggle = useCallback(async (next: boolean) => {
     expandedRef.current = next;
-    if (next) {
-      // 先渲染面板（固定宽高、无投影，位于收起窗口下方被完全裁剪），等画好再原子放大窗口；
-      // 反过来先放大窗口时面板还没渲染，会露出空白窗口闪一下。
-      setExpanded(true);
-      await nextPaint();
-      try {
-        await api.setBallExpanded(true);
-        setWindowExpanded(true);
-      } catch {
-        /* 窗口操作失败不影响显示 */
-      }
-    } else {
-      // 收起反过来：先缩窗口裁掉面板，再卸载内容，避免大窗口里空一块。
-      try {
-        await api.setBallExpanded(false);
-      } catch {
-        /* 窗口操作失败不影响显示 */
-      }
-      setExpanded(false);
-      setWindowExpanded(false);
+    // 窗口固定为 360×512，绝不改窗口尺寸：透明 WebView2 一 resize 就会整窗闪一下。
+    // 这里只切面板的挂载与收起，透明区域的点击穿透由 Rust 侧指针轮询负责。
+    setExpanded(next);
+    try {
+      await api.setBallExpanded(next);
+    } catch {
+      /* 状态记录失败不影响显示 */
     }
   }, []);
 
@@ -343,7 +321,7 @@ export default function Ball() {
   );
 
   return (
-    <div className={`ball-shell ${windowExpanded ? "is-expanded" : ""}`} data-ball-skin={skin}>
+    <div className="ball-shell" data-ball-skin={skin}>
       <div className="ball-stack">
         {capsule}
         {expanded && (

@@ -2,9 +2,9 @@
 
 > 给新对话看的当前快照：只写结论与可验证事实，过程细节见 `CHANGELOG.md` /
 > `docs/SPEC.md` / `DECISIONS.md`。
-> 最后更新：2026-12-17（本轮 9 项改动 + 三轮验收修复全部完成，待复验），当前版本 **v0.28.1**（已发布，本轮改动未发版）。
+> 最后更新：2026-12-17（本轮 9 项改动 + 四轮验收修复全部完成，待复验），当前版本 **v0.28.1**（已发布，本轮改动未发版）。
 > 测试基线：`cargo test --workspace` **300**（另 2 条 perf 探针 `#[ignore]`）/
-> `apps/desktop/src-tauri` **85** / `apps/desktop/ui` `npm test` **294**；
+> `apps/desktop/src-tauri` **85** / `apps/desktop/ui` `npm test` **295**；
 > `tsc --noEmit`、`npm run build` 通过；命名测试 `scripts/tests/artifact-names.ps1` 10 项。
 
 - 仓库：<https://github.com/Yi-One1/PointHub>
@@ -13,7 +13,19 @@
 ## 当前状态
 
 - **本轮改动（2026-12-17，未发版，分组推进）**：
-  - **三次验收修复（D69，2 项全部完成待复验）**：
+  - **四次验收修复（D70，1 项完成待复验）**：
+    - 悬浮胶囊展开闪烁根治：真正根因是**透明 WebView2 窗口只要 resize 就会整窗闪一下**，
+      前两轮都在调“怎么缩、何时缩”，没有消除 resize 本身。现改为窗口始终固定
+      **360×512**、展开/收起绝不 resize：`open_ball` 直接按展开尺寸建窗；
+      `set_ball_expanded` 不再改宽高，只在贴边时用 `SetWindowPos(..., SWP_NOSIZE)`
+      把位置夹回显示器内（默认右上角不动）；前端只切面板挂载，删掉 `windowExpanded`、
+      `nextPaint` 与延时投影，面板投影直接画在面板上。
+    - 收起态透明区点击穿透：Rust 轻量轮询线程（16ms）用 `GetCursorPos` + `ScreenToClient`
+      判断光标是否在右上角 304×100 胶囊区域，在胶囊内 `set_ignore_cursor_events(false)`，
+      否则 `true` 穿透给桌面；按住左键不切穿透，避免拖动被打断；展开态整窗接收鼠标。
+    - 测试：`clamp_ball_window` 位置夹紧单测 1 条 + 固定窗口/无 resize/点击穿透契约测试
+      4 条；workspace 300（另 2 ignored）/ 桌面端 85 / 前端 295 / 命名 10。
+  - **三次验收修复（D69，2 项已完成；其中闪烁方案已被 D70 取代）**：
     - 组 1 完成：悬浮胶囊展开闪烁——后端改用单次 Windows 原生 `SetWindowPos` 同时
       移动和缩放窗口，消除 Tauri `set_position` / `set_size` 两次异步调用造成的中间
       跳动帧；面板外投影等窗口放大完成后再开启，避免提前渲染时从 100px 高的收起窗口

@@ -35,47 +35,44 @@ test("悬浮球改成横向能量胶囊，不再是 96px 圆球", () => {
   assert.match(CSS, /html\[data-theme="dark"\]\s+\.ball-capsule\s*\{/, "深色主题要有独立胶囊配色");
 });
 
-test("展开面板与胶囊纵向排列，固定内容尺寸避免扩窗时重排闪烁", () => {
+test("展开面板与胶囊纵向排列，固定内容尺寸避免重排闪烁", () => {
   assert.match(BALL, /className="ball-stack"/);
   assert.match(BALL, /className="ball-panel"/);
   assert.match(CSS, /\.ball-stack\s*\{[\s\S]*?min-width:\s*0;[\s\S]*?flex-direction:\s*column;[\s\S]*?align-items:\s*flex-end;/);
   assert.match(
     CSS,
     /\.ball-panel\s*\{[\s\S]*?width:\s*332px;[\s\S]*?height:\s*398px;[\s\S]*?margin-top:\s*4px;[\s\S]*?flex:\s*none;[\s\S]*?border-radius:\s*24px;/,
-    "面板应固定为展开后的尺寸，收起时位于裁剪区下方（y=100），不会露出来",
+    "面板应固定为 332×398，放在固定 360×512 窗口里",
   );
   // 面板 72 + 10 + 4 + 398 + 28 留白 = 512，和窗口高度一致。
   assert.equal(14 * 2 + 72 + 10 + 4 + 398, 512);
 });
 
-test("展开先渲染面板再放大窗口，收起先缩窗口再卸载面板", () => {
-  const expand = BALL.indexOf("if (next) {");
-  const collapse = BALL.indexOf("} else {", expand);
-  assert.ok(expand >= 0 && collapse > expand, "toggle 应有展开与收起两条分支");
+test("展开/收起只切换面板挂载，绝不再改窗口尺寸", () => {
+  assert.ok(!BALL.includes("nextPaint"), "不应再等帧后改窗口尺寸");
+  assert.ok(!BALL.includes("windowExpanded"), "不应再有等窗口放大后才显示面板的中间状态");
+  const start = BALL.indexOf("const toggle = useCallback");
+  const end = BALL.indexOf("}, []);", start);
+  assert.ok(start >= 0 && end > start, "缺少 toggle");
+  const body = BALL.slice(start, end);
+  const code = body.replace(/\/\/.*$/gm, "");
   assert.match(
-    BALL.slice(expand, collapse),
-    /setExpanded\(true\);\s*await nextPaint\(\);\s*try\s*\{\s*await api\.setBallExpanded\(true\)/,
-    "展开时先渲染面板并等一帧，再改窗口尺寸",
+    code,
+    /expandedRef\.current = next;\s*setExpanded\(next\);\s*try\s*\{\s*await api\.setBallExpanded\(next\)/,
+    "toggle 直接切面板挂载并通知后端记录展开状态",
   );
-  assert.match(
-    BALL.slice(collapse),
-    /await api\.setBallExpanded\(false\)[\s\S]*?setExpanded\(false\)/,
-    "收起时先缩窗口，再卸载面板",
-  );
+  assert.ok(!/resize|setSize|set_size/i.test(code), "展开/收起不能触发窗口 resize");
 });
 
-test("面板外投影等窗口放大后再开启，避免从收起窗口底边漏出", () => {
+test("面板外投影直接画在面板上，无需等待窗口放大", () => {
   const panelRule = CSS.match(/\.ball-panel\s*\{([\s\S]*?)\}/)?.[1] ?? "";
-  assert.ok(panelRule, "缺少 .ball-panel 基础样式");
-  assert.ok(!panelRule.includes("box-shadow"), "基础面板样式里不能带外投影");
-  assert.match(CSS, /\.ball-shell\.is-expanded \.ball-panel\s*\{[\s\S]*?box-shadow:/);
-  assert.match(CSS, /html\[data-theme="dark"\] \.ball-shell\.is-expanded \.ball-panel/);
-  assert.match(BALL, /const \[windowExpanded, setWindowExpanded\] = useState\(false\)/);
-  assert.match(BALL, /await api\.setBallExpanded\(true\);\s*setWindowExpanded\(true\)/);
-  assert.match(BALL, /windowExpanded \? "is-expanded" : ""/);
+  assert.ok(panelRule.includes("box-shadow"), "面板投影直接写在 .ball-panel 基础样式里");
+  assert.ok(!CSS.includes(".ball-shell.is-expanded"), "不再有展开后才加投影的中间态");
+  assert.match(CSS, /html\[data-theme="dark"\] \.ball-panel\s*\{[\s\S]*?box-shadow:/);
+  assert.ok(!BALL.includes("windowExpanded"));
 });
 
-test("悬浮窗展开用单次原生 SetWindowPos 完成移动与缩放", () => {
+test("展开只允许贴边挪位置，原生调用带 SWP_NOSIZE 绝不缩放窗口", () => {
   const start = COMMANDS.indexOf("pub fn set_ball_expanded(");
   const end = COMMANDS.indexOf("/// 悬浮球绑定哪个账号", start);
   assert.ok(start >= 0 && end > start, "缺少 set_ball_expanded");
@@ -85,20 +82,32 @@ test("悬浮窗展开用单次原生 SetWindowPos 完成移动与缩放", () => 
   const fallback = body.indexOf("#[cfg(not(windows))]", winStart);
   const native = body.slice(winStart, fallback > winStart ? fallback : undefined);
   assert.match(native, /SetWindowPos\(/);
-  assert.ok(!/\.set_position\(/.test(native), "不能先异步移动窗口");
-  assert.ok(!/\.set_size\(/.test(native), "不能后异步缩放窗口");
-  assert.match(native, /SWP_NOZORDER \| SWP_NOACTIVATE/);
+  assert.match(native, /SWP_NOSIZE \| SWP_NOZORDER \| SWP_NOACTIVATE/);
+  assert.ok(!/new_w|new_h/.test(native), "原生调用不能传新的宽高");
+  assert.ok(!/\.set_position\(/.test(native), "不能调用 Tauri 的异步移动接口");
+  assert.ok(!/\.set_size\(/.test(native), "不能调用 Tauri 的异步缩放接口");
+  assert.ok(!COMMANDS.includes("BALL_COLLAPSED"), "旧的收起/展开尺寸切换常量应移除");
 });
 
-test("窗口尺寸：收起 304×100 / 展开 360×512，与胶囊 276×72 + 14px 留白一致", () => {
-  assert.match(COMMANDS, /const BALL_COLLAPSED_W: f64 = 304\.0;/);
-  assert.match(COMMANDS, /const BALL_COLLAPSED_H: f64 = 100\.0;/);
-  assert.match(COMMANDS, /const BALL_PANEL_W: f64 = 360\.0;/);
-  assert.match(COMMANDS, /const BALL_PANEL_H: f64 = 512\.0;/);
-  assert.match(COMMANDS, /\(BALL_COLLAPSED_W, BALL_COLLAPSED_H\)/);
-  assert.doesNotMatch(COMMANDS, /BALL_SIZE/, "旧的正方形常量应已移除");
-  assert.match(LIB, /\.inner_size\(304\.0,\s*100\.0\)/, "open_ball 初始窗口应与收起尺寸一致");
+test("窗口固定 360×512（始终按展开尺寸建窗），胶囊命中区仍为 304×100", () => {
+  assert.match(COMMANDS, /pub\(crate\) const BALL_WINDOW_W: f64 = 360\.0;/);
+  assert.match(COMMANDS, /pub\(crate\) const BALL_WINDOW_H: f64 = 512\.0;/);
+  assert.match(COMMANDS, /pub\(crate\) const BALL_HIT_W: f64 = 304\.0;/);
+  assert.match(COMMANDS, /pub\(crate\) const BALL_HIT_H: f64 = 100\.0;/);
+  assert.match(LIB, /\.inner_size\(commands::BALL_WINDOW_W,\s*commands::BALL_WINDOW_H\)/);
+  assert.ok(!LIB.includes(".inner_size(304.0, 100.0)"), "窗口不能再按收起尺寸创建");
   assert.match(CSS, /\.ball-shell\s*\{[\s\S]*?padding:\s*14px;/);
+});
+
+test("收起态透明区域点击穿透：Rust 轮询光标并在胶囊区域放开", () => {
+  assert.match(LIB, /set_ignore_cursor_events\(true\)/);
+  assert.match(LIB, /fn spawn_ball_pointer_watcher/);
+  assert.match(LIB, /GetCursorPos/);
+  assert.match(LIB, /ScreenToClient/);
+  assert.match(LIB, /GetAsyncKeyState/);
+  assert.match(LIB, /set_ignore_cursor_events\(want_ignore\)/);
+  assert.match(LIB, /BALL_EXPANDED\.load/);
+  assert.match(COMMANDS, /crate::BALL_EXPANDED\.store\(expanded/);
 });
 
 test("胶囊显示完整积分数字，不缩写成分 / 万", () => {
@@ -128,7 +137,7 @@ test("胶囊交互保留：单击展开/收起、拖动阈值、双击动作、E
   assert.match(BALL, /Date\.now\(\) - dblHandledAt\.current < 500/, "慢速双击由原生 dblclick 补执行，快速双击不重复触发");
   assert.match(BALL, /onDoubleClick=\{onDoubleClick\}/);
   assert.match(BALL, /e\.key === "Escape"/);
-  assert.match(BALL, /await api\.setBallExpanded\(true\)/);
+  assert.match(BALL, /await api\.setBallExpanded\(next\)/);
   assert.match(BALL, /api\.currentState\(\)/);
 });
 

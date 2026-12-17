@@ -145,6 +145,13 @@ test("检查到新版本时标题栏显示提示胶囊与更新按钮", () => {
   assert.match(CSS, /\.tb-update\s*\{[^}]*flex:\s*none;/);
   assert.match(CSS, /\.tb-update-pill,\s*\.tb-update-btn\s*\{[^}]*border-radius:\s*999px;/);
   assert.match(CSS, /\.tb-update-btn\s*\{[^}]*background:\s*var\(--accent\);/);
+  // 更新入口放在标题栏左侧，紧接软件名与版本号右侧；剩余空白仍可拖动窗口。
+  const title = TITLEBAR.indexOf('<span className="tb-title">');
+  const update = TITLEBAR.indexOf("{updateVersion && (");
+  const filler = TITLEBAR.indexOf('className="tb-drag tb-drag-fill"');
+  assert.ok(update > title, "更新胶囊应位于左侧现有内容右侧");
+  assert.ok(filler > update, "空白拖拽区应在更新入口右侧");
+  assert.match(rule(".tb-drag-fill"), /flex:\s*1 1 0;/);
   // 旧的总览「有新版本」按钮已移到标题栏，不再重复出现。
   assert.ok(!APP.includes("update-hint"), "总览不应保留旧的新版本提示按钮");
   assert.ok(!CSS.includes(".btn.update-hint"), "旧顶部按钮样式应删除");

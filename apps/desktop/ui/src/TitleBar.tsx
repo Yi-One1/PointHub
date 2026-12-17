@@ -115,6 +115,11 @@ export function TitleBar({
           </button>
         </div>
       )}
+      <div
+        className="tb-drag tb-drag-fill"
+        data-tauri-drag-region
+        aria-hidden="true"
+      />
       {tauri && (
         <div className="tb-controls">
           <button

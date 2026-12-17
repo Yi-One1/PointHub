@@ -108,14 +108,20 @@ button:disabled {
   user-select: none;
 }
 
-/* 空白区域也要能拖动和双击最大化，文字不能吃掉鼠标事件。 */
+/* 左侧品牌区：只包住图标与名称，宽度随内容；更新入口紧跟在它右侧。 */
 .tb-drag {
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 0 14px;
+  padding: 0 10px 0 14px;
+}
+
+/* 更新入口与窗口按钮之间的空白拖拽区，占满剩余宽度。 */
+.tb-drag-fill {
+  flex: 1 1 0;
+  padding: 0;
 }
 
 /* 标题栏左上角的完整品牌图标：浅色圆角底板加深绿线条，小尺寸下更清楚。 */
@@ -145,7 +151,7 @@ button:disabled {
   color: var(--faint);
 }
 
-/* 标题栏更新入口：胶囊看更新内容，按钮直接下载安装 */
+/* 标题栏更新入口：紧接左侧品牌区右侧；胶囊看更新内容，按钮直接下载安装 */
 .tb-update {
   flex: none;
   display: flex;

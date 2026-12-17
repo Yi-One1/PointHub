@@ -17,6 +17,7 @@ import {
   SETTINGS_SECTIONS,
   type SettingsSectionId,
 } from "./settings";
+import { Markdown } from "./Markdown";
 import { Modal, Switch } from "./ui";
 import { VendorIcon } from "./VendorIcon";
 import type {
@@ -39,43 +40,9 @@ const SECTION_ICONS: Record<SettingsSectionId, () => ReactElement> = {
   about: IconAbout,
 };
 
-/** Release 说明的轻量排版：只处理标题、列表、引用，并去掉行内 Markdown 记号。 */
+/** Release 说明按 Markdown 预览样式渲染（解析与排版见 markdownParse.ts / Markdown.tsx）。 */
 function ReleaseNotes({ notes }: { notes: string }) {
-  const clean = (s: string) => s.replace(/\*\*/g, "").replace(/`/g, "");
-  return (
-    <>
-      {notes.split("\n").map((raw, i) => {
-        const line = raw.trim();
-        if (line === "") return <div className="un-gap" key={i} />;
-        if (line.startsWith("## ")) {
-          return (
-            <div className="un-h" key={i}>
-              {clean(line.slice(3))}
-            </div>
-          );
-        }
-        if (line.startsWith("- ")) {
-          return (
-            <div className="un-li" key={i}>
-              • {clean(line.slice(2))}
-            </div>
-          );
-        }
-        if (line.startsWith("> ")) {
-          return (
-            <div className="un-note" key={i}>
-              {clean(line.slice(2))}
-            </div>
-          );
-        }
-        return (
-          <div className="un-p" key={i}>
-            {clean(line)}
-          </div>
-        );
-      })}
-    </>
-  );
+  return <Markdown source={notes} />;
 }
 
 /** 深比较：判断当前分区是否已经和默认值一致。 */

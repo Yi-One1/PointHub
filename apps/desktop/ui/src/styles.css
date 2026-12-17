@@ -1532,27 +1532,102 @@ textarea {
   color: var(--muted);
 }
 
-.un-h {
-  margin: 8px 0 2px;
+.update-notes .md-h {
+  margin: 10px 0 4px;
   font-size: 12px;
   font-weight: 600;
   color: var(--text);
+  line-height: 1.45;
 }
 
-.un-h:first-child {
+.update-notes .md-h:first-child {
   margin-top: 0;
 }
 
-.un-li {
-  padding-left: 2px;
+.update-notes .md-h1 {
+  font-size: 13.5px;
 }
 
-.un-note {
+.update-notes .md-h2 {
+  font-size: 12.5px;
+}
+
+.update-notes .md-p {
+  margin: 4px 0;
+}
+
+.update-notes .md-list {
+  margin: 4px 0;
+  padding-left: 17px;
+  list-style: disc;
+}
+
+.update-notes ol.md-list {
+  list-style: decimal;
+}
+
+.update-notes .md-li {
+  margin: 2px 0;
+  padding-left: 1px;
+}
+
+.update-notes .md-li::marker {
   color: var(--faint);
 }
 
-.un-gap {
-  height: 6px;
+.update-notes .md-quote {
+  margin: 6px 0;
+  padding: 4px 8px;
+  border-left: 2px solid var(--line);
+  border-radius: 0 6px 6px 0;
+  background: var(--line-soft);
+  color: var(--muted);
+}
+
+.update-notes .md-quote .md-p {
+  margin: 2px 0;
+}
+
+.update-notes .md-code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--line-soft);
+  color: var(--text);
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: 10.5px;
+}
+
+.update-notes .md-pre {
+  margin: 6px 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--line-soft);
+  overflow-x: auto;
+}
+
+.update-notes .md-pre code {
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+.update-notes .md-hr {
+  margin: 8px 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+
+.update-notes .md-link {
+  color: var(--accent);
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+  cursor: help;
+}
+
+.update-notes .md-p:last-child,
+.update-notes .md-list:last-child {
+  margin-bottom: 0;
 }
 
 /* 更新下载进度：进度条 + 百分比，避免「点了没反应」 */

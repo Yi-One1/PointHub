@@ -548,9 +548,9 @@ const TRAE_USAGE_PATH: &str = "/trae/api/v1/pay/query_user_usage_group_by_sessio
 /// Trae 专用：必须同时看到会话与登录后才下发的 `uid_tt`。
 ///
 /// 只看 `sessionid` 会把登录页刚打开时的匿名会话一起保存进账号。
-/// 只取会真正发给 `www.trae.cn` 的 Cookie：`api.trae.cn` 等其他子域自己
-/// 的 Cookie 不该混进来；同名 Cookie 按「主机专属 > 父域」和更长 Path
-/// 去重，避免过期旧值和刚登录的新值一起塞进请求头。
+/// 网页明细请求发到 `api.trae.cn`，所以只取浏览器实际会发给它（主机 `api.trae.cn`
+/// 或父域 `.trae.cn`）的 Cookie；`www.trae.cn` 的主机专属 Cookie 不会随请求发送，
+/// 同名 Cookie 按「主机专属 > 父域」和更长 Path 去重，避免过期旧值和刚登录的新值混用。
 #[cfg(desktop)]
 pub(crate) fn trae_cookie_header(cookies: &[tauri::webview::Cookie<'static>]) -> Option<String> {
     let now = chrono::Local::now().timestamp();
@@ -565,7 +565,7 @@ pub(crate) fn trae_cookie_header(cookies: &[tauri::webview::Cookie<'static>]) ->
         }
         let rank = match c.domain() {
             Some(raw) => match raw.trim_start_matches('.').to_ascii_lowercase().as_str() {
-                "www.trae.cn" => 2,
+                "api.trae.cn" => 2,
                 "trae.cn" => 1,
                 _ => continue,
             },
@@ -666,14 +666,14 @@ mod tests {
     }
 
     #[test]
-    fn trae_header_ignores_other_subdomains_and_prefers_www() {
+    fn trae_header_ignores_other_subdomains_and_prefers_api_host() {
         let cookies = vec![
-            // 旧会话在父域，新会话在 www 主机；同名时应该取更具体的 www。
+            // 旧会话在父域，新会话在 api 主机；同名时应该取更具体的 api。
             cookie("sessionid", "old", ".trae.cn"),
-            cookie("sessionid", "fresh", "www.trae.cn"),
+            cookie("sessionid", "fresh", "api.trae.cn"),
             cookie("uid_tt", "u1", ".trae.cn"),
-            // 其他子域自己的 Cookie 不属于 www.trae.cn 的请求。
-            cookie("sessionid", "other", "api.trae.cn"),
+            // 其他子域（含登录页 www）的主机专属 Cookie 不会发给 api.trae.cn。
+            cookie("sessionid", "other", "www.trae.cn"),
             cookie("sid_tt", "other", "passport.trae.cn"),
         ];
         let header = trae_cookie_header(&cookies).expect("应有可用会话");
@@ -681,6 +681,15 @@ mod tests {
         assert!(!header.contains("sessionid=old"), "{header}");
         assert!(!header.contains("other"), "{header}");
         assert_eq!(header.matches("sessionid=").count(), 1, "{header}");
+    }
+
+    #[test]
+    fn trae_header_ignores_www_host_only_cookies() {
+        let cookies = vec![
+            cookie("sessionid", "only-www", "www.trae.cn"),
+            cookie("uid_tt", "u1", ".trae.cn"),
+        ];
+        assert!(trae_cookie_header(&cookies).is_none());
     }
 
     #[test]

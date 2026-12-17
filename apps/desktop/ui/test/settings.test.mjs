@@ -345,8 +345,10 @@ test("积分余额与积分明细自动刷新拆成两项、后台运行且各�
   const balanceRow = SCREEN.slice(balanceStart, usageStart);
   const usageRow = SCREEN.slice(usageStart, SCREEN.indexOf("系统通知", usageStart));
 
-  // 余额：开关 + 30 秒 / 1 分钟 / 5 分钟 / 10 分钟，只在开启时显示档位。
-  assert.match(balanceRow, /\{draft\.auto_balance_refresh_enabled && \(/);
+  // 余额：开关 + 30 秒 / 1 分钟 / 5 分钟 / 10 分钟，关闭时档位仍显示但禁用。
+  assert.ok(!balanceRow.includes("draft.auto_balance_refresh_enabled && ("), "档位不能隐藏");
+  assert.match(balanceRow, /disabled=\{!draft\.auto_balance_refresh_enabled\}/);
+  assert.match(balanceRow, /is-disabled/);
   assert.ok(balanceRow.includes('{ v: 30, label: "30 秒" }'));
   assert.ok(balanceRow.includes('{ v: 60, label: "1 分钟" }'));
   assert.ok(balanceRow.includes('{ v: 300, label: "5 分钟" }'));
@@ -354,8 +356,10 @@ test("积分余额与积分明细自动刷新拆成两项、后台运行且各�
   assert.match(balanceRow, /draft\.auto_balance_refresh_secs === o\.v/);
   assert.match(balanceRow, /checked=\{draft\.auto_balance_refresh_enabled\}/);
 
-  // 明细：开关 + 10 分钟 / 30 分钟 / 1 小时 / 2 小时，只在开启时显示档位。
-  assert.match(usageRow, /\{draft\.auto_usage_refresh_enabled && \(/);
+  // 明细：开关 + 10 分钟 / 30 分钟 / 1 小时 / 2 小时，关闭时档位仍显示但禁用。
+  assert.ok(!usageRow.includes("draft.auto_usage_refresh_enabled && ("), "档位不能隐藏");
+  assert.match(usageRow, /disabled=\{!draft\.auto_usage_refresh_enabled\}/);
+  assert.match(usageRow, /is-disabled/);
   assert.ok(usageRow.includes('{ v: 600, label: "10 分钟" }'));
   assert.ok(usageRow.includes('{ v: 1800, label: "30 分钟" }'));
   assert.ok(usageRow.includes('{ v: 3600, label: "1 小时" }'));
@@ -504,10 +508,12 @@ test("关闭到托盘销毁 WebView2，重新打开时重建主窗口并恢复�
   assert.ok(!closeBlock.includes("window.hide()"), "不能只 hide 留着 WebView 占内存");
 
   assert.ok(LIB.includes("fn build_main_window"), "要能按需重建主窗口");
-  assert.ok(
-    LIB.includes('WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))'),
-    "重建的必须是 main 窗口",
-  );
+  assert.ok(LIB.includes('WebviewWindowBuilder::new(app, "main", url)'), "重建的必须是 main 窗口");
+  assert.ok(LIB.includes("WebviewUrl::App(main_view_path(&view).into())"), "重建窗口要把上次页面带进 URL");
+  assert.ok(LIB.includes("fn main_view_path"), "要生成带页面参数的入口 URL");
+  assert.ok(APP.includes("readLaunchView"), "前端要从 URL 同步取回上次页面，避免先闪总览");
+  assert.ok(APP.includes('new URLSearchParams(window.location.search)'));
+  assert.ok(APP.includes("launchView?.tab ?? \"overview\""), "首帧直接初始化到上次页面");
   assert.ok(LIB.includes("match build_main_window(app)"), "主窗口不存在时要重建");
   // 销毁最后一个窗口会触发 Tauri 的退出请求，必须用标记拦下，保留托盘与后台任务。
   assert.ok(LIB.includes("tray_destroying_main"), "要有区分「隐藏到托盘」与「退出程序」的标记");

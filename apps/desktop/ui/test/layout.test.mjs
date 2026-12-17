@@ -98,22 +98,18 @@ test("自绘标题栏：主窗口去掉系统边框，按钮齐全", () => {
   assert.ok(TITLEBAR.includes('d="M1.8 3.4h4.4v4.4H1.8z"'), "还原图标缺少前框");
 });
 
-test("标题栏软件名左侧有品牌图标，亮/暗两版按主题互斥", () => {
+test("标题栏软件名左侧有完整的品牌图标，小尺寸下清晰可辨", () => {
   assert.ok(
-    TITLEBAR.includes('import { BRAND_MARK, BRAND_MARK_DARK } from "./assets"'),
-    "标题栏应复用现有品牌图标资源",
+    TITLEBAR.includes('import { BRAND_ICON } from "./assets"'),
+    "标题栏应复用完整彩色品牌图标",
   );
-  const light = TITLEBAR.indexOf('className="tb-logo tb-logo-light"');
-  const dark = TITLEBAR.indexOf('className="tb-logo tb-logo-dark"');
+  const logo = TITLEBAR.indexOf('<img className="tb-logo" src={BRAND_ICON}');
   const title = TITLEBAR.indexOf('<span className="tb-title">');
-  assert.ok(light >= 0 && dark > light, "缺少亮/暗标题栏图标");
-  assert.ok(title > dark, "图标必须在软件名左侧");
-  assert.ok(TITLEBAR.includes("src={BRAND_MARK}") && TITLEBAR.includes("src={BRAND_MARK_DARK}"));
-  // 图标要按主题互斥：不能亮色下两个都显示。
-  assert.match(CSS, /\.tb-logo\s*\{[^}]*width:\s*16px;[^}]*height:\s*16px;/);
-  assert.match(CSS, /\.tb-logo-dark\s*\{\s*display:\s*none;/);
-  assert.match(CSS, /html\[data-theme="dark"\]\s*\.tb-logo-light\s*\{\s*display:\s*none;/);
-  assert.match(CSS, /html\[data-theme="dark"\]\s*\.tb-logo-dark\s*\{\s*display:\s*block;/);
+  assert.ok(logo >= 0, "缺少标题栏品牌图标");
+  assert.ok(title > logo, "图标必须在软件名左侧");
+  assert.ok(!TITLEBAR.includes("BRAND_MARK"), "不应再用线条偏细的透明标记");
+  assert.match(CSS, /\.tb-logo\s*\{[^}]*width:\s*20px;[^}]*height:\s*20px;/);
+  assert.ok(!CSS.includes(".tb-logo-dark"), "单图标不再需要亮暗两套切换");
   assert.match(rule(".tb-drag"), /gap:\s*7px;/);
 });
 

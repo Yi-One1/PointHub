@@ -776,26 +776,27 @@ export default function SettingsScreen({
                       <div className="hint">后台运行，主界面隐藏或最小化时也不停</div>
                     </div>
                     <div className="row-controls">
-                      {draft.auto_balance_refresh_enabled && (
-                        <div className="seg">
-                          {[
-                            { v: 30, label: "30 秒" },
-                            { v: 60, label: "1 分钟" },
-                            { v: 300, label: "5 分钟" },
-                            { v: 600, label: "10 分钟" },
-                          ].map((o) => (
-                            <button
-                              key={o.v}
-                              className={`seg-item ${draft.auto_balance_refresh_secs === o.v ? "active" : ""}`}
-                              onClick={() =>
-                                change({ ...draft, auto_balance_refresh_secs: o.v })
-                              }
-                            >
-                              {o.label}
-                            </button>
-                          ))}
-                        </div>
-                      )}
+                      <div
+                        className={`seg ${draft.auto_balance_refresh_enabled ? "" : "is-disabled"}`}
+                      >
+                        {[
+                          { v: 30, label: "30 秒" },
+                          { v: 60, label: "1 分钟" },
+                          { v: 300, label: "5 分钟" },
+                          { v: 600, label: "10 分钟" },
+                        ].map((o) => (
+                          <button
+                            key={o.v}
+                            className={`seg-item ${draft.auto_balance_refresh_secs === o.v ? "active" : ""}`}
+                            disabled={!draft.auto_balance_refresh_enabled}
+                            onClick={() =>
+                              change({ ...draft, auto_balance_refresh_secs: o.v })
+                            }
+                          >
+                            {o.label}
+                          </button>
+                        ))}
+                      </div>
                       <Switch
                         checked={draft.auto_balance_refresh_enabled}
                         onChange={(v) =>
@@ -812,26 +813,27 @@ export default function SettingsScreen({
                       <div className="hint">后台运行，主界面隐藏或最小化时也不停</div>
                     </div>
                     <div className="row-controls">
-                      {draft.auto_usage_refresh_enabled && (
-                        <div className="seg">
-                          {[
-                            { v: 600, label: "10 分钟" },
-                            { v: 1800, label: "30 分钟" },
-                            { v: 3600, label: "1 小时" },
-                            { v: 7200, label: "2 小时" },
-                          ].map((o) => (
-                            <button
-                              key={o.v}
-                              className={`seg-item ${draft.auto_usage_refresh_secs === o.v ? "active" : ""}`}
-                              onClick={() =>
-                                change({ ...draft, auto_usage_refresh_secs: o.v })
-                              }
-                            >
-                              {o.label}
-                            </button>
-                          ))}
-                        </div>
-                      )}
+                      <div
+                        className={`seg ${draft.auto_usage_refresh_enabled ? "" : "is-disabled"}`}
+                      >
+                        {[
+                          { v: 600, label: "10 分钟" },
+                          { v: 1800, label: "30 分钟" },
+                          { v: 3600, label: "1 小时" },
+                          { v: 7200, label: "2 小时" },
+                        ].map((o) => (
+                          <button
+                            key={o.v}
+                            className={`seg-item ${draft.auto_usage_refresh_secs === o.v ? "active" : ""}`}
+                            disabled={!draft.auto_usage_refresh_enabled}
+                            onClick={() =>
+                              change({ ...draft, auto_usage_refresh_secs: o.v })
+                            }
+                          >
+                            {o.label}
+                          </button>
+                        ))}
+                      </div>
                       <Switch
                         checked={draft.auto_usage_refresh_enabled}
                         onChange={(v) =>

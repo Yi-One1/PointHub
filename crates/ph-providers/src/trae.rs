@@ -28,6 +28,8 @@ const CLAIM_PATH: &str = "/trae/api/v2/ug/checkin_credits/claim";
 const BALANCE_PATH: &str = "/trae/api/v2/pay/ide_user_ent_usage";
 const EXCHANGE_PATH: &str = "/trae/api/v3/oauth/ExchangeToken";
 /// 网页端「积分明细」接口：必须用网页登录态（sessionid）调用，IDE 令牌不行。
+/// 接口请求要发到 API 域名（`TRAE_BASE`）；`www.trae.cn` 只用于 Origin / Referer，
+/// 它的同路径是另一套网关路由，会返回纯文本 403「路由已封禁」。
 const WEB_BASE: &str = "https://www.trae.cn";
 const USAGE_PATH: &str = "/trae/api/v1/pay/query_user_usage_group_by_session";
 /// 实测：`page_size` 超过 50 会直接返回 9004「订单参数不正确」。
@@ -397,7 +399,7 @@ impl TraeCnProvider {
                 Error::Auth("Trae 官方明细需要网页登录态，请重新登录该账号".into())
             })?;
         let client = http::build_client(Some(WEB_UA))?;
-        let url = format!("{WEB_BASE}{path}");
+        let url = web_api_url(path);
         let resp = client
             .post(&url)
             .header("Accept", "application/json, text/plain, */*")
@@ -897,6 +899,11 @@ fn parse_web_user(html: &str) -> Option<WebUser> {
     Some(WebUser { name, email, uid })
 }
 
+/// 网页端接口在 API 域名下（`api.trae.cn`），不能拼到 `www.trae.cn`。
+fn web_api_url(path: &str) -> String {
+    format!("{TRAE_BASE}{path}")
+}
+
 /// 构造网页明细请求体。实测只接受秒级时间戳，且不能带 `usage_type`。
 fn usage_body(from: chrono::NaiveDate, to: chrono::NaiveDate, page: u32, page_size: u32) -> Value {
     json!({
@@ -1067,16 +1074,15 @@ fn parse_usage_row(row: &Value, index: usize) -> UsageItem {
 
 /// 网页明细接口的状态码分类。
 ///
-/// Trae 网关的 403 有两种：登录态被拒（JSON 响应），以及请求过频后
-/// CDN 直接返回纯文本「路由已封禁」（body 解析失败时为 Null）。后者是
-/// 临时限流，不能报成「登录态失效」，否则用户重新登录也救不回来。
+/// Trae 网关的 403 有两种：登录态被拒（JSON 响应），以及 CDN 直接返回纯文本
+/// （body 解析失败时为 Null）。后者不能报成「登录态失效」，否则用户重新登录也救不回来。
 fn web_usage_status_error(status: u16, body: &Value) -> Option<Error> {
     const EXPIRED: &str = "Trae 网页登录态已失效，请重新登录该账号";
     match status {
         200..=299 => None,
         401 => Some(Error::Auth(EXPIRED.into())),
         403 if body.is_null() => Some(Error::Upstream(
-            "Trae 明细接口暂时被网关拦截（403），通常由请求过于频繁触发，稍后会自动重试；若持续出现，请重新登录该账号"
+            "Trae 明细接口被网关拒绝（403），请稍后重试；若持续出现，请重新登录该账号"
                 .into(),
         )),
         403 => Some(Error::Auth(EXPIRED.into())),
@@ -1828,6 +1834,16 @@ mod tests {
         assert!(matches!(err, Error::Upstream(_)));
         let err = parse_usage_page(&json!({"code": 0, "data": {}}), 1, 10).unwrap_err();
         assert!(matches!(err, Error::Upstream(_)));
+    }
+
+    #[test]
+    fn web_usage_requests_api_host() {
+        assert_eq!(
+            web_api_url(USAGE_PATH),
+            "https://api.trae.cn/trae/api/v1/pay/query_user_usage_group_by_session"
+        );
+        // www.trae.cn 的同路径网关会返回「路由已封禁」，不能把请求拼到那。
+        assert!(!web_api_url(USAGE_PATH).contains("://www."));
     }
 
     #[test]

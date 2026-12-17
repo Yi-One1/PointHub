@@ -53,6 +53,24 @@ pub struct MainViewState {
     pub settings_open: bool,
 }
 
+/// 重建主窗口时把上次页面带在 URL 上，前端首帧直接画出正确页面，不先闪总览。
+#[cfg(desktop)]
+fn main_view_path(view: &MainViewState) -> String {
+    if view.page == MainPage::Overview && !view.settings_open {
+        return "index.html".into();
+    }
+    let page = match view.page {
+        MainPage::Overview => "overview",
+        MainPage::Accounts => "accounts",
+        MainPage::Trends => "trends",
+        MainPage::Usage => "usage",
+    };
+    format!(
+        "index.html?page={page}&settings={}",
+        if view.settings_open { 1 } else { 0 }
+    )
+}
+
 /// 全局状态。
 ///
 /// 为什么不把 settings 也放进 tokio 锁：窗口关闭事件是同步回调，
@@ -453,21 +471,46 @@ fn migrate_shortcut_names(app: &tauri::AppHandle) {
 #[cfg(all(desktop, not(windows)))]
 fn migrate_shortcut_names(_: &tauri::AppHandle) {}
 
-/// 单条迁移：旧名存在、新名不存在 → 改名；新名已存在 → 删掉重复的旧名。
+/// 单条迁移：只处理确实指向 PointHub 程序的快捷方式。
 ///
+/// 用户可能把别的入口（例如一键预览脚本）也命名为 `PointHub.lnk`，不能只看文件名
+/// 就改名或删除。旧名存在、新名不存在 → 改名；新名也是 PointHub → 删掉重复的旧名。
 /// 覆盖升级时安装包会再建一个 `PointHub.lnk`，不删就会在桌面留下两个入口。
 #[cfg(all(desktop, windows))]
 fn rename_shortcut_in(dir: &std::path::Path) -> bool {
     let old = dir.join(SHORTCUT_INSTALL_NAME);
     let new = dir.join(SHORTCUT_NAME);
-    if !old.is_file() {
+    if !old.is_file() || !shortcut_is_pointhub(&old) {
         return false;
     }
     if new.exists() {
-        let _ = std::fs::remove_file(&old);
+        // 只有新名也确实指向 PointHub 才把旧名当重复项删掉；新名若是用户自己
+        // 的同名文件，旧快捷方式留着不动。
+        if shortcut_is_pointhub(&new) {
+            let _ = std::fs::remove_file(&old);
+        }
         return false;
     }
     std::fs::rename(&old, &new).is_ok()
+}
+
+/// `.lnk` 二进制里的目标路径可能是 ANSI 或 UTF-16LE，两种都查一遍 `pointhub.exe`。
+#[cfg(all(desktop, windows))]
+fn shortcut_is_pointhub(path: &std::path::Path) -> bool {
+    let Ok(bytes) = std::fs::read(path) else {
+        return false;
+    };
+    let ascii = b"pointhub.exe";
+    if bytes
+        .windows(ascii.len())
+        .any(|w| w.eq_ignore_ascii_case(ascii))
+    {
+        return true;
+    }
+    let utf16: Vec<u8> = ascii.iter().flat_map(|b| [*b, 0]).collect();
+    bytes
+        .windows(utf16.len())
+        .any(|w| w.eq_ignore_ascii_case(&utf16))
 }
 
 /// 覆盖升级后 Explorer 会继续用旧的 `.lnk` 图标缓存，桌面看起来还是上个版本。
@@ -628,7 +671,14 @@ fn attach_tray_theme_sync(app: &tauri::AppHandle, window: &tauri::WebviewWindow)
 fn build_main_window(app: &tauri::AppHandle) -> tauri::Result<tauri::WebviewWindow> {
     use tauri::{WebviewUrl, WebviewWindowBuilder};
 
-    let w = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+    let view = app
+        .state::<SharedState>()
+        .last_view
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let url = WebviewUrl::App(main_view_path(&view).into());
+    let w = WebviewWindowBuilder::new(app, "main", url)
         .title("积分枢纽 PointHub")
         .inner_size(1180.0, 830.0)
         .min_inner_size(940.0, 620.0)
@@ -761,8 +811,8 @@ pub fn open_ball(app: &tauri::AppHandle) -> tauri::Result<()> {
     }
     let w = WebviewWindowBuilder::new(app, "ball", WebviewUrl::App("index.html?ball=1".into()))
         .title("PointHub Ball")
-        // 能量胶囊收起尺寸：272×68 胶囊 + 8px 阴影留白（与前端 / set_ball_expanded 对齐）。
-        .inner_size(288.0, 84.0)
+        // 能量胶囊收起尺寸：276×72 胶囊 + 14px 投影留白（与前端 / set_ball_expanded 对齐）。
+        .inner_size(304.0, 100.0)
         .resizable(false)
         .decorations(false)
         .transparent(true)
@@ -782,7 +832,7 @@ pub fn open_ball(app: &tauri::AppHandle) -> tauri::Result<()> {
         let win_w = w
             .outer_size()
             .map(|s| s.width as i32)
-            .unwrap_or((288.0 * scale) as i32);
+            .unwrap_or((304.0 * scale) as i32);
         let margin = (24.0 * scale) as i32;
         let x = origin.x + size.width as i32 - win_w - margin;
         let y = origin.y + (60.0 * scale) as i32;
@@ -1128,13 +1178,36 @@ mod auto_refresh_tests {
 
 #[cfg(all(test, desktop))]
 mod main_view_tests {
-    use super::{MainPage, MainViewState};
+    use super::{main_view_path, MainPage, MainViewState};
 
     #[test]
     fn defaults_to_overview_with_settings_closed() {
         let v = MainViewState::default();
         assert_eq!(v.page, MainPage::Overview);
         assert!(!v.settings_open);
+    }
+
+    #[test]
+    fn rebuild_url_starts_on_remembered_page() {
+        let v = MainViewState {
+            page: MainPage::Usage,
+            settings_open: true,
+        };
+        assert_eq!(main_view_path(&v), "index.html?page=usage&settings=1");
+        let accounts = MainViewState {
+            page: MainPage::Accounts,
+            settings_open: false,
+        };
+        assert_eq!(main_view_path(&accounts), "index.html?page=accounts&settings=0");
+        let overview_settings = MainViewState {
+            page: MainPage::Overview,
+            settings_open: true,
+        };
+        assert_eq!(
+            main_view_path(&overview_settings),
+            "index.html?page=overview&settings=1"
+        );
+        assert_eq!(main_view_path(&MainViewState::default()), "index.html");
     }
 
     #[test]
@@ -1285,7 +1358,7 @@ mod icon_cache_tests {
 
 #[cfg(all(test, desktop, windows))]
 mod shortcut_tests {
-    use super::{rename_shortcut_in, SHORTCUT_INSTALL_NAME, SHORTCUT_NAME};
+    use super::{rename_shortcut_in, shortcut_is_pointhub, SHORTCUT_INSTALL_NAME, SHORTCUT_NAME};
     use std::path::PathBuf;
 
     fn temp_dir(tag: &str) -> PathBuf {
@@ -1295,10 +1368,32 @@ mod shortcut_tests {
         dir
     }
 
+    fn pointhub_lnk() -> Vec<u8> {
+        let mut bytes = b"L\x00\x00\x00".to_vec();
+        bytes.extend("C:\\Apps\\PointHub\\PointHub.exe".encode_utf16().flat_map(|c| c.to_le_bytes()));
+        bytes
+    }
+
+    #[test]
+    fn detects_pointhub_target_in_ascii_and_utf16() {
+        assert!(shortcut_is_pointhub_bytes(b"C:\\Apps\\pointhub.exe"));
+        assert!(shortcut_is_pointhub_bytes(&pointhub_lnk()));
+        assert!(!shortcut_is_pointhub_bytes("powershell.exe -File 1. 一鍵啟動預覽.ps1".as_bytes()));
+    }
+
+    fn shortcut_is_pointhub_bytes(bytes: &[u8]) -> bool {
+        let dir = temp_dir("detect");
+        let path = dir.join("x.lnk");
+        std::fs::write(&path, bytes).unwrap();
+        let hit = shortcut_is_pointhub(&path);
+        std::fs::remove_dir_all(&dir).ok();
+        hit
+    }
+
     #[test]
     fn renames_the_installer_shortcut_once() {
         let dir = temp_dir("rename");
-        std::fs::write(dir.join(SHORTCUT_INSTALL_NAME), b"lnk").unwrap();
+        std::fs::write(dir.join(SHORTCUT_INSTALL_NAME), pointhub_lnk()).unwrap();
 
         assert!(rename_shortcut_in(&dir), "首次启动应改名");
         assert!(dir.join(SHORTCUT_NAME).is_file());
@@ -1312,14 +1407,45 @@ mod shortcut_tests {
     }
 
     #[test]
+    fn keeps_a_user_shortcut_with_the_same_name() {
+        let dir = temp_dir("user");
+        let user_lnk = "powershell.exe -File G:\\PointHub\\1. 一键启动预览.ps1";
+        std::fs::write(dir.join(SHORTCUT_INSTALL_NAME), user_lnk).unwrap();
+
+        assert!(!rename_shortcut_in(&dir), "不是 PointHub 程序的快捷方式不能迁移");
+        assert!(dir.join(SHORTCUT_INSTALL_NAME).is_file(), "用户快捷方式必须保留");
+        assert!(!dir.join(SHORTCUT_NAME).exists());
+
+        // 新名已存在时，也不能把同名的用户快捷方式当重复项删掉。
+        std::fs::write(dir.join(SHORTCUT_NAME), pointhub_lnk()).unwrap();
+        assert!(!rename_shortcut_in(&dir));
+        assert!(dir.join(SHORTCUT_INSTALL_NAME).is_file(), "同名的用户快捷方式不能被删");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn drops_the_duplicate_created_by_an_upgrade() {
         let dir = temp_dir("duplicate");
-        std::fs::write(dir.join(SHORTCUT_INSTALL_NAME), b"old").unwrap();
-        std::fs::write(dir.join(SHORTCUT_NAME), b"new").unwrap();
+        std::fs::write(dir.join(SHORTCUT_INSTALL_NAME), pointhub_lnk()).unwrap();
+        std::fs::write(dir.join(SHORTCUT_NAME), pointhub_lnk()).unwrap();
 
         assert!(!rename_shortcut_in(&dir));
         assert!(!dir.join(SHORTCUT_INSTALL_NAME).exists(), "重复的旧名应删除");
-        assert_eq!(std::fs::read(dir.join(SHORTCUT_NAME)).unwrap(), b"new");
+        assert!(dir.join(SHORTCUT_NAME).is_file());
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn keeps_the_old_shortcut_when_new_name_is_not_pointhub() {
+        let dir = temp_dir("new-other");
+        std::fs::write(dir.join(SHORTCUT_INSTALL_NAME), pointhub_lnk()).unwrap();
+        std::fs::write(dir.join(SHORTCUT_NAME), b"user file").unwrap();
+
+        assert!(!rename_shortcut_in(&dir));
+        assert!(dir.join(SHORTCUT_INSTALL_NAME).is_file(), "新名不是 PointHub 时不能删旧快捷方式");
+        assert!(dir.join(SHORTCUT_NAME).is_file());
 
         std::fs::remove_dir_all(&dir).ok();
     }

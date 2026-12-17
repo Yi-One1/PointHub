@@ -6,8 +6,8 @@ import { PointsIcon } from "./PointsIcon";
 import { VendorIcon } from "./VendorIcon";
 import type { AccountView, StateView } from "./types";
 
-/** 进度环半径 18 的周长；用于 SVG stroke-dasharray。 */
-const RING_C = 2 * Math.PI * 18;
+/** 进度环半径 21 的周长；用于 SVG stroke-dasharray。 */
+const RING_C = 2 * Math.PI * 21;
 
 /**
  * 桌面悬浮胶囊（B 方案「能量胶囊」）。
@@ -121,7 +121,13 @@ export default function Ball() {
   const groups = useMemo(() => groupByVendor(view), [view]);
 
   const value =
-    show === "pending_count" ? String(pending) : account ? (account.balance === null ? "—" : fmt(account.balance)) : fmt(total);
+    show === "pending_count"
+      ? String(pending)
+      : account
+        ? account.balance === null
+          ? "—"
+          : fmt(account.balance)
+        : fmt(total);
   const caption = show === "pending_count" ? "待签" : account ? account.label : "合计";
 
   const startDrag = async () => {
@@ -199,44 +205,62 @@ export default function Ball() {
       onDoubleClick={openMain}
     >
       <span className="ball-icon" aria-hidden>
-        <svg viewBox="0 0 36 36" width="28" height="28" fill="none">
-          <circle cx="18" cy="18" r="12.2" stroke="currentColor" strokeWidth="2.1" opacity="0.9" />
+        <svg viewBox="0 0 48 48" width="46" height="46" fill="none">
+          <defs>
+            <linearGradient id="ball-coin-a" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stopColor="#ffe7a6" />
+              <stop offset="0.55" stopColor="#f2c25d" />
+              <stop offset="1" stopColor="#cf983a" />
+            </linearGradient>
+            <linearGradient id="ball-coin-b" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stopColor="#ffd98a" />
+              <stop offset="0.6" stopColor="#e8b14d" />
+              <stop offset="1" stopColor="#c58a30" />
+            </linearGradient>
+            <linearGradient id="ball-leaf" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stopColor="#a8dfb8" />
+              <stop offset="0.55" stopColor="#63b381" />
+              <stop offset="1" stopColor="#35885c" />
+            </linearGradient>
+          </defs>
+          {/* 两枚叠放的金币 + 一片嫩叶，对应效果图左侧的积分徽章 */}
+          <circle cx="15.5" cy="27.5" r="10.5" fill="url(#ball-coin-a)" stroke="#c48a32" strokeWidth="1.2" />
+          <circle cx="15.5" cy="27.5" r="6.1" stroke="#fff0bf" strokeWidth="1.4" />
+          <circle cx="23.5" cy="30.5" r="10.5" fill="url(#ball-coin-b)" stroke="#bd812c" strokeWidth="1.2" />
+          <circle cx="23.5" cy="30.5" r="6.1" stroke="#fff0bf" strokeWidth="1.4" />
           <path
-            d="M18.2 8.6c4.4 1.9 6.1 5 4.7 8.2-4.2.4-7-1.4-8.7-4.3 1-2 2.3-3.3 4-3.9Z"
-            fill="currentColor"
+            d="M12.5 29.5C15.5 16.5 27 11.5 38.5 13.5C38.5 25.5 30.5 34.5 17.5 35.5C15.5 34 13.8 32 12.5 29.5Z"
+            fill="url(#ball-leaf)"
+            stroke="#2f7d52"
+            strokeWidth="1.2"
+            strokeLinejoin="round"
           />
-          <path d="M11.4 24.8c2.4-4.2 5.8-7 9.9-8.9" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
+          <path
+            d="M16.2 34.5C21.5 27.5 28.5 21 36.5 15.5"
+            stroke="#e4f8eb"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+          />
         </svg>
       </span>
       <span className="ball-main">
         <span className="ball-caption">{caption}</span>
-        <span className="ball-value">
-          {show === "pending_count" ? (
-            value
-          ) : (
-            <>
-              {value}
-              <PointsIcon tone={account ? "jade" : "bronze"} size={13} />
-            </>
-          )}
-        </span>
+        <span className="ball-value">{value}</span>
       </span>
       <span className={`ball-ring-wrap ${pending > 0 ? "has-pending" : ""}`} aria-hidden>
-        <svg className="ball-ring-svg" viewBox="0 0 44 44">
-          <circle cx="22" cy="22" r="18" fill="none" stroke="currentColor" strokeOpacity="0.16" strokeWidth="3.5" />
+        <svg className="ball-ring-svg" viewBox="0 0 52 52">
+          <circle className="ball-ring-track" cx="26" cy="26" r="21" />
           <circle
-            cx="22"
-            cy="22"
-            r="18"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="3.5"
+            className="ball-ring-bar"
+            cx="26"
+            cy="26"
+            r="21"
             strokeLinecap="round"
             strokeDasharray={`${ratio * RING_C} ${RING_C}`}
-            transform="rotate(-90 22 22)"
+            transform="rotate(-90 26 26)"
           />
         </svg>
-        <span className="ball-ring-count">{pending > 0 ? ringCount : "✓"}</span>
+        <span className="ball-ring-core">{pending > 0 ? ringCount : "✓"}</span>
       </span>
     </div>
   );
@@ -345,7 +369,6 @@ function groupByVendor(view: StateView | null) {
 }
 
 function fmt(n: number): string {
-  if (n >= 100000) return `${(n / 1000).toFixed(0)}k`;
-  if (n >= 10000) return `${(n / 1000).toFixed(1)}k`;
-  return n.toLocaleString("zh-CN");
+  // 胶囊和面板都显示完整积分（例如 12,480），不要缩写成分/万，和效果图一致。
+  return n.toLocaleString("zh-CN", { maximumFractionDigits: 1 });
 }

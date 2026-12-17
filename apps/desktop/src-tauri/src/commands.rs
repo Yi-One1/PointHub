@@ -1954,12 +1954,12 @@ pub fn set_ball(app: AppHandle, enabled: bool) -> Result<(), String> {
 
 /// 悬浮胶囊收起 / 展开时的窗口尺寸（逻辑像素）。
 ///
-/// 收起 288×84：272×68 胶囊 + 四周 8px 阴影留白；展开 336×486：
-/// 胶囊 68 + 间距 10 + 账户卡片 392 + 上下留白 16。
-const BALL_COLLAPSED_W: f64 = 288.0;
-const BALL_COLLAPSED_H: f64 = 84.0;
-const BALL_PANEL_W: f64 = 336.0;
-const BALL_PANEL_H: f64 = 486.0;
+/// 收起 304×100：276×72 胶囊 + 四周 14px 投影留白；展开 360×512：
+/// 胶囊 72 + 间距 10 + 账户卡片 402 + 上下留白 28。
+const BALL_COLLAPSED_W: f64 = 304.0;
+const BALL_COLLAPSED_H: f64 = 100.0;
+const BALL_PANEL_W: f64 = 360.0;
+const BALL_PANEL_H: f64 = 512.0;
 
 /// 展开 / 收起悬浮球窗口。
 ///

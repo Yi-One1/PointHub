@@ -20,31 +20,46 @@ const COMMANDS = readFileSync(path.join(TAURI_SRC, "commands.rs"), "utf8");
 const LIB = readFileSync(path.join(TAURI_SRC, "lib.rs"), "utf8");
 const SETTINGS = readFileSync(path.join(REPO, "crates", "ph-core", "src", "settings.rs"), "utf8");
 
+test("悬浮窗 html/body 透明，胶囊不出现不透明底板", () => {
+  assert.match(CSS, /html\[data-window="ball"\],\s*html\[data-window="ball"\] body,\s*html\[data-window="ball"\] #root\s*\{[\s\S]*?background:\s*transparent\s*!important;/);
+});
+
 test("悬浮球改成横向能量胶囊，不再是 96px 圆球", () => {
   assert.match(BALL, /className=\{`ball-capsule/, "Ball.tsx 应渲染 ball-capsule 胶囊");
   assert.match(BALL, /ball-ring-wrap/, "胶囊右侧应有进度环 / 待签徽标");
+  assert.match(BALL, /ball-ring-core/, "环心应是玉色圆形徽标");
   assert.doesNotMatch(CSS, /^\s*\.ball\s*\{/m, "旧的 .ball 圆形样式应已移除");
-  assert.match(CSS, /\.ball-capsule\s*\{[\s\S]*?width:\s*272px;[\s\S]*?height:\s*68px;[\s\S]*?border-radius:\s*34px;/);
+  assert.match(CSS, /\.ball-capsule\s*\{[\s\S]*?width:\s*276px;[\s\S]*?height:\s*72px;[\s\S]*?border-radius:\s*36px;/);
   assert.match(CSS, /\.ball-capsule\s*\{[\s\S]*?backdrop-filter:\s*blur\(/, "胶囊应有磨砂玻璃质感");
+  assert.match(CSS, /\.ball-capsule::before\s*\{[\s\S]*?linear-gradient\(/, "胶囊应有顶部玻璃高光");
   assert.match(CSS, /html\[data-theme="dark"\]\s+\.ball-capsule\s*\{/, "深色主题要有独立胶囊配色");
 });
 
 test("展开面板与胶囊纵向排列，不再铺满整窗盖住胶囊", () => {
   assert.match(BALL, /className="ball-stack"/);
   assert.match(BALL, /className="ball-panel"/);
-  assert.match(CSS, /\.ball-stack\s*\{[\s\S]*?flex-direction:\s*column;[\s\S]*?align-items:\s*flex-end;/);
-  assert.match(CSS, /\.ball-panel\s*\{[\s\S]*?flex:\s*1;[\s\S]*?border-radius:\s*22px;/);
+  assert.match(CSS, /\.ball-stack\s*\{[\s\S]*?min-width:\s*0;[\s\S]*?flex-direction:\s*column;[\s\S]*?align-items:\s*flex-end;/);
+  assert.match(CSS, /\.ball-panel\s*\{[\s\S]*?min-width:\s*0;[\s\S]*?flex:\s*1;[\s\S]*?border-radius:\s*24px;/);
 });
 
-test("窗口尺寸：收起 288×84 / 展开 336×486，与胶囊 272×68 + 8px 留白一致", () => {
-  assert.match(COMMANDS, /const BALL_COLLAPSED_W: f64 = 288\.0;/);
-  assert.match(COMMANDS, /const BALL_COLLAPSED_H: f64 = 84\.0;/);
-  assert.match(COMMANDS, /const BALL_PANEL_W: f64 = 336\.0;/);
-  assert.match(COMMANDS, /const BALL_PANEL_H: f64 = 486\.0;/);
+test("窗口尺寸：收起 304×100 / 展开 360×512，与胶囊 276×72 + 14px 留白一致", () => {
+  assert.match(COMMANDS, /const BALL_COLLAPSED_W: f64 = 304\.0;/);
+  assert.match(COMMANDS, /const BALL_COLLAPSED_H: f64 = 100\.0;/);
+  assert.match(COMMANDS, /const BALL_PANEL_W: f64 = 360\.0;/);
+  assert.match(COMMANDS, /const BALL_PANEL_H: f64 = 512\.0;/);
   assert.match(COMMANDS, /\(BALL_COLLAPSED_W, BALL_COLLAPSED_H\)/);
   assert.doesNotMatch(COMMANDS, /BALL_SIZE/, "旧的正方形常量应已移除");
-  assert.match(LIB, /\.inner_size\(288\.0,\s*84\.0\)/, "open_ball 初始窗口应与收起尺寸一致");
-  assert.match(CSS, /\.ball-shell\s*\{[\s\S]*?padding:\s*8px;/);
+  assert.match(LIB, /\.inner_size\(304\.0,\s*100\.0\)/, "open_ball 初始窗口应与收起尺寸一致");
+  assert.match(CSS, /\.ball-shell\s*\{[\s\S]*?padding:\s*14px;/);
+});
+
+test("胶囊显示完整积分数字，不缩写成分 / 万", () => {
+  assert.match(BALL, /toLocaleString\("zh-CN",\s*\{\s*maximumFractionDigits:\s*1\s*\}\)/);
+  assert.ok(!BALL.includes("toFixed(0)}k"), "余额不应被缩写");
+  const valueStart = BALL.indexOf('<span className="ball-value">');
+  const valueEnd = BALL.indexOf("</span>", valueStart);
+  assert.ok(valueStart >= 0 && valueEnd > valueStart);
+  assert.ok(!BALL.slice(valueStart, valueEnd).includes("PointsIcon"), "胶囊主数字不再叠加小积分图标");
 });
 
 test("悬浮造型字段默认 capsule，为以后多造型切换留好入口", () => {

@@ -36,9 +36,16 @@ test("积分图标覆盖主窗口所有数值位置（合计/新增/小计/余�
   assert.match(CSS, /\.pts\b/, "styles.css 缺少 .pts 基础样式");
 });
 
-test("悬浮球数值跟随语义色调，且没有文字单位", () => {
-  assert.ok((BALL.match(/<PointsIcon\b/g) ?? []).length >= 3, "悬浮球的合计/小计/余额都应带积分图标");
-  assert.match(BALL, /tone=\{account \? "jade" : "bronze"\}/, "悬浮球主数值应在合计青铜 / 账号玉之间切换");
+test("悬浮胶囊主数值不再叠加积分图标，改用左侧金币嫩叶与玉色环心", () => {
+  // 展开面板里的合计/平台小计/账号余额仍保留积分图标。
+  assert.ok((BALL.match(/<PointsIcon\b/g) ?? []).length >= 3, "展开面板的小计和余额应保留积分图标");
+  const valueStart = BALL.indexOf('<span className="ball-value">');
+  const valueEnd = BALL.indexOf("</span>", valueStart);
+  assert.ok(valueStart >= 0 && valueEnd > valueStart);
+  assert.ok(!BALL.slice(valueStart, valueEnd).includes("PointsIcon"), "胶囊主数字旁不应再叠加小图标");
+  assert.match(BALL, /id="ball-coin-a"/, "胶囊左侧应有金币徽章");
+  assert.match(BALL, /id="ball-leaf"/, "胶囊左侧应有嫩叶");
+  assert.match(BALL, /className="ball-ring-core"/, "右侧环心应为玉色圆形徽标");
   assert.doesNotMatch(BALL, />\s*分\s*</, "悬浮球仍在显示「分」");
 });
 

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { BRAND_MARK, BRAND_MARK_DARK } from "./assets";
+import { BRAND_ICON } from "./assets";
 
 /// 是否运行在 Tauri 里。纯浏览器预览没有窗口 API，按钮要藏起来而不是变成死按钮。
 function inTauri(): boolean {
@@ -60,8 +60,7 @@ export function TitleBar({ title, version }: { title: string; version?: string }
   return (
     <header className="titlebar">
       <div className="tb-drag" data-tauri-drag-region>
-        <img className="tb-logo tb-logo-light" src={BRAND_MARK} alt="" aria-hidden="true" />
-        <img className="tb-logo tb-logo-dark" src={BRAND_MARK_DARK} alt="" aria-hidden="true" />
+        <img className="tb-logo" src={BRAND_ICON} alt="" aria-hidden="true" />
         <span className="tb-title">
           {title}
           {version ? <span className="tb-ver">v{version}</span> : null}

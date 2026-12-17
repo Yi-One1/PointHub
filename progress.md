@@ -2,10 +2,10 @@
 
 > 给新对话看的当前快照：只写结论与可验证事实，过程细节见 `CHANGELOG.md` /
 > `docs/SPEC.md` / `DECISIONS.md`。
-> 最后更新：2026-12-17（本轮 9 项改动：组 1–5 全部完成，待验收），当前版本 **v0.28.1**（已发布，本轮改动未发版）。
-> 测试基线：`cargo test --workspace` **298**（另 2 条 perf 探针 `#[ignore]`）/
-> `apps/desktop/src-tauri` **74** / `apps/desktop/ui` `npm test` **281**；
-> `npm run build` 通过；命名测试 `scripts/tests/artifact-names.tests.ps1` 10 项。
+> 最后更新：2026-12-17（本轮 9 项改动 + 验收 6 项修复全部完成，待复验），当前版本 **v0.28.1**（已发布，本轮改动未发版）。
+> 测试基线：`cargo test --workspace` **299**（另 2 条 perf 探针 `#[ignore]`）/
+> `apps/desktop/src-tauri` **79** / `apps/desktop/ui` `npm test` **283**；
+> `tsc --noEmit`、`npm run build` 通过；命名测试 `scripts/tests/artifact-names.ps1` 10 项。
 
 - 仓库：<https://github.com/Yi-One1/PointHub>
 - 最新发布：<https://github.com/Yi-One1/PointHub/releases/tag/v0.28.1>
@@ -13,6 +13,18 @@
 ## 当前状态
 
 - **本轮改动（2026-12-17，未发版，分组推进）**：
+  - **验收问题修复（D67，6 项已完成待复验）**：
+    - 重建主窗口：后端把上次页面编码进 URL（`page` / `settings`），前端首帧同步恢复，
+      不再先闪总览；首次启动仍异步 `resumeMainView`。
+    - 快捷方式迁移：只处理目标含 `pointhub.exe`（ASCII/UTF-16LE）的 `PointHub.lnk`；
+      桌面用户自己命名为 `PointHub` 的脚本快捷方式不再被改名或删除。
+    - 标题栏图标改用 20px 完整 `BRAND_ICON`，去掉 16px 亮/暗双 `BRAND_MARK`。
+    - 自动刷新关闭时档位分段控件保持显示并置灰禁用（`is-disabled` + `disabled`）。
+    - Trae 网页明细改请求 `api.trae.cn`（原误发 `www.trae.cn` 被纯文本 403 路由拦截，
+      不是限流）；Cookie 改按 `api.trae.cn` / `trae.cn` 父域过滤去重；403 文案去掉限流断言。
+    - 悬浮胶囊：修掉 `html` 不透明底；窗口 304×100 / 360×512，胶囊 276×72 + 14px 投影留白；
+      磨砂玻璃高光、金币嫩叶徽章、玉色环心进度环、完整千分位数字；`.ball-stack min-width:0`
+      修复展开面板横向溢出。
   - 组 1 已完成：关闭窗口隐藏到托盘时销毁主窗口 WebView2（重建窗口 + 恢复上次页面）；
     托盘左键拆成「左键单击 / 左键双击」两项分段设置；托盘右键菜单精简为
     一键签到 / 打开软件界面 / 灰显版本号 / 退出；「关闭窗口时」改为
@@ -22,20 +34,20 @@
     2 小时）；两者各自开关、后台常驻（主界面不可见也运行）；旧 `auto_refresh_minutes=0`
     迁移为两项都关，非零值改用新默认；新增只读 `current_state` 命令，事件刷新与悬浮球
     不再经 `bootstrap` 触发 5 分钟补明细；手动刷新仍两者一起刷。
-  - 组 3 已完成（D64）：标题栏软件名左侧加 16px 品牌图标（亮 / 暗主题互斥）；统计页
+  - 组 3 已完成（D64 / D67）：标题栏软件名左侧加 20px 完整 `BRAND_ICON`；统计页
     三项图例改成带边框胶囊按钮 + 复选框标记（显示打勾、隐藏空框置灰、悬停反馈），
     只改统计页，总览卡片与平台弹窗的 TrendLegend 保持原样。
-  - 组 4 已完成（D65）：Trae 网页明细把网关纯文本 403「路由已封禁」从登录失效中拆出，
-    按临时上游错误重试；登录探针不再因限流拒绝保存新 Cookie；Cookie 头只取
-    `www.trae.cn` / `trae.cn` 且 Path 覆盖明细接口的项并按主机专属 + 更长 Path 去重；
-    旧提示「登录网页读取官方明细」改为「重新登录该账号」。根因：12-09 重登时网关 403
-    被误判为凭据失效，新 Cookie 没落库，界面继续沿用已过期的旧缓存；后续由默认每
-    30 分钟的明细自动刷新负责续期。
-  - 组 5 已完成（D66）：悬浮球改为「能量胶囊」B 方案——272×68 磨砂玻璃横胶囊（窗口
-    288×84），左侧嫩芽金币图标 + 账号/合计主数值，右侧进度环 + 待签数；展开窗口 336×486，
-    胶囊右上锚定、下方账户卡片（选账号 / 一键签到 / 主窗口 / Esc 与失焦收起）；保留拖动
-    阈值 5px 与双击主窗口。`Settings.ball.skin` 默认 `capsule`，前端带 `data-ball-skin`；
-    A 嫩芽灵宠 / C 积分小管家 / D 能量星环的预览图与切换约定记录在 `docs/design/ball-skins.md`。
+  - 组 4 已完成（D65 / D67）：Trae 网页明细改走 `api.trae.cn`（有效接口域名），网关纯文本
+    403「路由已封禁」按上游错误处理而不是登录失效；登录探针不再因非 Auth 错误拒绝保存新 Cookie；
+    Cookie 头只取会发给 `api.trae.cn` 的项（`api.trae.cn` / `trae.cn` 父域），按主机专属 +
+    更长 Path 去重；旧提示改为「重新登录该账号」。根因：请求域名错误（`www` 同路径现
+    返回纯文本 403，不是限流），无效 Cookie 在 `api` 域名下会正常返回 401。
+  - 组 5 已完成（D66 / D67）：悬浮球改为「能量胶囊」B 方案——276×72 磨砂玻璃横胶囊（窗口
+    304×100，14px 投影留白），左侧金币嫩叶徽章 + 账号/合计完整数值，右侧 52px 玉色环心进度环
+    + 待签数；展开窗口 360×512，胶囊右上锚定、下方账户卡片（圆角 24px，选账号 / 一键签到 /
+    主窗口 / Esc 与失焦收起）；保留拖动阈值 5px 与双击主窗口。`Settings.ball.skin` 默认
+    `capsule`，前端带 `data-ball-skin`；A 嫩芽灵宠 / C 积分小管家 / D 能量星环的预览图与
+    切换约定记录在 `docs/design/ball-skins.md`。
 - **0.28.1 发布流程简化（2026-12-15，已发布）**：PATCH，只改打包、自检与文档。
   Release 直接上传 `dist\` 中文名产物，取消 `dist\release\` ASCII 副本与
   `-LegacySetup` / `-LegacyAlias`（D61）；README 按 GitHub 主流结构重排。

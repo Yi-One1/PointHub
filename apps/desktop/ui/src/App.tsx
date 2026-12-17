@@ -148,6 +148,22 @@ function readCachedView(): StateView | null {
   }
 }
 
+/** 重建主窗口时后端把上次页面放在 URL 上，用来让首帧直接画出正确页面，避免先闪总览。 */
+type LaunchView = { tab: Tab; settingsOpen: boolean };
+
+function readLaunchView(): LaunchView | null {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const page = params.get("page");
+    if (!page) return null;
+    const tab: Tab =
+      page === "accounts" || page === "trends" || page === "usage" ? page : "overview";
+    return { tab, settingsOpen: params.get("settings") === "1" };
+  } catch {
+    return null;
+  }
+}
+
 interface ReimportAskPayload {
   requestId: string;
   vendor: string;
@@ -156,11 +172,12 @@ interface ReimportAskPayload {
 }
 
 export default function App() {
+  const [launchView] = useState(readLaunchView);
   const [view, setView] = useState<StateView | null>(() => readCachedView());
-  const [tab, setTab] = useState<Tab>("overview");
-  // 关闭到托盘会销毁 WebView；重建后要等后端返回上次隐藏前的页面再开始记录，
-  // 否则首帧默认的「总览」会先把记录覆盖掉。
-  const [viewRestored, setViewRestored] = useState(false);
+  const [tab, setTab] = useState<Tab>(launchView?.tab ?? "overview");
+  // 关闭到托盘会销毁 WebView；重建后首帧直接取回上次页面，
+  // 否则先画默认的「总览」再切页，会闪一下。
+  const [viewRestored, setViewRestored] = useState(launchView !== null);
   // 同一账号重复导入时，后端会停下来等这个弹窗的答复。
   const [reimportAsk, setReimportAsk] = useState<ReimportAskPayload | null>(null);
 
@@ -181,7 +198,7 @@ export default function App() {
   const [usageAccount, setUsageAccount] = useState<string | null>(null);
   // 明细弹窗打开的账号 id；null = 关闭。
   const [usageModalId, setUsageModalId] = useState<string | null>(null);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(launchView?.settingsOpen ?? false);
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId | null>(null);
   const [settingsAnchor, setSettingsAnchor] = useState<"data-location" | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -198,9 +215,19 @@ export default function App() {
     setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 4200);
   }, []);
 
-  // 关闭到托盘会销毁 WebView；重建主窗口后恢复隐藏前所在的页面。
-  // 只在本次运行内记忆：进程重启时后端是默认值（总览、设置未打开）。
+  // 重建主窗口时后端把上次页面放在 URL 上，首帧已经用过了，清掉避免刷新时残留旧页面。
   useEffect(() => {
+    if (!launchView) return;
+    try {
+      window.history.replaceState(null, "", window.location.pathname);
+    } catch {
+      // 某些受保护协议下 replaceState 会抛错；参数只用于首帧初始化，留着也不影响功能。
+    }
+  }, [launchView]);
+
+  // 首次启动（URL 没带页面）才向后端取上次页面；重建窗口时已由 URL 同步初始化。
+  useEffect(() => {
+    if (launchView) return;
     let alive = true;
     api
       .resumeMainView()
@@ -216,7 +243,7 @@ export default function App() {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [launchView]);
 
   // 页面切换时持续告诉后端当前界面，托盘重新打开时据此恢复。
   useEffect(() => {

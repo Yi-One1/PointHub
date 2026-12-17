@@ -763,6 +763,9 @@ mod tests {
                 while !stop_thread.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
+                            // Windows 上 accept 出来的 socket 可能继承监听 socket 的非阻塞状态，
+                            // 不切回阻塞会让 read 在请求到达前就返回 WouldBlock，请求变成空串。
+                            let _ = stream.set_nonblocking(false);
                             let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
                             let mut buf = Vec::new();
                             let mut chunk = [0u8; 1024];

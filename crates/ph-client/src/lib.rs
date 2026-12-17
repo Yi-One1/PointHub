@@ -651,7 +651,16 @@ mod tests {
         a2.id = "a2".into();
         a2.executor = Some("phone-9".into());
 
-        let now = chrono::Local::now().timestamp();
+        // 时间锚定在今天中午：若直接用 now，凌晨 0~1 点跑测试时 now-60 会落到昨天，
+        // 走势图多出一天数据，导致「只有一天数据」的断言失败。
+        let now = chrono::Local::now()
+            .date_naive()
+            .and_hms_opt(12, 0, 0)
+            .unwrap()
+            .and_local_timezone(chrono::Local)
+            .single()
+            .unwrap()
+            .timestamp();
         let mut s1 = VendorSnapshot::empty(&a1, now - 60);
         s1.balance = Some(100.0);
         s1.checked_in_today = Some(true);

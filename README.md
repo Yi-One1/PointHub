@@ -93,7 +93,9 @@ Trae 网页明细请求 `api.trae.cn`，Cookie 也只取发给该域名的项（
 4. **手机接入**（可选）：设置 → 手机访问，打开局域网访问，记下地址与 6 位配对码；
    手机与电脑同一 Wi-Fi，在 App 的「设置 → 连接方式」里填地址和配对码。
    不想装 App 时，手机浏览器打开地址、输配对码也能用。
-5. **更新**：设置 → 更新，检查到新版本后点「更新」；安装版会静默覆盖并自动重开。
+5. **更新**：检查到新版本后，标题栏右侧出现「新版本 vX.Y.Z」胶囊与「更新」按钮：
+   点胶囊直达 设置 → 更新 查看按 Markdown 排版好的更新内容，点「更新」直接下载安装，
+   安装版会静默覆盖并自动重开；设置 → 更新 里的按钮同样可用。
 
 <details>
 <summary>启动、托盘与更新规则</summary>
@@ -109,6 +111,9 @@ Trae 网页明细请求 `api.trae.cn`，Cookie 也只取发给该域名的项（
 - 安装版：下载完成后静默覆盖安装并自动重新打开；
 - 预览版 / 便携版：不自动覆盖，下载后点「运行安装包」走安装向导；便携 zip 需手动替换；
 - 安卓：应用内下载 APK 并调起系统安装器；
+- 检查到新版本时标题栏右侧显示版本胶囊（打开 设置 → 更新）与「更新」按钮（直接下载，
+  显示进度）；更新内容按 Markdown 预览样式渲染；
+- 下载使用独立超时、自动走系统代理，断线 / 429 / 5xx 保留断点并最多重试 3 次；
 - 更新器只认 `-<架构>-setup.exe`（安卓为 `-<架构>.apk`）；便携 zip 与旧名包不参与自动更新；
 - 下载有进度条、百分比与总大小；更新源可配镜像。
 
@@ -179,9 +184,9 @@ pwsh -NoProfile -File scripts/verify-release.ps1 -Remote   # 再比对 GitHub Re
 ### 测试
 
 ```powershell
-cargo test --workspace                          # 300 项（另 2 条 perf 探针 ignored）
-cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml   # 85 项
-cd apps/desktop/ui; npm test                    # 295 项
+cargo test --workspace                          # 307 项（另 2 条 perf 探针 ignored）
+cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml   # 97 项
+cd apps/desktop/ui; npm test                    # 301 项
 pwsh -NoProfile -File scripts/tests/artifact-names.tests.ps1   # 命名 10 项
 ```
 

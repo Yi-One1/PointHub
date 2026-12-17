@@ -2,9 +2,9 @@
 
 > 给新对话看的当前快照：只写结论与可验证事实，逐版历史见 `CHANGELOG.md`，需求与验收基线见
 > `docs/SPEC.md`，决策理由见 `DECISIONS.md`。
-> 最后更新：2026-12-17（v0.29.0 已收尾并发布），当前版本 **v0.29.0**（MINOR）。
-> 测试基线：`cargo test --workspace` **300**（另 2 条 perf 探针 `#[ignore]`）/
-> 桌面端 **85** / 前端 `npm test` **295** / 命名测试 **10**；
+> 最后更新：2026-12-17（v0.29.0 已发布，另有 4 项修复在「未发布」待验收），当前版本 **v0.29.0**（MINOR）。
+> 测试基线：`cargo test --workspace` **307**（另 2 条 perf 探针 `#[ignore]`）/
+> 桌面端 **97** / 前端 `npm test` **301** / 命名测试 **10**；
 > `tsc --noEmit`、`npm run build` 通过。
 
 - 仓库：<https://github.com/Yi-One1/PointHub>
@@ -12,6 +12,20 @@
 
 ## 当前状态
 
+- **未发布修复（4 项，已提交待验收）**：
+  - **快捷方式保护（D71）**：NSIS hooks 不再通配删除 `*PointHub*.lnk`，只按目标确实为
+    `pointhub.exe` 清理自家快捷方式；安装/卸载保留用户自定义 `PointHub.lnk`，安装器
+    只创建/刷新 `积分枢纽PointHub.lnk`；自定义模板 `windows/installer.nsi` 在安装前备份
+    非自家 `PointHub.lnk`、安装后恢复；`/UPDATE` 更新期间不动快捷方式。
+  - **更新下载可靠性（D72）**：reqwest 启用 `system-proxy`（系统代理/加速器生效）；
+    下载客户端独立超时（15s 连接 + 60s 空闲读取，无总时长限制）；`.part` 保留，断线 /
+    429 / 5xx 最多 3 次并自动 HTTP Range 续传，4xx 直接失败。
+  - **标题栏更新入口（D73）**：检查到新版本时标题栏右侧显示「新版本 vX.Y.Z」胶囊
+    （打开 设置 → 更新，已在设置页也会切回更新分区）与「更新」按钮（直接执行更新并显示
+    进度/置灰）；更新状态提升到 App 层，总览旧提示删除，设置页按钮保留。
+  - **更新说明 Markdown 预览（D74）**：新增无依赖解析器 `markdownParse.ts` 与
+    `Markdown.tsx`，支持标题、段落、粗体/斜体/删除线、行内代码、代码块、列表、引用、
+    链接、分隔线；引用递归解析，不拼 HTML，链接仅样式+title 不跳转；中文折行直接拼接。
 - **v0.29.0（MINOR，2026-12-17，已发布）**：Windows 便携 zip + 安装包；安卓仍只发 0.18.1。
   本轮从 2026-12-17 的 9 项需求出发，经多轮验收修复后落地，核心内容：
   - **悬浮胶囊 B 方案「能量胶囊」**：276×72 横向磨砂玻璃胶囊，金币嫩叶徽章、完整千分位
@@ -77,9 +91,21 @@
     发（D52）；豆包不代签（D53 / D57）；快捷方式中文名、内部产品名不变（D58）；明细缓存
     优先（D31 / D33）；网络 IO 不持引擎锁（D32）；数据目录跟随安装目录（D20）；仓库保持
     MIT 协议，参考开源项目只借思路不抄 GPL/AGPL/MPL 代码。
+13. **快捷方式保护（D71）**：安装/卸载只删目标为 `pointhub.exe` 的自家快捷方式；
+    安装器只创建/刷新 `积分枢纽PointHub.lnk`，用户自定义 `PointHub.lnk` 安装前备份、
+    安装后恢复；`/UPDATE` 不动快捷方式。
+14. **更新下载可靠性（D72）**：reqwest `system-proxy`；下载独立超时（无总时长）；
+    `.part` + HTTP Range 断点续传，最多 3 次，429/5xx/断线退避重试，4xx 直接失败。
+15. **标题栏更新入口（D73）**：新版本胶囊（打开设置→更新）+ 更新按钮（直接更新、
+    显示进度）；更新状态集中在 App 层，`sectionRequestTick` 强制切更新分区；总览旧提示删除。
+16. **更新说明 Markdown 预览（D74）**：自写无依赖解析器 + React 渲染；不注入 HTML；
+    链接只显示样式与 title；中文折行直接拼接。
 
 ## 二、未完成的待办
 
+- [ ] **本轮 4 项修复实机验收**：桌面自定义 `PointHub.lnk` 在手动安装/更新后保留；标题栏
+      新版本胶囊/更新按钮、系统代理下载与断点续传；设置 → 更新 Markdown 预览。验收通过后
+      再决定是否升版本发版（见 `CHANGELOG.md` 未发布）。
 - [ ] **验证 0.28.1 → 0.29.0 安装版更新链路**：发布后由用户在已安装 0.28.1 的机器上手动
       点更新，确认拿到 `积分枢纽PointHub-v0.29.0-x64-setup.exe`、进度条、静默覆盖并重开。
 - [ ] **Android 0.19.0–0.29.0 未出包**：最新正式 APK 仍是 0.18.1；下次发安卓先升版本、
@@ -125,9 +151,9 @@
 | Windows 打包 | `pwsh -File scripts/build-windows.ps1 -Installer`；`-SkipTests` 跳过重复测试 |
 | 安卓打包 | `scripts\build-android.bat release --target aarch64`（需 `ANDROID_HOME` / `JAVA_HOME`；脚本用 pwsh） |
 | 版本同步 | `pwsh -File scripts/sync-version.ps1`（含 package-lock.json） |
-| 前端测试 | `cd apps\desktop\ui; npm test`（295 项） |
-| Rust 测试 | `cargo test --workspace`（300 项，另 2 条 perf 探针需 `--ignored`） |
-| 桌面端测试 | `cd apps\desktop\src-tauri; cargo test`（85 项） |
+| 前端测试 | `cd apps\desktop\ui; npm test`（301 项） |
+| Rust 测试 | `cargo test --workspace`（307 项，另 2 条 perf 探针需 `--ignored`） |
+| 桌面端测试 | `cd apps\desktop\src-tauri; cargo test`（97 项） |
 | 命名测试 | `pwsh -File scripts/tests/artifact-names.tests.ps1`（10 项） |
 | 前端构建 | `cd apps\desktop\ui; npm run build` |
 | 发布自检 | `pwsh -File scripts/verify-release.ps1`；`-Remote` 按后缀匹配 Release 资产并比哈希 |

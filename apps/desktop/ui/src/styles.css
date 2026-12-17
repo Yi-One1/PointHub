@@ -2454,13 +2454,14 @@ html[data-theme="dark"] .ball-panel {
 .bp-sub {
   font-size: 10.5px;
   color: var(--faint);
-  margin-left: auto;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .bp-close {
   width: 22px;
   height: 22px;
+  margin-left: auto;
   border-radius: 6px;
   border: 1px solid transparent;
   background: transparent;
@@ -2540,24 +2541,6 @@ html[data-theme="dark"] .ball-panel {
   flex: none;
   color: var(--accent);
   font-size: 11px;
-}
-
-.bp-foot {
-  border-top: 1px solid var(--line);
-  padding: 8px 12px;
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-
-.bp-foot .go {
-  height: 26px;
-}
-
-.bp-foot-note {
-  font-size: 10.5px;
-  color: var(--faint);
-  white-space: nowrap;
 }
 
 /* ------------------------------------------------------------ 窄窗口 */

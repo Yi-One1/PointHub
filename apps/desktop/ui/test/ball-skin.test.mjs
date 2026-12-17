@@ -71,10 +71,34 @@ test("悬浮造型字段默认 capsule，为以后多造型切换留好入口", 
   assert.match(BALL, /data-ball-skin=\{skin\}/, "根节点应带 data-ball-skin，便于按造型切换样式");
 });
 
-test("胶囊交互保留：单击展开、拖动阈值、双击主窗口、Esc 收起", () => {
+test("胶囊交互保留：单击展开/收起、拖动阈值、双击主窗口、Esc 收起", () => {
   assert.match(BALL, /Math\.hypot\(e\.clientX - d\.x, e\.clientY - d\.y\) > 5/);
-  assert.match(BALL, /onDoubleClick=\{openMain\}/);
+  assert.match(BALL, /const CLICK_DELAY_MS = 260;/);
+  assert.match(BALL, /clickTimer\.current = window\.setTimeout/);
+  assert.match(BALL, /void toggle\(!expanded\)/);
+  assert.match(BALL, /clearPendingClick\(\);\s*void openMain\(\)/, "双击要取消待执行的单击并打开主窗口");
+  assert.ok(!BALL.includes("onDoubleClick={openMain}"), "不能依赖原生 dblclick：单击可能已先改窗口尺寸");
   assert.match(BALL, /e\.key === "Escape"/);
   assert.match(BALL, /await api\.setBallExpanded\(next\)/);
   assert.match(BALL, /api\.currentState\(\)/);
+});
+
+test("展开卡片底部按钮已删除，状态小字紧跟标题并替换旧进度文案", () => {
+  assert.ok(!BALL.includes("bp-foot"), "展开卡片底部整行按钮应删除");
+  assert.ok(!BALL.includes("checkinAll"), "底部一键签到按钮的处理函数应删除");
+  assert.ok(!BALL.includes("今日已全部完成\""), "旧文案「今日已全部完成」应补成「今日已全部完成签到」");
+  const headStart = BALL.indexOf('className="bp-head"');
+  const headEnd = BALL.indexOf('className="bp-body"', headStart);
+  assert.ok(headStart >= 0 && headEnd > headStart, "缺少展开卡片头部");
+  const head = BALL.slice(headStart, headEnd);
+  const title = head.indexOf("积分枢纽");
+  const sub = head.indexOf("bp-sub");
+  const close = head.indexOf("bp-close");
+  assert.ok(title >= 0 && sub > title, "状态小字应位于「积分枢纽」右侧");
+  assert.ok(close > sub, "关闭按钮应位于最右侧");
+  assert.ok(head.includes("今日已全部完成签到"), "全部完成时应显示「今日已全部完成签到」");
+  assert.ok(head.includes("个待签"), "有待签账号时应显示待签数量");
+  assert.ok(!head.includes("已签</span>"), "旧的 x/y 已签进度文案应删除");
+  assert.match(CSS, /\.bp-close\s*\{[\s\S]*?margin-left:\s*auto;/);
+  assert.ok(!CSS.includes(".bp-foot"), "底部按钮样式应清掉");
 });

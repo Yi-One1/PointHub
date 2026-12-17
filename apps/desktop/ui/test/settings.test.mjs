@@ -543,6 +543,16 @@ test("主窗口默认不显示，由启动逻辑决定是否弹出", () => {
   );
 });
 
+test("悬浮窗打开主窗口经异步命令投递到主线程，不在 WebView2 回调里同步重建", () => {
+  assert.match(COMMANDS, /pub async fn show_main\(app: AppHandle\)/);
+  const start = COMMANDS.indexOf("pub async fn show_main(");
+  const end = COMMANDS.indexOf("/// 记住关闭到托盘时所在的页面", start);
+  assert.ok(start >= 0 && end > start);
+  const body = COMMANDS.slice(start, end);
+  assert.ok(body.includes("run_on_main_thread"), "重建主窗口必须投递到主线程事件循环");
+  assert.ok(!body.includes("crate::bring_main_window(&app);"), "不能在命令里直接同步重建窗口");
+});
+
 test("默认值锁在 Rust 侧：自启开、最小化开、托盘单击无操作 / 双击打开", () => {
   // 前端不做默认值兜底：它拿到的就是 settings.json / Settings::default()。
   // 默认值只能在 Rust 里定义一次，两处各写一份必然漂移。

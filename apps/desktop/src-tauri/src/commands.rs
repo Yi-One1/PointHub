@@ -2829,9 +2829,15 @@ fn copy_dir(from: &std::path::Path, to: &std::path::Path, count: &mut usize) -> 
     Ok(())
 }
 
+/// 打开主窗口（悬浮胶囊双击等入口）。
+///
+/// 必须异步并投递回主线程事件循环：主窗口被销毁过时，这里要重建 WebView2。
+/// 如果作为同步命令在 WebView2 的 IPC 回调里直接建窗，主线程会等自己，悬浮窗和
+/// 主窗口一起卡死。投递到主循环后，命令先正常返回，再由事件循环安全地建窗。
 #[tauri::command]
-pub fn show_main(app: AppHandle) {
-    crate::bring_main_window(&app);
+pub async fn show_main(app: AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || crate::bring_main_window(&handle));
 }
 
 /// 记住关闭到托盘时所在的页面（只在本次运行内保留，重启回总览）。
@@ -3163,6 +3169,31 @@ mod checkin_notice_tests {
         assert!(
             !checkin_notice_wanted(0, 0, 1, true, true, false),
             "关掉失败通知后即使有新失败也不弹"
+        );
+    }
+}
+
+#[cfg(test)]
+mod show_main_tests {
+    const SRC: &str = include_str!("commands.rs");
+
+    /// 主窗口关闭后会被销毁；从悬浮胶囊打开时必须在主循环重建 WebView2。
+    /// 同步命令直接建窗会卡住 WebView2 的 IPC 回调，胶囊和主窗口一起无响应。
+    #[test]
+    fn defers_window_rebuild_to_main_loop() {
+        let start = SRC.find("pub async fn show_main(").expect("show_main 应存在");
+        let end = SRC[start..]
+            .find("/// 记住关闭到托盘时所在的页面")
+            .map(|i| start + i)
+            .expect("show_main 后面应是 set_main_view");
+        let body = &SRC[start..end];
+        assert!(
+            body.contains("run_on_main_thread"),
+            "重建主窗口必须投递回主线程事件循环"
+        );
+        assert!(
+            !body.contains("crate::bring_main_window(&app);"),
+            "不能在 IPC 回调里同步调用 bring_main_window"
         );
     }
 }

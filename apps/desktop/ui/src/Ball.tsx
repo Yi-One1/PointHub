@@ -10,12 +10,18 @@ import type { AccountView, StateView } from "./types";
 const RING_C = 2 * Math.PI * 21;
 
 /**
+ * 轻点后等一小会儿再执行单击动作；等待期间第二次轻点视为双击。
+ * 不等的话，双击的第一下会先把卡片展开并改窗口尺寸，第二下再开主窗口。
+ */
+const CLICK_DELAY_MS = 260;
+
+/**
  * 桌面悬浮胶囊（B 方案「能量胶囊」）。
  *
  * 交互：
  * - 胶囊默认显示「全部账号合计」，也可在设置里或展开面板里指定某个账号；
  * - 显示积分时，右侧进度环表示今日已签比例，环心是待签数（全部签完显示 ✓）；
- * - **单击展开**：账户卡片从胶囊下方滑出，按平台列出全部账号的积分，
+ * - **单击展开 / 收起**：账户卡片从胶囊下方滑出，按平台列出全部账号的积分，
  *   点某一行就把胶囊换成那个号；
  * - **按住拖动**：移动超过 5px 才触发窗口拖动，所以轻点不会误拖；
  * - **双击打开主窗口**。
@@ -28,6 +34,16 @@ export default function Ball() {
   const [expanded, setExpanded] = useState(false);
   const [dragging, setDragging] = useState(false);
   const down = useRef<{ x: number; y: number; moved: boolean } | null>(null);
+  const clickTimer = useRef<number | null>(null);
+
+  const clearPendingClick = useCallback(() => {
+    if (clickTimer.current !== null) {
+      window.clearTimeout(clickTimer.current);
+      clickTimer.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => clearPendingClick(), [clearPendingClick]);
 
   const load = useCallback(async () => {
     try {
@@ -131,6 +147,7 @@ export default function Ball() {
   const caption = show === "pending_count" ? "待签" : account ? account.label : "合计";
 
   const startDrag = async () => {
+    clearPendingClick();
     setDragging(true);
     try {
       const { getCurrentWindow } = await import("@tauri-apps/api/window");
@@ -139,6 +156,14 @@ export default function Ball() {
       /* 拖动失败不影响显示 */
     } finally {
       setTimeout(() => setDragging(false), 140);
+    }
+  };
+
+  const openMain = async () => {
+    try {
+      await api.showMain();
+    } catch {
+      /* 忽略 */
     }
   };
 
@@ -159,15 +184,17 @@ export default function Ball() {
   const onPointerUp = () => {
     const d = down.current;
     down.current = null;
-    if (d && !d.moved && !expanded) void toggle(true);
-  };
-
-  const openMain = async () => {
-    try {
-      await api.showMain();
-    } catch {
-      /* 忽略 */
+    if (!d || d.moved) return;
+    // 上一次轻点的单击动作还没执行：这次是双击的第二下，取消单击并开主窗口。
+    if (clickTimer.current !== null) {
+      clearPendingClick();
+      void openMain();
+      return;
     }
+    clickTimer.current = window.setTimeout(() => {
+      clickTimer.current = null;
+      void toggle(!expanded);
+    }, CLICK_DELAY_MS);
   };
 
   const pick = async (id: string | null) => {
@@ -180,29 +207,18 @@ export default function Ball() {
     void toggle(false);
   };
 
-  const checkinAll = async () => {
-    try {
-      await api.checkin();
-      await load();
-    } catch {
-      /* 忽略 */
-    }
-    void toggle(false);
-  };
-
   const ringCount = pending > 99 ? "99+" : String(pending);
   const capsule = (
     <div
       className={`ball-capsule ${dragging ? "ball-dragging" : ""}`}
       role="button"
-      aria-label={`${caption} ${value}${show === "pending_count" ? "" : " 积分"}，今日 ${done}/${ready} 已签。单击展开账号，拖动移动，双击打开主窗口`}
+      aria-label={`${caption} ${value}${show === "pending_count" ? "" : " 积分"}，今日 ${done}/${ready} 已签。单击展开或收起账号，拖动移动，双击打开主窗口`}
       aria-expanded={expanded}
-      title="单击展开全部账号 · 拖动移动 · 双击打开主窗口"
+      title="单击展开或收起全部账号 · 拖动移动 · 双击打开主窗口"
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={() => (down.current = null)}
-      onDoubleClick={openMain}
     >
       <span className="ball-icon" aria-hidden>
         <svg viewBox="0 0 48 48" width="46" height="46" fill="none">
@@ -274,7 +290,7 @@ export default function Ball() {
             <div className="bp-head">
               <span className="bp-title">积分枢纽</span>
               <span className="bp-sub">
-                {done}/{ready} 已签
+                {pending > 0 ? `${pending} 个待签` : "今日已全部完成签到"}
               </span>
               <button className="bp-close" aria-label="收起" onClick={() => toggle(false)}>
                 <svg viewBox="0 0 20 20" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2">
@@ -328,16 +344,6 @@ export default function Ball() {
               ))}
 
               {groups.length === 0 && <div className="bp-group">还没有账号</div>}
-            </div>
-
-            <div className="bp-foot">
-              <span className="bp-foot-note">{pending > 0 ? `${pending} 个待签` : "今日已全部完成"}</span>
-              <button className="go solid" style={{ marginLeft: "auto" }} onClick={checkinAll} disabled={ready === 0}>
-                一键签到
-              </button>
-              <button className="go" onClick={openMain}>
-                主窗口
-              </button>
             </div>
           </div>
         )}

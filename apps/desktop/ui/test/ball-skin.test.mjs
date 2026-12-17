@@ -158,3 +158,17 @@ test("展开卡片底部按钮已删除，状态小字紧跟标题并替换旧�
   assert.match(CSS, /\.bp-close\s*\{[\s\S]*?margin-left:\s*auto;/);
   assert.ok(!CSS.includes(".bp-foot"), "底部按钮样式应清掉");
 });
+
+test("关闭按钮 × 居中：清零默认内边距并让 SVG 块级居中", () => {
+  const rule = CSS.match(/\.bp-close\s*\{([\s\S]*?)\}/)?.[1] ?? "";
+  assert.ok(rule, "缺少 .bp-close 样式");
+  assert.match(rule, /width:\s*22px;/);
+  assert.match(rule, /height:\s*22px;/);
+  assert.match(rule, /padding:\s*0;/, "必须清零按钮默认 padding，否则 12px 的 × 会被挤偏");
+  assert.match(rule, /line-height:\s*0;/);
+  assert.match(rule, /display:\s*grid;/);
+  assert.match(rule, /place-items:\s*center;/);
+  assert.match(CSS, /\.bp-close svg\s*\{[\s\S]*?display:\s*block;/);
+  assert.match(BALL, /<button className="bp-close"[\s\S]*?<svg[^>]*width="12"[^>]*height="12"/);
+  assert.match(BALL, /<path d="M5 5l10 10M15 5L5 15"/, "× 路径在 20×20 viewBox 中应上下左右对称");
+});

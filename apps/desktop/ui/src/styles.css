@@ -2474,6 +2474,10 @@ html[data-theme="dark"] .ball-shell.is-expanded .ball-panel {
   width: 22px;
   height: 22px;
   margin-left: auto;
+  /* 必须清零：按钮默认 padding 是 1px 6px，会把 22px 按钮的内容盒压到 8px 宽，
+     12px 的 × 从内容盒左缘排布，视觉上偏右约 2px。 */
+  padding: 0;
+  line-height: 0;
   border-radius: 6px;
   border: 1px solid transparent;
   background: transparent;
@@ -2481,6 +2485,10 @@ html[data-theme="dark"] .ball-shell.is-expanded .ball-panel {
   display: grid;
   place-items: center;
   flex: none;
+}
+
+.bp-close svg {
+  display: block;
 }
 
 .bp-close:hover {

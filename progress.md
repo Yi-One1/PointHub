@@ -4,7 +4,7 @@
 > `docs/SPEC.md` / `DECISIONS.md`。
 > 最后更新：2026-12-17（本轮 9 项改动 + 三轮验收修复全部完成，待复验），当前版本 **v0.28.1**（已发布，本轮改动未发版）。
 > 测试基线：`cargo test --workspace` **300**（另 2 条 perf 探针 `#[ignore]`）/
-> `apps/desktop/src-tauri` **81** / `apps/desktop/ui` `npm test` **291**；
+> `apps/desktop/src-tauri` **85** / `apps/desktop/ui` `npm test` **294**；
 > `tsc --noEmit`、`npm run build` 通过；命名测试 `scripts/tests/artifact-names.ps1` 10 项。
 
 - 仓库：<https://github.com/Yi-One1/PointHub>
@@ -13,11 +13,14 @@
 ## 当前状态
 
 - **本轮改动（2026-12-17，未发版，分组推进）**：
-  - **三次验收修复（2 项，进行中）**：
+  - **三次验收修复（D69，2 项全部完成待复验）**：
     - 组 1 完成：悬浮胶囊展开闪烁——后端改用单次 Windows 原生 `SetWindowPos` 同时
       移动和缩放窗口，消除 Tauri `set_position` / `set_size` 两次异步调用造成的中间
       跳动帧；面板外投影等窗口放大完成后再开启，避免提前渲染时从 100px 高的收起窗口
       底边漏出；新增 `ball_frame` 几何与单次原生调用契约测试。
+    - 组 2 完成：展开卡片关闭按钮的 × 居中——`.bp-close` 清零浏览器默认
+      `padding: 1px 6px` 与 `line-height`，SVG 设为块级元素，由 `display: grid;
+      place-items: center` 居中；新增样式与路径对称性契约测试。
   - **二次验收修复（D68，5 项全部完成待复验）**：
     - 组 1 完成：悬浮胶囊底部两个按钮删除，状态小字移到「积分枢纽」右侧并改为
       「N 个待签 / 今日已全部完成签到」；`show_main` 改为异步命令投递回主线程事件循环，
